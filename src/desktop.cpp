@@ -268,6 +268,12 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     TextButton editPlugin{"Open plugin UI"},applyParam{"Apply value"},resetSettings{"Reset settings"},closeEditor{"Close plugin UI"},genericParams{"CLAP params"};
     ToggleButton autoRefresh{"Auto refresh"},driveMeters{"Drive meters"};
     TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"},openLogs{"Logs"};
+    TextButton chainsButton{"Chains"},addStage{"Add selected"},bypassStage{"Bypass"},removeStage{"Remove"},compareChains{"Measure chains"};
+    ComboBox chainChoice,stageChoice;
+    Label chainSummary;
+    struct ChainStage {String path,name;int index=0;File state;bool bypass=false;};
+    std::vector<ChainStage> chains[2];
+    bool chainsOpen=false;
     File diagnosticFile;
     bool diagnosticFailed=false;
     static constexpr int64 logLimit=4*1024*1024;
@@ -331,6 +337,72 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }
         diagnostic("RESULT",label+" | exit="+String(r.code)+"\n"+output);
     }
+    int selectedChain()const{return chainChoice.getSelectedId()==2?1:0;}
+    void refreshChain(){
+        auto& stages=chains[selectedChain()];auto previous=stageChoice.getSelectedId();
+        stageChoice.clear(dontSendNotification);
+        for(std::size_t i=0;i<stages.size();++i)stageChoice.addItem(String(i+1)+". "+stages[i].name+(stages[i].bypass?" [bypass]":""),static_cast<int>(i+1));
+        if(!stages.empty())stageChoice.setSelectedId(std::clamp(previous,1,static_cast<int>(stages.size())),dontSendNotification);
+        chainSummary.setText("A: "+String(chains[0].size())+" stages  |  B: "+String(chains[1].size())+" stages",dontSendNotification);
+        auto i=stageChoice.getSelectedId();bypassStage.setButtonText(i>0&&i<=static_cast<int>(stages.size())&&stages[i-1].bypass?"Enable":"Bypass");
+        addStage.setEnabled(!busy&&types.getSelectedId()>0&&stages.size()<6);
+        bypassStage.setEnabled(!busy&&i>0);removeStage.setEnabled(!busy&&i>0);
+        compareChains.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
+        chainChoice.setEnabled(!busy);stageChoice.setEnabled(!busy&&!stages.empty());
+    }
+    void addChainStage(){
+        if(busy||types.getSelectedId()<=0)return;
+        auto& stages=chains[selectedChain()];if(stages.size()>=6)return;
+        if(!stages.empty()&&stages.front().path.endsWithIgnoreCase(".clap")!=clap()){
+            status.setText("Each chain currently requires one plugin format",dontSendNotification);return;
+        }
+        auto key=pluginKey();auto params=overrides.find(key);
+        if(clap()&&params!=overrides.end()&&!params->second.empty()){
+            status.setText("Close the native CLAP editor to capture state before adding this plugin",dontSendNotification);return;
+        }
+        ChainStage stage{currentPath,types.getText(),types.getSelectedId()-1,File{},false};
+        auto state=savedStates.find(key);
+        if(state!=savedStates.end()&&state->second.existsAsFile()){
+            if(stateDirectory.createDirectory().failed()){status.setText("Cannot create state directory",dontSendNotification);return;}
+            stage.state=stateDirectory.getChildFile(Uuid().toString()+".chain-state");
+            if(!state->second.copyFileTo(stage.state)){status.setText("Cannot copy chain state",dontSendNotification);return;}
+        }
+        stages.push_back(std::move(stage));refreshChain();stageChoice.setSelectedId(static_cast<int>(stages.size()),dontSendNotification);refreshChain();
+        status.setText("Plugin added to chain "+String(selectedChain()==0?"A":"B")+" using saved state or defaults",dontSendNotification);
+    }
+    void changeStage(bool remove){
+        if(busy)return;auto& stages=chains[selectedChain()];int i=stageChoice.getSelectedId()-1;
+        if(i<0||i>=static_cast<int>(stages.size()))return;
+        if(remove){if(stages[i].state.existsAsFile())stages[i].state.deleteFile();stages.erase(stages.begin()+i);}
+        else stages[i].bypass=!stages[i].bypass;
+        refreshChain();
+    }
+    void measureChain(int index,bool thenB){
+        auto& stages=chains[index];if(stages.empty())return;
+        bool isClap=stages.front().path.endsWithIgnoreCase(".clap");
+        String name=index==0?"Chain A":"Chain B";
+        StringArray args{isClap?"--chain-clap":"--chain-vst3"};args.addArray(settings());
+        String description;
+        for(auto& stage:stages){
+            args.addArray(StringArray{"--stage",stage.path,String(stage.index),stage.state.existsAsFile()?stage.state.getFullPathName():"-",stage.bypass?"1":"0"});
+            if(description.isNotEmpty())description+=" > ";description+=stage.name+(stage.bypass?" [bypass]":"");
+        }
+        captureMetadata(false);measurementMeta["type"]=name.toStdString();measurementMeta["plugin"]=description.toStdString();
+        measurementMeta["format"]=isClap?"CLAP":"VST3";
+        launch("Measuring "+name+"...",supervised(isClap?"opa_clap_probe":"opa_probe",args,120000),125000,
+            [this,index,thenB,name,description](Result r){
+                handleResponse(std::move(r));
+                if(!valid){status.setText(name+" failed - see Logs",dontSendNotification);return;}
+                setSource(name+" | "+description);
+                if(thenB){plot.hold(name+" | "+description);measureChain(1,false);}
+                else status.setText(index==1&&!chains[0].empty()?"Chain A held; Chain B current. CSV exports current chain.":"Chain measurement complete",dontSendNotification);
+            });
+    }
+    void compareBoth(){
+        if(busy||chains[0].empty()&&chains[1].empty())return;
+        editorFailure.clear();analysis.setSelectedId(2,dontSendNotification);clearResult();plot.clearHold();refreshLayout();
+        if(!chains[0].empty())measureChain(0,!chains[1].empty());else measureChain(1,false);
+    }
     void setBusy(bool b) {
         busy=b; discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing));search.setEnabled(!b);types.setEnabled(!b&&types.getNumItems()>1);
@@ -351,6 +423,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             measure.setEnabled(ready&&!sessionPending);reference.setEnabled(false);
             for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!sessionPending);
         }
+        refreshChain();
     }
     void rebuildLibrary(){
         filtering=true;paths.clear();auto needle=search.getText().trim();
@@ -398,7 +471,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }
     }
     void recordResult(const String& output){
-        auto type=measurementMeta.find("type");if(type!=measurementMeta.end())setSource(type->second=="Reference"?"INTERNAL REFERENCE - not the selected plugin":String(type->second)+"  |  "+(clap()?"CLAP":"VST3"));
+        auto type=measurementMeta.find("type");if(type!=measurementMeta.end())setSource(type->second=="Reference"?"INTERNAL REFERENCE - not the selected plugin":String(type->second)+"  |  "+(measurementMeta.contains("format")?String(measurementMeta["format"]):String(clap()?"CLAP":"VST3")));
         lastCsv=String::fromUTF8(opa::measurementCsv(output.toStdString(),measurementMeta).c_str());
         exportCsv.setEnabled(lastCsv.isNotEmpty());
     }
@@ -442,6 +515,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         hammerTab.setToggleState(hammer,dontSendNotification);perfTab.setToggleState(perf,dontSendNotification);
         plot.setVisible(lin);tonePlot.setVisible(!lin);phaseView.setVisible(lin);
         analysis.setVisible(false);types.setVisible(types.getNumItems()>1);
+        for(auto* c:std::initializer_list<Component*>{&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains})c->setVisible(chainsOpen);
         inspect.setVisible(advancedOpen);reference.setVisible(advancedOpen);
         log.setVisible(advancedOpen);
         genericParams.setVisible(advancedOpen&&clap());paramChoice.setVisible(advancedOpen&&clap());paramValue.setVisible(advancedOpen&&clap());applyParam.setVisible(advancedOpen&&clap());
@@ -815,7 +889,7 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&advanced,&openLogs})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
         sub.setText("0.1.3  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
@@ -825,6 +899,12 @@ public:
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab})tab->setColour(TextButton::buttonOnColourId,Colour(0xff2c6960));
         linearTab.onClick=[this]{selectTab(2);};harmonicTab.onClick=[this]{selectTab(1);};scopeTab.onClick=[this]{selectTab(1,true);};
         dynamicsTab.onClick=[this]{selectTab(4);};aliasTab.onClick=[this]{selectTab(5);};sweepTab.onClick=[this]{selectTab(3);};hammerTab.onClick=[this]{selectTab(6);};perfTab.onClick=[this]{selectTab(7);};
+        chainChoice.addItem("Chain A",1);chainChoice.addItem("Chain B",2);chainChoice.setSelectedId(1,dontSendNotification);
+        stageChoice.setTextWhenNothingSelected("No stages");chainSummary.setColour(Label::textColourId,muted);
+        chainChoice.onChange=[this]{refreshChain();};stageChoice.onChange=[this]{refreshChain();};
+        chainsButton.onClick=[this]{chainsOpen=!chainsOpen;chainsButton.setToggleState(chainsOpen,dontSendNotification);refreshChain();refreshLayout();};
+        addStage.onClick=[this]{addChainStage();};bypassStage.onClick=[this]{changeStage(false);};removeStage.onClick=[this]{changeStage(true);};
+        compareChains.onClick=[this]{compareBoth();};
         initDiagnostics();openLogs.onClick=[this]{if(diagnosticFailed||!diagnosticFile.existsAsFile())status.setText("Diagnostic log unavailable: check application data folder permissions",dontSendNotification);else diagnosticFile.revealToUser();};
         openLogs.setTooltip("Open the local diagnostic log folder. Logs contain plugin paths and test settings.");
         advanced.onClick=[this]{advancedOpen=!advancedOpen;advanced.setToggleState(advancedOpen,dontSendNotification);refreshLayout();};
@@ -987,6 +1067,14 @@ public:
         heading.setBounds(left.removeFromTop(24));
         auto buttons=left.removeFromTop(32);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         search.setBounds(left.removeFromTop(32).reduced(2));
+        chainsButton.setBounds(left.removeFromTop(30).reduced(2));
+        if(chainsOpen){
+            chainSummary.setBounds(left.removeFromTop(22).reduced(2));
+            auto select=left.removeFromTop(30);chainChoice.setBounds(select.removeFromLeft(95).reduced(2));addStage.setBounds(select.reduced(2));
+            stageChoice.setBounds(left.removeFromTop(30).reduced(2));
+            auto actions=left.removeFromTop(30);bypassStage.setBounds(actions.removeFromLeft(actions.getWidth()/2).reduced(2));removeStage.setBounds(actions.reduced(2));
+            compareChains.setBounds(left.removeFromTop(32).reduced(2));
+        }
         auto utility=left.removeFromBottom(32);advanced.setBounds(utility.removeFromLeft(utility.getWidth()/3).reduced(2));openLogs.setBounds(utility.removeFromLeft(utility.getWidth()/2).reduced(2));exportCsv.setBounds(utility.reduced(2));
         auto presetRow=left.removeFromBottom(32);savePreset.setBounds(presetRow.removeFromLeft(presetRow.getWidth()/2).reduced(2));loadPreset.setBounds(presetRow.reduced(2));
         if(advancedOpen&&clap()){
