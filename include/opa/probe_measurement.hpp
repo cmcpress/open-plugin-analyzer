@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
     if(args.size()<4||(args.size()>6&&args.size()!=11))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
@@ -27,9 +27,10 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
     auto hz=args.size()>=5?number(args[4]):1000;
     if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
-    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics")throw std::invalid_argument("Unknown measurement option");
+    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing")throw std::invalid_argument("Unknown measurement option");
     ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
     s.sweep=args.size()>=6&&args[5]=="sweep";s.dynamics=args.size()>=6&&args[5]=="dynamics";
+    s.aliasing=args.size()>=6&&args[5]=="aliasing";
     if(args.size()==11){
         if(!s.dynamics)throw std::invalid_argument("Durations only apply to dynamics");
         s.lowDb=number(args[6]);s.highDb=number(args[7]);s.settle=number(args[8]);s.hold=number(args[9]);s.release=number(args[10]);
@@ -56,7 +57,9 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
             }
             out<<"sweep_end=1\n";return;
         }
-        auto r=measureHarmonics(p,s.spec,s.frequency,s.peak,s.fftSize);
+        AliasResult alias;
+        if(s.aliasing)alias=measureAliasing(p,s.spec,s.frequency,s.peak,s.fftSize);
+        auto r=s.aliasing?std::move(alias.measured):measureHarmonics(p,s.spec,s.frequency,s.peak,s.fftSize);
         out<<"frequency_hz="<<r.tone.frequencyHz<<"\ngain_db="<<r.tone.gainDb
                  <<"\nthd_ratio="<<r.tone.thdRatio<<"\nthdn_ratio="<<r.thdnRatio
                  <<"\nresidual_ratio="<<r.residualRatio<<"\ndc="<<r.dc
@@ -64,6 +67,11 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
         for(auto& h:r.harmonics)out<<"harmonic="<<h.order<<','<<h.hz<<','<<h.dbfs<<','<<h.dbc<<'\n';
         for(auto& q:r.spectrum)out<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
         for(auto& q:r.waveform)out<<"wave="<<q.milliseconds<<','<<q.input<<','<<q.output<<'\n';
+        if(s.aliasing){
+            out<<"alias_version=1\nalias_ratio="<<alias.candidateRatio<<"\nalias_ambiguous="<<alias.ambiguousCount<<'\n';
+            for(auto& q:alias.candidates)out<<"alias="<<q.order<<','<<q.originalHz<<','<<q.foldedHz<<','<<q.dbc<<'\n';
+            out<<"alias_end=1\n";
+        }
         out<<"tone_end=1\n";
         return;
     }
