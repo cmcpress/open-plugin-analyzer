@@ -1,11 +1,11 @@
 # OpenPluginAnalyzer (working name)
 
-Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, written in C++20. This is a pre-alpha command-line project (0.0.2), not a desktop application yet.
+Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, written in C++20. This is a pre-alpha command-line project (0.0.3), not a desktop application yet.
 
 ## What exists
 - Double-precision radix-2 FFT, coherent sine generation, calibrated peak amplitude and band-limited harmonic THD.
 - Framework-independent processor interface and continuous-tone measurements of gain, harmonic distortion and reported latency, using configurable sample rate, block size and FFT size internally.
-- Separate command-line probe process with a built-in reference gain processor. An optional JUCE 8.0.8 adapter scans an explicitly supplied VST3 binary or bundle and attempts to load and process the selected effect offline. VST3 compatibility is experimental until exercised with real plugins.
+- Separate command-line probe process with a built-in reference gain processor. An optional JUCE 8.0.8 adapter scans an explicitly supplied VST3 binary or bundle and attempts to load and process the selected effect offline. VST3 compatibility remains experimental. CI now builds an actual reference VST3 gain effect and checks scanning, gain, THD and latency.
 - Tests for DSP accuracy, block-size independence and reference probe output.
 - GitHub Actions builds Windows and Linux binaries and runs tests.
 
@@ -26,13 +26,20 @@ opa_probe --vst3 /path/to/effect.vst3 0
 ```
 On Windows use opa_probe.exe. VST3 commands require the JUCE-enabled build. Quote paths containing spaces. The probe measures the left output from a mono tone duplicated across main input channels. It tries stereo then mono; sidechains, instruments, plugin editors and parameter control are not supported. The VST3 adapter currently processes float32, with float64 measurement math. The fixed 1 kHz request is adjusted to an exact FFT bin; the probe reports the actual frequency. One second of settling plus reported latency is discarded. Slow dynamics or modulation may require a future measurement mode. THD excludes noise and is not THD+N.
 
-The separate probe can be launched as a child process by a future GUI. Supervision, timeout, crash recovery, IPC and sandboxing are not implemented yet. Only load trusted plugin binaries; a separate process is not a security sandbox.
+## Discovery and supervised probing
+```
+opa_discover
+opa_discover /custom/plugin/folder
+opa_supervise 30000 /absolute/path/to/opa_probe --vst3 /path/to/effect.vst3 0
+```
+Discovery lists VST3 file and bundle candidates without loading them, using common Windows or Linux roots or explicit paths. It does not validate binaries or maintain a database. Supervisor runs one child directly without a shell and returns its exit status (124 timeout, 125 launch/wait error, 126 abnormal termination). It terminates a hung direct child; descendant cleanup, structured IPC, automatic restart, GUI integration and security sandboxing are future work. Output is inherited from the child; use trusted plugin binaries only. On Windows use the .exe suffix and quote paths containing spaces.
+
 
 ## Downloads
 Visit Actions > Build and test > successful run > Artifacts. These are command-line builds, not installers. Windows Server build success does not establish Windows 10 desktop compatibility.
 
 ## Roadmap
-1. Verify VST3 build and test with a bundled reference VST3; add supervised worker lifecycle and filesystem discovery.
+1. Verify the new reference VST3 and supervisor CI tests, broaden third-party plugin compatibility, and add structured worker IPC.
 2. Native CLAP adapter; add scanning, parameters and editor windows.
 3. Desktop linear/phase response, harmonic and oscilloscope views.
 4. Dynamics, aliasing, export and packaging.
