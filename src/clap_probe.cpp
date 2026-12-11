@@ -16,6 +16,9 @@
 #include <clap/ext/audio-ports.h>
 #include <clap/ext/latency.h>
 #include <clap/ext/params.h>
+#include <clap/ext/state.h>
+#include <fstream>
+#include <cstdint>
 #include <cmath>
 #include <limits>
 #include <clap/ext/render.h>
@@ -175,6 +178,54 @@ public:
         for(auto id:due)if(timers_.contains(id))ext->on_timer(plugin_,id);
     }
 #endif
+    bool hasState()const{return plugin_->get_extension(plugin_,CLAP_EXT_STATE)!=nullptr;}
+    void loadState(const fs::path& path){
+        auto* ext=static_cast<const clap_plugin_state_t*>(plugin_->get_extension(plugin_,CLAP_EXT_STATE));
+        if(!ext)throw std::runtime_error("CLAP plugin has no state extension");
+        if(active_)stop();
+        constexpr uintmax_t limit=64*1024*1024;
+        auto size=fs::file_size(path);
+        if(size>limit)throw std::runtime_error("CLAP state exceeds 64 MiB");
+        std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error("Cannot open CLAP state");
+        clap_istream_t stream{};stream.ctx=&in;
+        stream.read=[](const clap_istream_t* s,void* data,uint64_t n)->int64_t{
+            if(n>64*1024*1024)return -1;
+            auto& f=*static_cast<std::ifstream*>(s->ctx);
+            f.read(static_cast<char*>(data),static_cast<std::streamsize>(n));
+            return f.bad()?-1:static_cast<int64_t>(f.gcount());
+        };
+        if(!ext->load(plugin_,&stream)||in.bad())throw std::runtime_error("CLAP state load failed");
+        // Loading while inactive may request reactivation; next prepare uses new settings.
+        restart_.store(false);service();
+    }
+    void saveState(const fs::path& path){
+        auto* ext=static_cast<const clap_plugin_state_t*>(plugin_->get_extension(plugin_,CLAP_EXT_STATE));
+        if(!ext)throw std::runtime_error("CLAP plugin has no state extension");
+        stop();
+        std::vector<char> bytes;
+        clap_ostream_t stream{};stream.ctx=&bytes;
+        stream.write=[](const clap_ostream_t* s,const void* data,uint64_t n)->int64_t{
+            auto& b=*static_cast<std::vector<char>*>(s->ctx);
+            if(n>64*1024*1024-b.size())return -1;
+            if(n==0)return 0;
+            try{auto* p=static_cast<const char*>(data);b.insert(b.end(),p,p+static_cast<std::size_t>(n));}
+            catch(...){return -1;}
+            return static_cast<int64_t>(n);
+        };
+        if(!ext->save(plugin_,&stream))throw std::runtime_error("CLAP state save failed");
+        auto tmp=path;tmp+=".tmp";
+        try{
+            {std::ofstream out(tmp,std::ios::binary|std::ios::trunc);
+             if(!bytes.empty())out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+             out.close();if(!out)throw std::runtime_error("Cannot write CLAP state");}
+#ifdef _WIN32
+            if(!MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+                throw std::runtime_error("Cannot replace CLAP state");
+#else
+            fs::rename(tmp,path);
+#endif
+        }catch(...){std::error_code ec;fs::remove(tmp,ec);throw;}
+    }
     const clap_plugin_params_t* params()const{
         return static_cast<const clap_plugin_params_t*>(plugin_->get_extension(plugin_,CLAP_EXT_PARAMS));
     }
@@ -336,7 +387,7 @@ int main(int argc,char** argv)
     try{
         if(argc<3){std::cerr<<"Usage: opa_clap_probe --scan PATH | --clap PATH [INDEX]\n";return 2;}
         auto mode=utf8(fs::path(argv[1]));
-        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params"&&mode!="--session-clap")throw std::invalid_argument("Unknown mode");
+        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params"&&mode!="--session-clap"&&mode!="--save-clap-state")throw std::invalid_argument("Unknown mode");
 #ifdef OPA_CLAP_GUI
         std::unique_ptr<juce::ScopedJuceInitialiser_GUI> guiInit;
         if(mode=="--session-clap")guiInit=std::make_unique<juce::ScopedJuceInitialiser_GUI>();
@@ -356,24 +407,41 @@ int main(int argc,char** argv)
         ClapProcessor p(m,desc->id);
         std::vector<std::string> options;
         int firstOption=4;
+        fs::path savePath,loadPath;
+        std::vector<std::pair<clap_id,double>> paramChanges;
         if(mode=="--session-clap"){if(argc<5)throw std::invalid_argument("Missing session directory");firstOption=5;}
         for(int i=firstOption;i<argc;++i){
             auto arg=utf8(fs::path(argv[i]));
-            if(arg=="--param"){
+            if(arg=="--state"||arg=="--save-state"){
+                if(i+1>=argc)throw std::invalid_argument("Missing state path");
+                auto& target=arg=="--state"?loadPath:savePath;
+                if(!target.empty())throw std::invalid_argument("Duplicate state option");
+                target=fs::path(argv[++i]);
+            }else if(arg=="--param"){
                 if(i+2>=argc)throw std::invalid_argument("Expected parameter ID and value");
                 auto idText=utf8(fs::path(argv[++i])),valueText=utf8(fs::path(argv[++i]));
                 std::size_t ni=0,nv=0;auto id=std::stoull(idText,&ni);auto value=std::stod(valueText,&nv);
                 if(ni!=idText.size()||nv!=valueText.size()||id>std::numeric_limits<clap_id>::max())
                     throw std::invalid_argument("Invalid parameter argument");
-                p.setParam(static_cast<clap_id>(id),value);
+                paramChanges.emplace_back(static_cast<clap_id>(id),value);
             }else options.push_back(arg);
         }
+        if(!loadPath.empty())p.loadState(loadPath);
+        for(auto [id,value]:paramChanges)p.setParam(id,value);
+        if(mode=="--save-clap-state"){if(savePath.empty())throw std::invalid_argument("Missing --save-state");p.saveState(savePath);std::cout<<"state_saved=1\n";return 0;}
         if(mode=="--params"){p.listParams();return 0;}
         if(mode=="--session-clap"){
 #ifdef OPA_CLAP_GUI
             opa::EditorSession session{fs::path(argv[4])};
-            ClapGuiSession window(p,session);
-            juce::MessageManager::getInstance()->runDispatchLoop();return window.failed()?1:0;
+            bool failed=false;
+            {ClapGuiSession window(p,session);
+             juce::MessageManager::getInstance()->runDispatchLoop();failed=window.failed();}
+            if(failed)return 1;
+            if(!savePath.empty()){
+                if(p.hasState()){p.saveState(savePath);std::cout<<"state_saved=1\n";}
+                else std::cout<<"state_unsupported=1\n";
+            }
+            return 0;
 #else
             throw std::runtime_error("CLAP GUI requires desktop build");
 #endif

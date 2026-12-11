@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="opa-editor-") as tmp:
     if mode == "--session-vst3":
         args.append(str(root / "plugin.state"))
     else:
-        args.extend(["--param", "7", "0.25"])
+        args.extend(["--param", "7", "0.25", "--save-state", str(root / "plugin.state")])
     with (root / "worker.log").open("wb") as log:
         process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
         def await_file(name):
@@ -43,6 +43,10 @@ with tempfile.TemporaryDirectory(prefix="opa-editor-") as tmp:
                     assert "response_end=1" in data
             (root / "close").touch()
             assert process.wait(timeout=15) == 0
+            if mode == "--session-clap":
+                restored = subprocess.check_output([probe, "--clap", plugin, "0", "--state", str(root / "plugin.state")], text=True, timeout=20)
+                gain = float(next(line.split("=")[1] for line in restored.splitlines() if line.startswith("gain_db=")))
+                assert abs(gain + 12.04119983) < .001, gain
         except Exception:
             process.kill()
             process.wait()
