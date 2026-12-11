@@ -34,6 +34,7 @@ if(OPA_WITH_VST3)
   target_link_libraries(opa_desktop PRIVATE juce::juce_gui_basics Threads::Threads)
   install(TARGETS opa_desktop RUNTIME DESTINATION bin)
   if(BUILD_TESTING)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
     juce_add_plugin(opa_reference
       COMPANY_NAME "OpenPluginAnalyzer"
       PLUGIN_MANUFACTURER_CODE OpaA
@@ -53,6 +54,9 @@ if(OPA_WITH_VST3)
       "-DPLUGIN=${CMAKE_CURRENT_BINARY_DIR}/opa_reference_artefacts/$<CONFIG>/VST3/OPA Reference Gain.vst3"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_vst3.cmake")
     set_tests_properties(vst3_reference PROPERTIES TIMEOUT 180)
+    add_test(NAME vst3_editor_session COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_editor_session.py"
+      "$<TARGET_FILE:opa_probe>" --session-vst3 "${CMAKE_CURRENT_BINARY_DIR}/opa_reference_artefacts/$<CONFIG>/VST3/OPA Reference Gain.vst3")
+    set_tests_properties(vst3_editor_session PROPERTIES TIMEOUT 100)
   endif()
 else()
   add_executable(opa_probe src/probe.cpp)
@@ -86,6 +90,18 @@ if(OPA_WITH_CLAP)
       "-DPLUGIN=$<TARGET_FILE:opa_reference_clap>"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_clap.cmake")
     set_tests_properties(clap_reference PROPERTIES TIMEOUT 180)
+    if(OPA_WITH_VST3)
+      target_compile_definitions(opa_reference_clap PRIVATE OPA_TEST_CLAP_GUI=1)
+      if(WIN32)
+        target_link_libraries(opa_reference_clap PRIVATE user32)
+      else()
+        find_package(X11 REQUIRED)
+        target_link_libraries(opa_reference_clap PRIVATE X11::X11)
+      endif()
+      add_test(NAME clap_editor_session COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_editor_session.py"
+        "$<TARGET_FILE:opa_clap_probe>" --session-clap "$<TARGET_FILE:opa_reference_clap>")
+      set_tests_properties(clap_editor_session PROPERTIES TIMEOUT 100)
+    endif()
   endif()
 endif()
 if(BUILD_TESTING)
