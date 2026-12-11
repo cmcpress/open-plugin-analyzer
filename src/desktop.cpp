@@ -146,12 +146,13 @@ public:
 };
 struct TonePlotPoint { double x,y,z=0,w=0; };
 class TonePlot final:public Component {
-    std::vector<TonePlotPoint> spectrum,harmonics,wave,sweep,curve,envelope,aliases;
+    std::vector<TonePlotPoint> spectrum,harmonics,wave,sweep,curve,envelope,aliases,performance;
+    std::vector<TonePlotPoint> kernels[7];
     int mode=0;
 public:
-    void clear(){spectrum.clear();harmonics.clear();wave.clear();sweep.clear();curve.clear();envelope.clear();aliases.clear();repaint();}
+    void clear(){spectrum.clear();harmonics.clear();wave.clear();sweep.clear();curve.clear();envelope.clear();aliases.clear();performance.clear();for(auto& k:kernels)k.clear();repaint();}
     void setMode(int m){mode=m;repaint();}
-    bool hasData()const{return !spectrum.empty()||!sweep.empty()||!curve.empty();}
+    bool hasData()const{return !spectrum.empty()||!sweep.empty()||!curve.empty()||!performance.empty()||!kernels[0].empty();}
     void load(const String& output){
         clear();
         for(auto& line:StringArray::fromLines(output)){
@@ -165,13 +166,38 @@ public:
             else if(key=="curve"&&parts.size()==3)curve.push_back({v(0),v(1),v(2)});
             else if(key=="envelope"&&parts.size()==4)envelope.push_back({v(0),v(1),v(2),v(3)});
             else if(key=="alias"&&parts.size()==4)aliases.push_back({v(0),v(3),v(1),v(2)});
+            else if(key=="perf_block"&&parts.size()==2)performance.push_back({v(0),v(1)});
+            else if(key=="kernel"&&parts.size()==4&&v(0)>=1&&v(0)<=7&&v(1)>0)kernels[static_cast<int>(v(0))-1].push_back({v(1),v(2),v(3)});
         }
         repaint();
+    }
+    void paintAdvanced(Graphics& g,Rectangle<float> r){
+        const bool hammer=mode==9;
+        g.setColour(muted);g.setFont(12.f);g.drawText(hammer?"HAMMERSTEIN MODEL - SCALED BRANCH MAGNITUDE (dB)":"OFFLINE PROCESSING TIME PER BLOCK (microseconds)",10,0,getWidth()-20,20,Justification::centredLeft);
+        if(hammer?kernels[0].empty():performance.empty()){g.drawText("Click Measure to run this analysis",r.toNearestInt(),Justification::centred);return;}
+        double lo=hammer?-140:0,hi=hammer?12:1;
+        if(hammer){for(auto& k:kernels)for(auto& p:k)hi=std::max(hi,p.y);}
+        else for(auto& p:performance)hi=std::max(hi,p.y*1.05);
+        double xmin=hammer?kernels[0].front().x:1,xmax=hammer?kernels[0].back().x:performance.back().x;
+        if(xmax<=xmin)xmax=xmin+1;
+        auto x=[&](double v){return r.getX()+r.getWidth()*static_cast<float>(hammer?std::log(v/xmin)/std::log(xmax/xmin):(v-xmin)/(xmax-xmin));};
+        auto y=[&](double v){return r.getBottom()-r.getHeight()*static_cast<float>((std::clamp(v,lo,hi)-lo)/(hi-lo));};
+        g.setFont(10.f);
+        for(int i=0;i<=4;++i){auto value=lo+(hi-lo)*i/4;auto yy=y(value);g.setColour(Colour(0xff37404a));g.drawHorizontalLine(static_cast<int>(yy),r.getX(),r.getRight());g.setColour(muted);g.drawText(String(value,0),0,static_cast<int>(yy)-7,54,14,Justification::centredRight);}
+        auto tick=[&](double f){auto xx=x(f);g.setColour(Colour(0xff37404a));g.drawVerticalLine(static_cast<int>(xx),r.getY(),r.getBottom());g.setColour(muted);g.drawText(hammer?formatHz(f):String(f,0),static_cast<int>(xx)-27,static_cast<int>(r.getBottom())+2,54,14,Justification::centred);};
+        if(hammer){for(double f:{20.,50.,100.,200.,500.,1000.,2000.,5000.,10000.,20000.})if(f>=xmin&&f<=xmax)tick(f);}
+        else for(int i=0;i<=4;++i)tick(xmin+(xmax-xmin)*i/4);
+        const Colour colours[]={accent,Colour(0xffe9ad65),Colour(0xff99aaff),Colour(0xffe08cb3),Colour(0xffb7ce78),Colour(0xff73b6e5),Colour(0xfff4e68b)};
+        auto draw=[&](const std::vector<TonePlotPoint>& points,Colour c){Path path;bool first=true;for(auto& p:points){if(first){path.startNewSubPath(x(p.x),y(p.y));first=false;}else path.lineTo(x(p.x),y(p.y));}g.setColour(c);g.strokePath(path,PathStrokeType(1.4f));};
+        if(hammer){for(int k=0;k<7;++k){draw(kernels[k],colours[k]);g.setColour(colours[k]);g.drawText("Order "+String(k+1),static_cast<int>(r.getRight())-58,static_cast<int>(r.getY())+k*14,56,14,Justification::centredRight);}}
+        else draw(performance,accent);
+        g.setColour(muted);g.drawText(hammer?"Output frequency | model fit, not direct harmonic levels":"Block index | elapsed time, not system CPU utilization",r.withY(r.getBottom()+14).withHeight(12).toNearestInt(),Justification::centred);
     }
     void paint(Graphics& g)override{
         g.fillAll(panel);
         auto r=getLocalBounds().toFloat().reduced(8).withTrimmedLeft(48).withTrimmedTop(22).withTrimmedBottom(26);
         if(r.getWidth()<20||r.getHeight()<20)return;
+        if(mode==9||mode==10){paintAdvanced(g,r);return;}
         bool isSpec=mode==0,isHarm=mode==1||mode==8,isWave=mode==2,isTransfer=mode==3,isSweep=mode==4,isCurve=mode==5,isEnvelope=mode==6,isGain=mode==7;
         auto& points=mode==8?aliases:isSpec?spectrum:isHarm?harmonics:isSweep?sweep:isCurve?curve:(isEnvelope||isGain)?envelope:wave;
         String heading=mode==8?"FOLDED HARMONIC CANDIDATES (dBc)":isSpec?"OUTPUT SPECTRUM (dBFS peak/bin)":isHarm?"HARMONICS (dBc)":isWave?"INPUT / OUTPUT WAVEFORM":isTransfer?"INPUT / OUTPUT TRANSFER (XY)":isCurve?"STATIC INPUT / OUTPUT (dBFS)":isEnvelope?"STEPPED TONE LEVEL (dBFS)":isGain?"GAIN CHANGE OVER TIME (dB)":"DISTORTION VS INPUT LEVEL";
@@ -231,7 +257,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     LookAndFeel_V4 theme;
     Label title,sub,heading,status,details,sourceLabel;
     TextEditor search;
-    TextButton linearTab{"Linear"},harmonicTab{"Harmonic"},scopeTab{"Scope"},dynamicsTab{"Dynamics"},aliasTab{"Aliasing"},sweepTab{"Distortion sweep"},advanced{"Settings"};
+    TextButton linearTab{"Linear"},harmonicTab{"Harmonic"},scopeTab{"Scope"},dynamicsTab{"Dynamics"},aliasTab{"Aliasing"},sweepTab{"Sweep"},hammerTab{"Hammerstein"},perfTab{"Performance"},advanced{"Settings"};
     bool advancedOpen=false,filtering=false,sessionReady=false,workflowTest=false;
     String queuedPath,editorFailure;
     StringArray allPaths;
@@ -308,7 +334,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     void setBusy(bool b) {
         busy=b; discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing));search.setEnabled(!b);types.setEnabled(!b&&types.getNumItems()>1);
-        for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing));
+        for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing));
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
         inspect.setEnabled(!b&&currentPath.isNotEmpty());measure.setEnabled(!b&&types.getSelectedId()>0);
         editPlugin.setButtonText(sessionReady?"Show plugin UI":"Open plugin UI");
@@ -408,22 +434,23 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         plot.setData(std::move(points));recordResult(r.output);status.setText(editorFailure.isEmpty()?"Linear response complete":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
     }
     void updateView(){
-        bool lin=linear(), sweep=analysis.getSelectedId()==3, dyn=analysis.getSelectedId()==4, alias=analysis.getSelectedId()==5;
+        bool lin=linear(), sweep=analysis.getSelectedId()==3, dyn=analysis.getSelectedId()==4, alias=analysis.getSelectedId()==5, hammer=analysis.getSelectedId()==6, perf=analysis.getSelectedId()==7;
         linearTab.setToggleState(lin,dontSendNotification);
         harmonicTab.setToggleState(analysis.getSelectedId()==1&&toneView.getSelectedId()!=3,dontSendNotification);
         scopeTab.setToggleState(analysis.getSelectedId()==1&&toneView.getSelectedId()==3,dontSendNotification);
         dynamicsTab.setToggleState(dyn,dontSendNotification);aliasTab.setToggleState(alias,dontSendNotification);sweepTab.setToggleState(sweep,dontSendNotification);
+        hammerTab.setToggleState(hammer,dontSendNotification);perfTab.setToggleState(perf,dontSendNotification);
         plot.setVisible(lin);tonePlot.setVisible(!lin);phaseView.setVisible(lin);
         analysis.setVisible(false);types.setVisible(types.getNumItems()>1);
         inspect.setVisible(advancedOpen);reference.setVisible(advancedOpen);
         log.setVisible(advancedOpen);
         genericParams.setVisible(advancedOpen&&clap());paramChoice.setVisible(advancedOpen&&clap());paramValue.setVisible(advancedOpen&&clap());applyParam.setVisible(advancedOpen&&clap());
         resetSettings.setVisible(advancedOpen);rate.setVisible(true);level.setVisible(true);
-        block.setVisible(advancedOpen);fftSize.setVisible(advancedOpen);toneFrequency.setVisible(!lin&&!dyn||advancedOpen);
+        block.setVisible(advancedOpen);fftSize.setVisible(advancedOpen);toneFrequency.setVisible((!lin&&!dyn&&!hammer&&!perf)||advancedOpen);
         hold.setVisible(lin);clearHold.setVisible(lin);zoom.setVisible(lin);
-        toneView.setVisible(!lin&&!sweep&&!dyn&&!alias);
+        toneView.setVisible(!lin&&!sweep&&!dyn&&!alias&&!hammer&&!perf);
         dynamicsView.setVisible(dyn);stepHigh.setVisible(dyn);stepDuration.setVisible(dyn);
-        tonePlot.setMode(alias?8:dyn?4+dynamicsView.getSelectedId():sweep?4:toneView.getSelectedId()-1);
+        tonePlot.setMode(perf?10:hammer?9:alias?8:dyn?4+dynamicsView.getSelectedId():sweep?4:toneView.getSelectedId()-1);
     }
     String pluginKey()const{return currentPath+"\n"+String(types.getSelectedId());}
     void choosePreset(bool saving){
@@ -528,6 +555,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto mode=analysis.getSelectedId();
         if(mode==3)args.add("sweep");
         if(mode==5)args.add("aliasing");
+        if(mode==6)args.add("hammerstein");
+        if(mode==7)args.add("performance");
         if(mode==4){
             args.add("dynamics");args.add("-36");args.add(String(stepHigh.getSelectedId()-101));
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
@@ -558,6 +587,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             diagnosticResult("Session measurement | "+currentPath,r);
             if(sessionMode==2)handleResponse(std::move(r));
             else if(sessionMode==4)handleDynamics(std::move(r));
+            else if(sessionMode>=6)handleAdvanced(std::move(r),sessionMode);
             else if(sessionMode==3){
                 if(r.code==0&&field(r.output,"sweep_end")=="1"){
                     clearResult();tonePlot.load(r.output);tonePlot.setMode(4);valid=tonePlot.hasData();if(valid)recordResult(r.output);
@@ -638,16 +668,18 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         bool sweep=analysis.getSelectedId()==3,dyn=analysis.getSelectedId()==4;
         if(sweep)args.add("sweep");
         if(analysis.getSelectedId()==5)args.add("aliasing");
+        auto advancedMode=analysis.getSelectedId();if(advancedMode==6)args.add("hammerstein");if(advancedMode==7)args.add("performance");
         if(dyn){
             args.add("dynamics");args.add("-36");args.add(String(stepHigh.getSelectedId()-101));
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
         }
         if(!ref)appendPluginSettings(args);
-        int timeout=dyn?300000:sweep?120000:30000;
+        int timeout=dyn?300000:sweep||advancedMode==6?120000:30000;
         launch("Measuring in isolated worker...",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
-            [this,isLinear,sweep,dyn](Result r){
+            [this,isLinear,sweep,dyn,advancedMode](Result r){
                 if(isLinear)handleResponse(std::move(r));
                 else if(dyn)handleDynamics(std::move(r));
+                else if(advancedMode>=6)handleAdvanced(std::move(r),advancedMode);
                 else if(sweep){
                     if(r.code==0&&field(r.output,"sweep_end")=="1"){
                         tonePlot.load(r.output);tonePlot.setMode(4);valid=tonePlot.hasData();if(valid)recordResult(r.output);
@@ -656,6 +688,24 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     }else{log.setText(r.output,false);status.setText("Sweep failed (status "+String(r.code)+")",dontSendNotification);}
                 }else handleMeasurement(std::move(r));
             });
+    }
+    void handleAdvanced(Result r,int mode){
+        const bool hammer=mode==6;
+        if(r.code!=0||field(r.output,hammer?"hammerstein_end":"performance_end")!="1"){
+            clearResult();log.setText(r.output,false);status.setText("Advanced analysis failed (status "+String(r.code)+") - see Logs",dontSendNotification);return;
+        }
+        tonePlot.load(r.output);tonePlot.setMode(hammer?9:10);valid=tonePlot.hasData();
+        latency=field(r.output,"latency_samples")+" samples";frequency=formatHz(field(r.output,"sample_rate").getDoubleValue());
+        if(hammer){
+            gain=String(field(r.output,"validation_residual_ratio").getDoubleValue()*100,4)+" %";thd=thdn="N/A";
+            log.setText("Generalized Hammerstein model from signed impulse amplitudes; hold-out residual is an interpolation check, not proof of model validity. Orders 1-7.",false);
+        }else{
+            gain=String(field(r.output,"mean_us").getDoubleValue(),2)+" us";
+            thd=String(field(r.output,"p95_us").getDoubleValue(),2)+" us";
+            thdn=String(field(r.output,"deadline_percent").getDoubleValue(),2)+" %";
+            log.setText("Offline elapsed wall-clock time including adapter overhead, not CPU usage. Peak block: "+field(r.output,"max_us")+" us; prepare: "+field(r.output,"prepare_ms")+" ms",false);
+        }
+        if(valid)recordResult(r.output);status.setText(valid?"Analysis complete":"No measurement data",dontSendNotification);repaint();
     }
     void handleDynamics(Result r){
         if(r.code!=0||field(r.output,"dynamics_end")!="1"){
@@ -765,16 +815,16 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&advanced,&openLogs})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&advanced,&openLogs})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
         sub.setText("0.1.3  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
         search.setTextToShowWhenEmpty("Search plugins...",muted);search.onTextChange=[this]{rebuildLibrary();};
-        for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab})tab->setColour(TextButton::buttonOnColourId,Colour(0xff2c6960));
+        for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab})tab->setColour(TextButton::buttonOnColourId,Colour(0xff2c6960));
         linearTab.onClick=[this]{selectTab(2);};harmonicTab.onClick=[this]{selectTab(1);};scopeTab.onClick=[this]{selectTab(1,true);};
-        dynamicsTab.onClick=[this]{selectTab(4);};aliasTab.onClick=[this]{selectTab(5);};sweepTab.onClick=[this]{selectTab(3);};
+        dynamicsTab.onClick=[this]{selectTab(4);};aliasTab.onClick=[this]{selectTab(5);};sweepTab.onClick=[this]{selectTab(3);};hammerTab.onClick=[this]{selectTab(6);};perfTab.onClick=[this]{selectTab(7);};
         initDiagnostics();openLogs.onClick=[this]{if(diagnosticFailed||!diagnosticFile.existsAsFile())status.setText("Diagnostic log unavailable: check application data folder permissions",dontSendNotification);else diagnosticFile.revealToUser();};
         openLogs.setTooltip("Open the local diagnostic log folder. Logs contain plugin paths and test settings.");
         advanced.onClick=[this]{advancedOpen=!advancedOpen;advanced.setToggleState(advancedOpen,dontSendNotification);refreshLayout();};
@@ -807,7 +857,7 @@ public:
             if(it!=savedStates.end()){it->second.deleteFile();savedStates.erase(it);}
             overrides.erase(key);clearParams();clearResult();status.setText("Plugin settings reset to defaults",dontSendNotification);
         };
-        analysis.addItem("Harmonic analysis",1);analysis.addItem("Linear response",2);analysis.addItem("Distortion sweep",3);analysis.addItem("Dynamics",4);analysis.addItem("Aliasing",5);analysis.setSelectedId(2);
+        analysis.addItem("Harmonic analysis",1);analysis.addItem("Linear response",2);analysis.addItem("Distortion sweep",3);analysis.addItem("Dynamics",4);analysis.addItem("Aliasing",5);analysis.addItem("Hammerstein",6);analysis.addItem("Performance",7);analysis.setSelectedId(2);
         for(int v:{44100,48000,88200,96000,192000})rate.addItem(formatHz(v),v);
         rate.setSelectedId(48000);
         for(int v:{64,128,256,512,1024,2048})block.addItem(String(v)+" samples",v);
@@ -920,7 +970,8 @@ public:
         area.removeFromTop(40);area.removeFromLeft(286);
         area.removeFromTop(34);auto cards=area.removeFromTop(56).reduced(0,3);
         bool dyn=analysis.getSelectedId()==4;
-        String labels[]={dyn?"HIGH GAIN":"GAIN",dyn?"ATTACK":analysis.getSelectedId()==5?"ALIAS CAND.":"THD",dyn?"RELEASE":"THD+N","LATENCY","FREQ / RATE"};
+        bool hammer=analysis.getSelectedId()==6,perf=analysis.getSelectedId()==7;
+        String labels[]={hammer?"FIT RESIDUAL":perf?"MEAN BLOCK":dyn?"HIGH GAIN":"GAIN",perf?"P95 BLOCK":dyn?"ATTACK":analysis.getSelectedId()==5?"ALIAS CAND.":"THD",perf?"BLOCK BUDGET %":dyn?"RELEASE":"THD+N","LATENCY","FREQ / RATE"};
         String values[]={gain,thd,thdn,latency,frequency};
         for(int i=0;i<5;++i){
             auto r=cards.removeFromLeft(cards.getWidth()/(5-i)).reduced(4);
@@ -944,8 +995,8 @@ public:
         }
         if(advancedOpen)resetSettings.setBounds(left.removeFromBottom(30).reduced(2));
         list.setBounds(left.reduced(2));
-        auto tabs=r.removeFromTop(34);int n=6;
-        for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab})tab->setBounds(tabs.removeFromLeft(tabs.getWidth()/n--).reduced(2));
+        auto tabs=r.removeFromTop(34);int n=8;
+        for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab})tab->setBounds(tabs.removeFromLeft(tabs.getWidth()/n--).reduced(2));
         r.removeFromTop(56);
         auto pluginRow=r.removeFromTop(36);
         measure.setBounds(pluginRow.removeFromRight(92).reduced(2));closeEditor.setBounds(pluginRow.removeFromRight(112).reduced(2));editPlugin.setBounds(pluginRow.removeFromRight(128).reduced(2));
