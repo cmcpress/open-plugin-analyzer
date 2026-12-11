@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OpenPluginAnalyzer
+Comment=Offline audio plugin measurement
+Exec=OpenPluginAnalyzer
+Icon=OpenPluginAnalyzer
+Categories=AudioVideo;Audio;
+Terminal=false

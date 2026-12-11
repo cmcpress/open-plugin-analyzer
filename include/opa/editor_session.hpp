@@ -4,6 +4,9 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <chrono>
+#include <numbers>
+#include <algorithm>
 namespace opa {
 namespace fs=std::filesystem;
 inline void publish(const fs::path& dest,const std::string& text){
@@ -13,15 +16,44 @@ inline void publish(const fs::path& dest,const std::string& text){
 }
 class EditorSession {
     fs::path dir_;
+    using Clock=std::chrono::steady_clock;
+    ProcessSpec idleSpec_{};
+    bool idleReady_=false;
+    Clock::time_point last_{};
+    double credit_=0,phase_=0;
+    std::vector<double> idleBlock_;
+    void pump(Processor& p,Clock::time_point now){
+        auto flag=dir_/"meter";
+        if(!fs::exists(flag)){idleReady_=false;return;}
+        try{
+            if(!idleReady_){
+                p.prepare(idleSpec_);p.reset();
+                idleBlock_.resize(idleSpec_.blockSize);
+                last_=now;credit_=0;phase_=0;idleReady_=true;
+                return;
+            }
+            double elapsed=std::clamp(std::chrono::duration<double>(now-last_).count(),0.,0.06);
+            last_=now;
+            credit_=std::min(credit_+elapsed*idleSpec_.sampleRate,4.0*idleBlock_.size());
+            const auto step=2*std::numbers::pi*1000/idleSpec_.sampleRate;
+            while(credit_>=idleBlock_.size()){
+                for(auto& x:idleBlock_){x=0.12589254117941673*std::sin(phase_);phase_+=step;if(phase_>=2*std::numbers::pi)phase_-=2*std::numbers::pi;}
+                p.process(idleBlock_);credit_-=idleBlock_.size();
+                for(double x:idleBlock_)if(!std::isfinite(x))throw std::runtime_error("Non-finite meter signal");
+            }
+        }catch(const std::exception& e){
+            idleReady_=false;fs::remove(flag);publish(dir_/"meter_error",e.what());
+        }
+    }
 public:
     explicit EditorSession(fs::path dir):dir_(std::move(dir)){
         if(!fs::is_directory(dir_))throw std::runtime_error("Missing editor session directory");
     }
     void ready(){publish(dir_/"ready","ready\n");}
-    bool tick(Processor& p){
+    bool tick(Processor& p,Clock::time_point now=Clock::now()){
         if(fs::exists(dir_/"close"))return false;
         auto request=dir_/"request",response=dir_/"response";
-        if(!fs::exists(request)||fs::exists(response))return true;
+        if(!fs::exists(request)||fs::exists(response)){pump(p,now);return true;}
         std::string mode;
         std::vector<std::string> options;
         {
@@ -32,7 +64,9 @@ public:
         std::ostringstream out;
         try{
             if(mode!="linear"&&mode!="tone")throw std::invalid_argument("Unknown session mode");
-            emitMeasurement(p,mode=="linear",parseSettings(options),out);
+            idleReady_=false;
+            auto settings=parseSettings(options);idleSpec_=settings.spec;
+            emitMeasurement(p,mode=="linear",settings,out);
             publish(response,"ok\n"+out.str());
         }catch(const std::exception& e){publish(response,std::string("error\n")+e.what());}
         return true;

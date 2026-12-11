@@ -3,10 +3,10 @@
 #include <iostream>
 #include <iterator>
 struct MutableGain final:opa::Processor{
-    double gain=.5;
+    double gain=.5;std::size_t processed=0;
     void prepare(opa::ProcessSpec)override{}
     void reset()override{}
-    void process(std::span<double> b)override{for(auto& x:b)x*=gain;}
+    void process(std::span<double> b)override{processed+=b.size();for(auto& x:b)x*=gain;}
     std::size_t latency()const override{return 0;}
 };
 int main(int argc,char** argv){
@@ -23,6 +23,14 @@ int main(int argc,char** argv){
                 throw std::runtime_error("Edited gain not reflected in session");
             opa::fs::remove(dir/"response");
         }
+        auto before=p.processed;
+        auto now=std::chrono::steady_clock::now();
+        opa::publish(dir/"meter","on");
+        session.tick(p,now);session.tick(p,now+std::chrono::milliseconds(30));
+        if(p.processed<=before)throw std::runtime_error("Idle meter did not process");
+        auto after=p.processed;opa::fs::remove(dir/"meter");
+        session.tick(p,now+std::chrono::milliseconds(50));
+        if(p.processed!=after)throw std::runtime_error("Disabled meter processed");
         opa::publish(dir/"request","invalid\n");session.tick(p);
         std::ifstream f(dir/"response");std::string s;std::getline(f,s);f.close();if(s!="error")return 1;
         opa::publish(dir/"close","close");if(session.tick(p))return 1;
