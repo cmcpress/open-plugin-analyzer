@@ -266,6 +266,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     TextButton linearTab{"Linear"},harmonicTab{"Harmonic"},scopeTab{"Scope"},dynamicsTab{"Dynamics"},aliasTab{"Aliasing"},sweepTab{"Sweep"},hammerTab{"Hammerstein"},perfTab{"Performance"},nullTab{"Null Test"},advanced{"Settings"};
     bool advancedOpen=false,filtering=false,sessionReady=false,workflowTest=false;
     String queuedPath,editorFailure;
+    int queuedAddChain=-1;
     StringArray allPaths;
     double testStarted=0;
     int testPhase=0;
@@ -327,7 +328,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.6 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.7 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -371,6 +372,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     String stageStatePath(const ChainStage& stage)const{
         return stage.state==File{}?"-":stage.state.getFullPathName();
     }
+    bool libraryEditorReady()const{return sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing;}
     void refreshChain(){
         auto& stages=chains[selectedChain()];auto previous=stageChoice.getSelectedId();
         stageChoice.clear(dontSendNotification);
@@ -378,19 +380,27 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!stages.empty())stageChoice.setSelectedId(std::clamp(previous,1,static_cast<int>(stages.size())),dontSendNotification);
         chainSummary.setText("A: "+String(chains[0].size())+" stages  |  B: "+String(chains[1].size())+" stages",dontSendNotification);
         auto i=stageChoice.getSelectedId();bypassStage.setButtonText(i>0&&i<=static_cast<int>(stages.size())&&stages[i-1].bypass?"Enable":"Bypass");
-        addStage.setEnabled(!busy&&types.getSelectedId()>0&&stages.size()<6);
+        addStage.setEnabled((!busy||libraryEditorReady())&&queuedAddChain<0&&types.getSelectedId()>0&&stages.size()<6);
+        addStage.setButtonText(libraryEditorReady()?"Save and add":"Add selected");
         bypassStage.setEnabled(!busy&&i>0);removeStage.setEnabled(!busy&&i>0);
         editStage.setEnabled((!busy&&i>0)||(stageEditing&&sessionReady&&!sessionClosing));
         editStage.setButtonText(stageEditing?"Show stage UI":"Edit selected stage");
         compareChains.setButtonText("Measure linear A/B");compareChains.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
-        chainChoice.setEnabled(!busy);stageChoice.setEnabled(!busy&&!stages.empty());
+        chainChoice.setEnabled(!busy||libraryEditorReady());stageChoice.setEnabled((!busy||libraryEditorReady())&&!stages.empty());
         if(analysis.getSelectedId()==8||(chainsOpen&&linear()&&!sessionRunning))measure.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
     }
     void addChainStage(){
-        if(busy||types.getSelectedId()<=0)return;
+        if(types.getSelectedId()<=0||queuedAddChain>=0||(busy&&!libraryEditorReady()))return;
         auto& stages=chains[selectedChain()];if(stages.size()>=6)return;
         if(!stages.empty()&&stages.front().path.endsWithIgnoreCase(".clap")!=clap()){
             status.setText("Each chain currently requires one plugin format",dontSendNotification);return;
+        }
+        if(libraryEditorReady()){
+            queuedAddChain=selectedChain();
+            closeSession();
+            if(!sessionClosing){queuedAddChain=-1;status.setText("Cannot close plugin editor to add stage",dontSendNotification);refreshChain();}
+            else status.setText("Saving plugin settings, then adding stage...",dontSendNotification);
+            return;
         }
         auto key=pluginKey();if(failedLibraryStates.contains(key)){status.setText("Library state was not saved - reopen editor or Reset settings before adding",dontSendNotification);return;}auto params=overrides.find(key);
         if(clap()&&params!=overrides.end()&&!params->second.empty()){
@@ -398,6 +408,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }
         ChainStage stage{currentPath,types.getText(),types.getSelectedId()-1,File{},false};
         auto state=savedStates.find(key);
+        if(state!=savedStates.end()&&!state->second.existsAsFile()){status.setText("Saved library state missing - reopen editor or reset settings",dontSendNotification);return;}
         if(state!=savedStates.end()&&state->second.existsAsFile()){
             if(stateDirectory.createDirectory().failed()){status.setText("Cannot create state directory",dontSendNotification);return;}
             stage.state=stateDirectory.getChildFile(Uuid().toString()+".chain-state");
@@ -636,7 +647,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(id<=2||id==5){
             if(sessionRunning)requestSession();
             else if(types.getSelectedId()>0)startMeasurement(false);
-        }else status.setText(id==8?"Close plugin UI, add stages to A/B, then Measure":"Click Measure to run this analysis",dontSendNotification);
+        }else status.setText(id==8?"Choose A or B, add selected plugin, then run Null test":"Click Measure to run this analysis",dontSendNotification);
         setBusy(busy);
     }
     void clearResult(){nullResult.reset();nullExport.setEnabled(false);setSource("No measurement yet");lastCsv.clear();lastTables.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
@@ -906,6 +917,12 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(saved){savedStates[key]=file;failedLibraryStates.erase(key);if(isClap)overrides.erase(key);}
                 else if(wasReady)failedLibraryStates.insert(key);
                 log.setText(r.output,false);
+                if(queuedAddChain>=0){
+                    auto target=queuedAddChain;queuedAddChain=-1;
+                    if(saved){chainChoice.setSelectedId(target+1,dontSendNotification);addChainStage();}
+                    else{status.setText("Could not save plugin settings - stage not added. See Logs.",dontSendNotification);diagnostic("CHAIN ADD FAILED",currentPath+" | "+r.output);}
+                    refreshLayout();return;
+                }
                 if(queuedPath.isNotEmpty()){auto next=queuedPath;queuedPath.clear();activatePath(next);return;}
                 if(r.code!=0){
                     auto lines=StringArray::fromLines(r.output);lines.removeEmptyStrings();
@@ -1050,8 +1067,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     if(types.getNumItems()>0)types.setSelectedItemIndex(0,dontSendNotification);
                 }
                 refreshLayout();
-                if(types.getNumItems()==1){editSelected();}
-                else if(types.getNumItems()>1){status.setText("Choose a plugin type, then Open plugin UI",dontSendNotification);}
+                if(types.getNumItems()==1){if(chainsOpen)status.setText("Plugin selected - choose A or B and Add selected",dontSendNotification);else editSelected();}
+                else if(types.getNumItems()>1){status.setText(chainsOpen?"Choose a plugin type, then Add selected":"Choose a plugin type, then Open plugin UI",dontSendNotification);}
                 else{auto lines=StringArray::fromLines(r.output);lines.removeEmptyStrings();
                     status.setText("Could not load plugin: "+(lines.isEmpty()?"status "+String(r.code):lines[lines.size()-1].substring(0,200)),dontSendNotification);}
 
@@ -1098,7 +1115,7 @@ public:
         setLookAndFeel(&theme);
         for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.6  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.7  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1127,7 +1144,7 @@ public:
         status.setText("Discover plugins, then click a plugin to open its interface",dontSendNotification);status.setColour(Label::textColourId,accent);
         log.setMultiLine(true);log.setReadOnly(true);log.setScrollbarsShown(true);
         list.setRowHeight(24);types.setTextWhenNothingSelected("Choose plugin type");
-        types.onChange=[this]{clearParams();clearResult();setBusy(busy);if(!busy&&types.getSelectedId()>0)editSelected();};
+        types.onChange=[this]{clearParams();clearResult();setBusy(busy);if(!busy&&types.getSelectedId()>0){if(chainsOpen)status.setText("Plugin type selected - choose A or B and Add selected",dontSendNotification);else editSelected();}};
         paramChoice.setTextWhenNothingSelected("CLAP parameter");
         paramValue.setTextToShowWhenEmpty("Native value",muted);
         paramChoice.onChange=[this]{
@@ -1193,7 +1210,7 @@ public:
                 [safe=Component::SafePointer<MainView>(this)](const FileChooser& fc){
                     if(auto* self=safe.getComponent()) {
                         auto f=fc.getResult();if(f==File{})return;
-                        if(f.hasFileExtension("vst3;clap")){self->search.setText({},false);self->addPath(f.getFullPathName());self->rebuildLibrary();auto row=self->paths.indexOf(f.getFullPathName());if(row>=0){self->list.selectRow(row);if(self->currentPath==f.getFullPathName()&&!self->busy&&self->types.getSelectedId()>0)self->editSelected();}}
+                        if(f.hasFileExtension("vst3;clap")){self->search.setText({},false);self->addPath(f.getFullPathName());self->rebuildLibrary();auto row=self->paths.indexOf(f.getFullPathName());if(row>=0){self->list.selectRow(row);if(self->currentPath==f.getFullPathName()&&!self->busy&&self->types.getSelectedId()>0&&!self->chainsOpen)self->editSelected();}}
                         else self->status.setText("Choose a .vst3 or .clap file or bundle",dontSendNotification);
                     }
                 });
@@ -1213,12 +1230,16 @@ public:
         if(testPhase==0&&sessionReady&&valid&&!sessionPending){
             if(!plot.hasData()||frequency!="48 kHz"||!gain.startsWith("-6.021")||
                sourceLabel.getText().containsIgnoreCase("internal reference")||!measure.isEnabled())return 1;
-            editSelected();testPhase=1;closeSession();
+            editSelected();chainsOpen=true;refreshLayout();setBusy(busy);
+            if(!chainChoice.isEnabled()||!addStage.isEnabled())return 1;
+            chainChoice.setSelectedId(1,dontSendNotification);testPhase=1;addChainStage();
+            if(!sessionClosing||queuedAddChain!=0)return 1;
         }
         if(testPhase==1&&!busy&&!sessionRunning){
             if(!savedStates.contains(pluginKey()))return 1;
             chainsOpen=true;refreshLayout();
-            chainChoice.setSelectedId(1,dontSendNotification);addChainStage();addChainStage();
+            if(chains[0].size()!=1||queuedAddChain>=0)return 1;
+            chainChoice.setSelectedId(1,dontSendNotification);addChainStage();
             chainChoice.setSelectedId(2,dontSendNotification);addChainStage();addChainStage();changeStage(false);
             if(chains[0].size()!=2||chains[1].size()!=2||!chains[1][1].bypass)return 1;
             testPhase=2;compareBoth();
@@ -1392,7 +1413,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.6";}
+    const String getApplicationVersion()override{return "0.1.7";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup();auto image=view.createComponentSnapshot(view.getLocalBounds());
