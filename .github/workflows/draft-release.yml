@@ -1,5 +1,9 @@
 name: Prepare tested draft release
 on:
+  workflow_run:
+    workflows: [Build and test]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       build_run:
@@ -9,13 +13,16 @@ on:
 permissions:
   contents: write
   actions: read
+concurrency:
+  group: draft-alpha-release
+  cancel-in-progress: false
 jobs:
   draft:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-22.04
     env:
       GH_TOKEN: ${{ github.token }}
-      RUN_ID: ${{ inputs.build_run }}
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.build_run }}
       REPO: ${{ github.repository }}
     steps:
       - name: Validate exact tested revision
@@ -33,7 +40,25 @@ jobs:
         with:
           ref: ${{ steps.validated.outputs.sha }}
           persist-credentials: false
+      - name: Check release eligibility
+        id: eligibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^project\(OpenPluginAnalyzer VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run && "$version" != 0.1.0 ]]; then
+            echo "Automatic drafting is limited to the first alpha."
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+          elif gh release view "v$version" -R "$REPO" >/dev/null 2>&1; then
+            echo "Release already exists; not overwriting."
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "eligible=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Download and verify packages
+        if: steps.eligibility.outputs.eligible == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -45,6 +70,7 @@ jobs:
           cp windows/*.zip windows/*.exe linux/*.tar.gz linux/*.AppImage release/
           (cd release && sha256sum *.zip *.exe *.tar.gz *.AppImage > SHA256SUMS.txt)
       - name: Create draft prerelease
+        if: steps.eligibility.outputs.eligible == 'true'
         shell: bash
         env:
           TESTED_SHA: ${{ steps.validated.outputs.sha }}
@@ -58,6 +84,6 @@ jobs:
             exit 1
           fi
           gh release create "$tag" -R "$REPO" --target "$TESTED_SHA" --draft --prerelease \
-            --title "OpenPluginAnalyzer $tag (pre-alpha)" \
+            --title "OpenPluginAnalyzer $tag (alpha)" \
             --notes "Experimental build from verified CI run $RUN_ID. Windows packages are unsigned. Linux AppImage requires compatible system libraries and X11/XWayland. Only trusted plugins. Review and test before publishing." \
             release/*
