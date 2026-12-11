@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include <clap/clap.h>
+#include <clap/ext/audio-ports.h>
+#include <clap/ext/thread-check.h>
+#include <cstring>
+#include <new>
+static const char* const features[]={CLAP_PLUGIN_FEATURE_AUDIO_EFFECT,CLAP_PLUGIN_FEATURE_STEREO,nullptr};
+static const clap_plugin_descriptor_t desc={CLAP_VERSION,"org.openpluginanalyzer.gain","OPA Reference CLAP Gain",
+    "OpenPluginAnalyzer","https://github.com/cmcpress/open-plugin-analyzer","","","0.0.4","Fixed half-amplitude reference",features};
+struct State{clap_plugin_t plugin{};const clap_host_t* host=nullptr;const clap_host_thread_check_t* threads=nullptr;};
+static State& s(const clap_plugin_t* p){return *static_cast<State*>(p->plugin_data);}
+static bool CLAP_ABI init(const clap_plugin_t* p){
+    auto& st=s(p);st.threads=static_cast<const clap_host_thread_check_t*>(st.host->get_extension(st.host,CLAP_EXT_THREAD_CHECK));
+    return st.threads&&st.threads->is_main_thread(st.host);
+}
+static void CLAP_ABI destroy(const clap_plugin_t* p){delete &s(p);}
+static bool CLAP_ABI activate(const clap_plugin_t* p,double,uint32_t,uint32_t){return s(p).threads->is_main_thread(s(p).host);}
+static void CLAP_ABI noop(const clap_plugin_t*){}
+static bool CLAP_ABI start(const clap_plugin_t* p){return s(p).threads->is_audio_thread(s(p).host);}
+static clap_process_status CLAP_ABI process(const clap_plugin_t* p,const clap_process_t* data){
+    if(!s(p).threads->is_audio_thread(s(p).host)||data->audio_inputs_count!=1||data->audio_outputs_count!=1)return CLAP_PROCESS_ERROR;
+    for(uint32_t c=0;c<2;++c)for(uint32_t i=0;i<data->frames_count;++i)
+        data->audio_outputs[0].data32[c][i]=data->audio_inputs[0].data32[c][i]*0.5f;
+    return CLAP_PROCESS_CONTINUE;
+}
+static uint32_t CLAP_ABI portsCount(const clap_plugin_t*,bool){return 1;}
+static bool CLAP_ABI portsGet(const clap_plugin_t*,uint32_t i,bool input,clap_audio_port_info_t* info){
+    if(i)return false;
+    *info={};info->id=input?0:1;std::strcpy(info->name,input?"Input":"Output");
+    info->flags=CLAP_AUDIO_PORT_IS_MAIN;info->channel_count=2;info->port_type=CLAP_PORT_STEREO;
+    info->in_place_pair=input?1:0;return true;
+}
+static const void* CLAP_ABI extension(const clap_plugin_t*,const char* id){
+    static const clap_plugin_audio_ports_t ports{portsCount,portsGet};
+    return std::strcmp(id,CLAP_EXT_AUDIO_PORTS)==0?&ports:nullptr;
+}
+static uint32_t CLAP_ABI count(const clap_plugin_factory_t*){return 1;}
+static const clap_plugin_descriptor_t* CLAP_ABI descriptor(const clap_plugin_factory_t*,uint32_t i){return i==0?&desc:nullptr;}
+static const clap_plugin_t* CLAP_ABI create(const clap_plugin_factory_t*,const clap_host_t* host,const char* id){
+    if(!host||std::strcmp(id,desc.id)!=0||!clap_version_is_compatible(host->clap_version))return nullptr;
+    auto* st=new(std::nothrow) State;
+    if(!st)return nullptr;
+    st->host=host;st->plugin={&desc,st,init,destroy,activate,noop,start,noop,noop,process,extension,noop};
+    return &st->plugin;
+}
+static bool CLAP_ABI entryInit(const char*){return true;}
+static void CLAP_ABI entryDeinit(){}
+static const void* CLAP_ABI factory(const char* id){
+    static const clap_plugin_factory_t f{count,descriptor,create};
+    return std::strcmp(id,CLAP_PLUGIN_FACTORY_ID)==0?&f:nullptr;
+}
+extern "C" CLAP_EXPORT const clap_plugin_entry_t clap_entry={CLAP_VERSION,entryInit,entryDeinit,factory};
