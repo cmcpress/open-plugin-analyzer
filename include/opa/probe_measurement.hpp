@@ -36,39 +36,39 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     }
     return s;
 }
-inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s) {
-    std::cout<<std::fixed<<std::setprecision(8);
+inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout) {
+    out<<std::fixed<<std::setprecision(8);
     if(!linear){
         if(s.dynamics){
             auto r=measureDynamics(p,s.spec,s.frequency,s.lowDb,s.highDb,s.settle,s.hold,s.release);
-            std::cout<<"dynamics_version=1\nfrequency_hz="<<r.actualHz<<"\nlatency_samples="<<r.latencySamples
+            out<<"dynamics_version=1\nfrequency_hz="<<r.actualHz<<"\nlatency_samples="<<r.latencySamples
                 <<"\nattack_ms="<<r.attackMs<<"\nrelease_ms="<<r.releaseMs<<"\nbaseline_gain_db="<<r.baselineGainDb
                 <<"\nhigh_gain_db="<<r.highGainDb<<"\nrecovered_gain_db="<<r.recoveredGainDb<<'\n';
-            for(auto& q:r.curve)std::cout<<"curve="<<q.inputDb<<','<<q.outputDb<<','<<q.gainDb<<'\n';
-            for(auto& q:r.envelope)std::cout<<"envelope="<<q.ms<<','<<q.inputDb<<','<<q.outputDb<<','<<q.gainDb<<'\n';
-            std::cout<<"dynamics_end=1\n";return;
+            for(auto& q:r.curve)out<<"curve="<<q.inputDb<<','<<q.outputDb<<','<<q.gainDb<<'\n';
+            for(auto& q:r.envelope)out<<"envelope="<<q.ms<<','<<q.inputDb<<','<<q.outputDb<<','<<q.gainDb<<'\n';
+            out<<"dynamics_end=1\n";return;
         }
         if(s.sweep){
-            std::cout<<"sweep_version=1\n";
+            out<<"sweep_version=1\n";
             for(int db=-60;db<=0;db+=5){
                 auto r=measureHarmonics(p,s.spec,s.frequency,std::pow(10.0,db/20.0),s.fftSize);
-                std::cout<<"sweep="<<db<<','<<r.tone.thdRatio<<','<<r.thdnRatio<<','<<r.tone.gainDb<<'\n';
+                out<<"sweep="<<db<<','<<r.tone.thdRatio<<','<<r.thdnRatio<<','<<r.tone.gainDb<<'\n';
             }
-            std::cout<<"sweep_end=1\n";return;
+            out<<"sweep_end=1\n";return;
         }
         auto r=measureHarmonics(p,s.spec,s.frequency,s.peak,s.fftSize);
-        std::cout<<"frequency_hz="<<r.tone.frequencyHz<<"\ngain_db="<<r.tone.gainDb
+        out<<"frequency_hz="<<r.tone.frequencyHz<<"\ngain_db="<<r.tone.gainDb
                  <<"\nthd_ratio="<<r.tone.thdRatio<<"\nthdn_ratio="<<r.thdnRatio
                  <<"\nresidual_ratio="<<r.residualRatio<<"\ndc="<<r.dc
                  <<"\nlatency_samples="<<r.tone.latencySamples<<"\ntone_version=1\n";
-        for(auto& h:r.harmonics)std::cout<<"harmonic="<<h.order<<','<<h.hz<<','<<h.dbfs<<','<<h.dbc<<'\n';
-        for(auto& q:r.spectrum)std::cout<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
-        for(auto& q:r.waveform)std::cout<<"wave="<<q.milliseconds<<','<<q.input<<','<<q.output<<'\n';
-        std::cout<<"tone_end=1\n";
+        for(auto& h:r.harmonics)out<<"harmonic="<<h.order<<','<<h.hz<<','<<h.dbfs<<','<<h.dbc<<'\n';
+        for(auto& q:r.spectrum)out<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
+        for(auto& q:r.waveform)out<<"wave="<<q.milliseconds<<','<<q.input<<','<<q.output<<'\n';
+        out<<"tone_end=1\n";
         return;
     }
     auto r=measureResponse(p,s.spec,s.peak,s.fftSize);
-    std::cout<<"response_version=1\nlatency_samples="<<r.latencySamples<<"\nsample_rate="<<s.spec.sampleRate<<"\n";
+    out<<"response_version=1\nlatency_samples="<<r.latencySamples<<"\nsample_rate="<<s.spec.sampleRate<<"\n";
     // Publish actual FFT bins, logarithmically selected to bound IPC size.
     auto step=s.spec.sampleRate/s.fftSize;
     auto upper=std::min(20000.0,s.spec.sampleRate/2);
@@ -79,8 +79,8 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s) {
         auto bin=static_cast<std::size_t>(std::llround(hz/step));
         if(bin<=prev||bin>=r.points.size())continue;
         prev=bin;auto& q=r.points[bin];
-        std::cout<<"point="<<q.hz<<','<<q.db<<','<<q.phaseDegrees<<','<<q.unwrappedDegrees<<'\n';
+        out<<"point="<<q.hz<<','<<q.db<<','<<q.phaseDegrees<<','<<q.unwrappedDegrees<<'\n';
     }
-    std::cout<<"response_end=1\n";
+    out<<"response_end=1\n";
 }
 }
