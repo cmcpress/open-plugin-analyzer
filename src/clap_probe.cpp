@@ -205,6 +205,9 @@ public:
         auto* ext=static_cast<const clap_plugin_state_t*>(plugin_->get_extension(plugin_,CLAP_EXT_STATE));
         if(!ext)throw std::runtime_error("CLAP plugin has no state extension");
         stop();
+        // Let queued GUI parameter changes reach the inactive parameter extension before serialization.
+        if(auto* par=params())par->flush(plugin_,&inputEvents_,&outputEvents_);
+        service();
         std::vector<char> bytes;
         clap_ostream_t stream{};stream.ctx=&bytes;
         stream.write=[](const clap_ostream_t* s,const void* data,uint64_t n)->int64_t{
@@ -345,7 +348,7 @@ class ClapGuiSession final:private juce::Timer {
         stopTimer();juce::MessageManager::getInstance()->stopDispatchLoop();
     }
 public:
-    ClapGuiSession(ClapProcessor& p,opa::EditorSession& session):p_(p),session_(session),
+    ClapGuiSession(ClapProcessor& p,opa::EditorSession& session,const juce::String& title={}):p_(p),session_(session),
         gui_(static_cast<const clap_plugin_gui_t*>(p.native()->get_extension(p.native(),CLAP_EXT_GUI))){
         if(!gui_)throw std::runtime_error("Plugin has no native CLAP GUI; use parameter controls");
 #if JUCE_WINDOWS
@@ -359,11 +362,11 @@ public:
         if(!gui_->create(plugin,api,floating))throw std::runtime_error("CLAP GUI creation failed");
         created_=true;
         try{
-            if(floating)gui_->suggest_title(plugin,plugin->desc->name);
+            if(floating)gui_->suggest_title(plugin,title.isEmpty()?plugin->desc->name:title.toRawUTF8());
             else{
                 uint32_t w=0,h=0;
                 if(!gui_->get_size(plugin,&w,&h)||!w||!h||w>4096||h>4096)throw std::runtime_error("Invalid native editor size");
-                window_=std::make_unique<ClapWindow>(juce::String::fromUTF8(plugin->desc->name));
+                window_=std::make_unique<ClapWindow>(title.isEmpty()?juce::String::fromUTF8(plugin->desc->name):title);
                 window_->setContentComponentSize(static_cast<int>(w),static_cast<int>(h));
                 window_->centreWithSize(window_->getWidth(),window_->getHeight());window_->setVisible(true);window_->toFront(true);
                 clap_window_t parent{};parent.api=api;
@@ -462,7 +465,7 @@ int main(int argc,char** argv)
 #ifdef OPA_CLAP_GUI
             opa::EditorSession session{fs::path(argv[4])};
             bool failed=false;
-            {ClapGuiSession window(p,session);
+            {auto title=juce::File(juce::String::fromUTF8(utf8(fs::path(argv[4])).c_str())).getChildFile("title").loadFileAsString().trim();ClapGuiSession window(p,session,title);
              juce::MessageManager::getInstance()->runDispatchLoop();failed=window.failed();}
             if(failed)return 1;
             if(!savePath.empty()){

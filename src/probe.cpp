@@ -28,8 +28,8 @@ static void saveState(juce::AudioPluginInstance& plugin,const juce::File& file){
 }
 class EditorWindow final : public juce::DocumentWindow {
 public:
-    explicit EditorWindow(juce::AudioPluginInstance& plugin)
-        :DocumentWindow(plugin.getName(),juce::Colour(0xff20252d),juce::DocumentWindow::closeButton){
+    explicit EditorWindow(juce::AudioPluginInstance& plugin,juce::String title={})
+        :DocumentWindow(title.isEmpty()?plugin.getName():title,juce::Colour(0xff20252d),juce::DocumentWindow::closeButton){
         auto* editor=plugin.createEditorIfNeeded();
         if(!editor)editor=new juce::GenericAudioProcessorEditor(plugin);
         setUsingNativeTitleBar(true);setContentOwned(editor,true);
@@ -67,6 +67,7 @@ public:
         instance_->prepareToPlay(spec.sampleRate,static_cast<int>(spec.blockSize));prepared_=true;
     }
     juce::AudioPluginInstance& instance(){return *instance_;}
+    void flushEditorChanges(){if(prepared_){std::vector<double> silence(static_cast<std::size_t>(std::max(1,buffer_.getNumSamples())));process(silence);}}
     void reset() override {instance_->reset();}
     std::size_t latency() const override {return static_cast<std::size_t>(std::max(0,instance_->getLatencySamples()));}
     void process(std::span<double> block) override {
@@ -81,11 +82,13 @@ public:
 };
 class SessionTimer final:private juce::Timer {
     opa::EditorSession& session;Vst3Processor& processor;EditorWindow& window;
+    bool failed_=false;
     void timerCallback()override{
-        try{if(session.takeRaise())window.toFront(true);if(session.tick(processor))return;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
+        try{if(session.takeRaise())window.toFront(true);if(session.tick(processor))return;}catch(const std::exception& e){failed_=true;std::cerr<<e.what()<<'\n';}
         stopTimer();juce::MessageManager::getInstance()->stopDispatchLoop();
     }
 public:
+    bool failed()const{return failed_;}
     SessionTimer(opa::EditorSession& s,Vst3Processor& p,EditorWindow& w):session(s),processor(p),window(w){startTimer(20);}
 };
 #endif
@@ -187,9 +190,9 @@ int main(int argc,char** argv)
                 Vst3Processor p(std::move(instance));
                 p.prepare(settings.spec);
                 opa::EditorSession session(std::filesystem::u8path(a[3]));
-                {EditorWindow window(p.instance());SessionTimer timer(session,p,window);session.ready();
-                 juce::MessageManager::getInstance()->runDispatchLoop();}
-                saveState(p.instance(),stateFile(state));return 0;
+                {EditorWindow window(p.instance(),stateFile(a[3]).getChildFile("title").loadFileAsString().trim());SessionTimer timer(session,p,window);session.ready();
+                 juce::MessageManager::getInstance()->runDispatchLoop();if(timer.failed())throw std::runtime_error("Editor session failed");}
+                p.flushEditorChanges();saveState(p.instance(),stateFile(state));std::cout<<"state_saved=1\n";return 0;
             }
             if(editing){
                 {EditorWindow window(*instance);
