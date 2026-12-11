@@ -4,6 +4,9 @@
 #include <clap/clap.h>
 #include <clap/ext/audio-ports.h>
 #include <clap/ext/latency.h>
+#include <clap/ext/params.h>
+#include <cmath>
+#include <limits>
 #include <clap/ext/render.h>
 #include <clap/ext/thread-check.h>
 #include <atomic>
@@ -121,6 +124,47 @@ public:
         }catch(...){destroy();throw;}
     }
     ~ClapProcessor() override{destroy();}
+    const clap_plugin_params_t* params()const{
+        return static_cast<const clap_plugin_params_t*>(plugin_->get_extension(plugin_,CLAP_EXT_PARAMS));
+    }
+    void listParams()const{
+        auto* ext=params();std::cout<<std::setprecision(17);
+        if(ext)for(uint32_t i=0;i<ext->count(plugin_);++i){
+            clap_param_info_t info{};double value=0;
+            if(!ext->get_info(plugin_,i,&info)||!ext->get_value(plugin_,info.id,&value)||
+               (info.flags&(CLAP_PARAM_IS_READONLY|CLAP_PARAM_IS_HIDDEN)))continue;
+            std::string name=info.name;
+            for(auto& c:name)if(c=='\t'||c=='\n'||c=='\r')c=' ';
+            std::cout<<"param="<<info.id<<'\t'<<info.min_value<<'\t'<<info.max_value<<'\t'<<value<<'\t'<<name<<'\n';
+        }
+        std::cout<<"params_end=1\n";
+    }
+    void setParam(clap_id id,double value){
+        auto* ext=params();
+        if(!ext||active_)throw std::runtime_error("CLAP parameter editing requires inactive parameter extension");
+        clap_param_info_t info{};bool found=false;
+        for(uint32_t i=0;i<ext->count(plugin_);++i)
+            if(ext->get_info(plugin_,i,&info)&&info.id==id){found=true;break;}
+        if(!found||(info.flags&(CLAP_PARAM_IS_READONLY|CLAP_PARAM_IS_HIDDEN))||
+           !std::isfinite(value)||value<info.min_value||value>info.max_value||
+           ((info.flags&CLAP_PARAM_IS_STEPPED)&&std::trunc(value)!=value))
+            throw std::invalid_argument("Invalid CLAP parameter value");
+        clap_event_param_value_t event{};
+        event.header.size=sizeof(event);event.header.space_id=CLAP_CORE_EVENT_SPACE_ID;
+        event.header.type=CLAP_EVENT_PARAM_VALUE;event.param_id=id;event.cookie=info.cookie;
+        event.note_id=-1;event.port_index=-1;event.channel=-1;event.key=-1;event.value=value;
+        clap_input_events_t events{};
+        events.ctx=&event;
+        events.size=[](const clap_input_events_t*) -> uint32_t{return 1;};
+        events.get=[](const clap_input_events_t* e,uint32_t i) -> const clap_event_header_t*{
+            return i==0?&static_cast<const clap_event_param_value_t*>(e->ctx)->header:nullptr;
+        };
+        ext->flush(plugin_,&events,&outputEvents_);
+        service();
+        double actual=0;
+        if(!ext->get_value(plugin_,id,&actual)||!std::isfinite(actual)||std::abs(actual-value)>1e-6*std::max(1.,std::abs(value)))
+            throw std::runtime_error("Plugin did not accept parameter value");
+    }
     void prepare(opa::ProcessSpec spec) override {
         stop();
         auto* ports=static_cast<const clap_plugin_audio_ports_t*>(plugin_->get_extension(plugin_,CLAP_EXT_AUDIO_PORTS));
@@ -178,9 +222,9 @@ int main(int argc,char** argv)
 #endif
 {
     try{
-        if(argc<3||(argc!=3&&argc!=4&&argc!=8&&argc!=9&&argc!=10&&argc!=15)){std::cerr<<"Usage: opa_clap_probe --scan PATH | --clap PATH [INDEX]\n";return 2;}
+        if(argc<3){std::cerr<<"Usage: opa_clap_probe --scan PATH | --clap PATH [INDEX]\n";return 2;}
         auto mode=utf8(fs::path(argv[1]));
-        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap")throw std::invalid_argument("Unknown mode");
+        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params")throw std::invalid_argument("Unknown mode");
         Module m{fs::path(argv[2])};
         auto count=m.factory->get_plugin_count(m.factory);
         if(mode=="--scan"){
@@ -195,7 +239,18 @@ int main(int argc,char** argv)
         if(!desc||!desc->id||!clap_version_is_compatible(desc->clap_version))throw std::runtime_error("Invalid descriptor");
         ClapProcessor p(m,desc->id);
         std::vector<std::string> options;
-        for(int i=4;i<argc;++i)options.push_back(utf8(fs::path(argv[i])));
+        for(int i=4;i<argc;++i){
+            auto arg=utf8(fs::path(argv[i]));
+            if(arg=="--param"){
+                if(i+2>=argc)throw std::invalid_argument("Expected parameter ID and value");
+                auto idText=utf8(fs::path(argv[++i])),valueText=utf8(fs::path(argv[++i]));
+                std::size_t ni=0,nv=0;auto id=std::stoull(idText,&ni);auto value=std::stod(valueText,&nv);
+                if(ni!=idText.size()||nv!=valueText.size()||id>std::numeric_limits<clap_id>::max())
+                    throw std::invalid_argument("Invalid parameter argument");
+                p.setParam(static_cast<clap_id>(id),value);
+            }else options.push_back(arg);
+        }
+        if(mode=="--params"){p.listParams();return 0;}
         opa::emitMeasurement(p,mode=="--linear-clap",opa::parseSettings(options));
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
