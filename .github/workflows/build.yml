@@ -35,6 +35,12 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Stage executable
         run: cmake --install build --config Release --prefix dist
+      - name: Desktop smoke test (Linux)
+        if: runner.os == 'Linux' && matrix.vst3 == 'ON'
+        run: xvfb-run -a cmake -DDIST=dist -P tests/check_desktop.cmake
+      - name: Desktop smoke test (Windows)
+        if: runner.os == 'Windows' && matrix.vst3 == 'ON'
+        run: cmake -DDIST=dist -P tests/check_desktop.cmake
       - uses: actions/upload-artifact@v4
         with:
           name: opa-${{ matrix.os }}-vst3-${{ matrix.vst3 }}
