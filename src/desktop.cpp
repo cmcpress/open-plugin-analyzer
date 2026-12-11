@@ -113,12 +113,12 @@ public:
 };
 struct TonePlotPoint { double x,y,z=0,w=0; };
 class TonePlot final:public Component {
-    std::vector<TonePlotPoint> spectrum,harmonics,wave,sweep;
+    std::vector<TonePlotPoint> spectrum,harmonics,wave,sweep,curve,envelope;
     int mode=0;
 public:
-    void clear(){spectrum.clear();harmonics.clear();wave.clear();sweep.clear();repaint();}
+    void clear(){spectrum.clear();harmonics.clear();wave.clear();sweep.clear();curve.clear();envelope.clear();repaint();}
     void setMode(int m){mode=m;repaint();}
-    bool hasData()const{return !spectrum.empty()||!sweep.empty();}
+    bool hasData()const{return !spectrum.empty()||!sweep.empty()||!curve.empty();}
     void load(const String& output){
         clear();
         for(auto& line:StringArray::fromLines(output)){
@@ -129,6 +129,8 @@ public:
             else if(key=="harmonic"&&parts.size()==4)harmonics.push_back({v(0),v(3),v(1),v(2)});
             else if(key=="wave"&&parts.size()==3)wave.push_back({v(0),v(1),v(2)});
             else if(key=="sweep"&&parts.size()==4)sweep.push_back({v(0),v(1),v(2),v(3)});
+            else if(key=="curve"&&parts.size()==3)curve.push_back({v(0),v(1),v(2)});
+            else if(key=="envelope"&&parts.size()==4)envelope.push_back({v(0),v(1),v(2),v(3)});
         }
         repaint();
     }
@@ -136,18 +138,21 @@ public:
         g.fillAll(panel);
         auto r=getLocalBounds().toFloat().reduced(8).withTrimmedLeft(48).withTrimmedTop(22).withTrimmedBottom(26);
         if(r.getWidth()<20||r.getHeight()<20)return;
-        bool isSpec=mode==0,isHarm=mode==1,isWave=mode==2,isTransfer=mode==3,isSweep=mode==4;
-        auto& points=isSpec?spectrum:isHarm?harmonics:isSweep?sweep:wave;
-        String heading=isSpec?"OUTPUT SPECTRUM (dBFS peak/bin)":isHarm?"HARMONICS (dBc)":isWave?"INPUT / OUTPUT WAVEFORM":isTransfer?"INPUT / OUTPUT TRANSFER (XY)":"DISTORTION VS INPUT LEVEL";
+        bool isSpec=mode==0,isHarm=mode==1,isWave=mode==2,isTransfer=mode==3,isSweep=mode==4,isCurve=mode==5,isEnvelope=mode==6,isGain=mode==7;
+        auto& points=isSpec?spectrum:isHarm?harmonics:isSweep?sweep:isCurve?curve:(isEnvelope||isGain)?envelope:wave;
+        String heading=isSpec?"OUTPUT SPECTRUM (dBFS peak/bin)":isHarm?"HARMONICS (dBc)":isWave?"INPUT / OUTPUT WAVEFORM":isTransfer?"INPUT / OUTPUT TRANSFER (XY)":isCurve?"STATIC INPUT / OUTPUT (dBFS)":isEnvelope?"STEPPED TONE LEVEL (dBFS)":isGain?"GAIN CHANGE OVER TIME (dB)":"DISTORTION VS INPUT LEVEL";
         g.setColour(muted);g.setFont(12.0f);g.drawText(heading,10,0,getWidth()-20,20,Justification::centredLeft);
         if(points.empty()){g.drawText("Run a matching analysis to display measured data",r.toNearestInt(),Justification::centred);return;}
-        double xl=isSpec?std::max(1.0,points.front().x):isHarm?0.5:isWave?0:isTransfer?-1:-60;
-        double xh=isSpec?points.back().x:isHarm?points.back().x+0.5:isWave?points.back().x:isTransfer?1:0;
-        double yl=isSpec?-150:isHarm?-150:isSweep?-150:-1;
-        double yh=isSpec?12:isHarm?6:isSweep?12:1;
+        double xl=isSpec?std::max(1.0,points.front().x):isHarm?0.5:isWave?0:isTransfer?-1:(isEnvelope||isGain)?0:-60;
+        double xh=isSpec?points.back().x:isHarm?points.back().x+0.5:isWave?points.back().x:isTransfer?1:(isEnvelope||isGain)?points.back().x:0;
+        double yl=isSpec?-150:isHarm?-150:isSweep?-150:(isCurve||isEnvelope)?-70:isGain?-30:-1;
+        double yh=isSpec?12:isHarm?6:isSweep?12:(isCurve||isEnvelope||isGain)?12:1;
         if(isWave||isTransfer){
             double max=1;for(auto& p:wave)max=std::max({max,std::abs(p.y),std::abs(p.z)});
             yl=-max;yh=max;if(isTransfer){xl=-max;xh=max;}
+        }
+        if(isCurve||isEnvelope||isGain){
+            for(auto& p:points){double v=isGain?p.w:isCurve?p.y:p.z;yl=std::min(yl,v);yh=std::max(yh,v);}
         }
         auto x=[&](double v){return r.getX()+r.getWidth()*static_cast<float>(isSpec?std::log(v/xl)/std::log(xh/xl):(v-xl)/(xh-xl));};
         auto y=[&](double v){return r.getBottom()-r.getHeight()*static_cast<float>((v-yl)/(yh-yl));};
@@ -172,7 +177,7 @@ public:
                 Path path;bool start=true;
                 for(auto& p:points){
                     double xv=isTransfer?p.y:p.x;
-                    double v=isTransfer?p.z:isSweep?db(second?p.z:p.y):second?p.z:p.y;
+                    double v=isTransfer?p.z:isSweep?db(second?p.z:p.y):isGain?p.w:isCurve?(second?p.y:p.x):second?p.z:p.y;
                     auto px=x(xv),py=y(std::clamp(v,yl,yh));
                     if(start){path.startNewSubPath(px,py);start=false;}else path.lineTo(px,py);
                 }
@@ -182,9 +187,9 @@ public:
                 g.setColour(p.x==1?accent:Colour(0xffe9ad65));
                 auto py=y(std::clamp(p.y,yl,yh));g.fillRect(x(p.x)-5,py,10.0f,r.getBottom()-py);
             }}
-            else {draw(false,accent);if(isWave||isSweep)draw(true,Colour(0xffe9ad65));}
+            else {draw(false,accent);if(isWave||isSweep||isEnvelope||isCurve)draw(true,Colour(0xffe9ad65));}
         }
-        g.setColour(muted);g.drawText(isSpec?"Hz":isHarm?"Harmonic order":isWave?"ms  |  green: input  /  orange: output":isTransfer?"Input amplitude (linear)":"Input dBFS  |  green: THD  /  orange: THD+N",r.withY(r.getBottom()+14).withHeight(12).toNearestInt(),Justification::centred);
+        g.setColour(muted);g.drawText(isSpec?"Hz":isHarm?"Harmonic order":isWave?"ms  |  green: input  /  orange: output":isTransfer?"Input amplitude (linear)":isCurve?"Input dBFS  |  green: unity / orange: measured output":isEnvelope?"ms  |  green: input / orange: output":isGain?"ms  |  measured gain (output minus input)":"Input dBFS  |  green: THD  /  orange: THD+N",r.withY(r.getBottom()+14).withHeight(12).toNearestInt(),Justification::centred);
     }
 };
 class MainView final : public Component, private ListBoxModel {
@@ -192,7 +197,7 @@ class MainView final : public Component, private ListBoxModel {
     Label title,sub,heading,status,details;
     TextButton discover{"Discover"},browse{"Add plugin"},reference{"Reference test"},measure{"Measure"},inspect{"Inspect types"};
     ListBox list{"Plugins",this};
-    ComboBox types,analysis,rate,block,fftSize,level,phaseView,toneFrequency,toneView;
+    ComboBox types,analysis,rate,block,fftSize,level,phaseView,toneFrequency,toneView,dynamicsView,stepHigh,stepDuration;
     TextButton hold{"Hold trace"},clearHold{"Clear hold"},zoom{"Zoom"};
     ResponsePlot plot;
     TonePlot tonePlot;
@@ -207,7 +212,7 @@ class MainView final : public Component, private ListBoxModel {
     void setBusy(bool b) {
         busy=b; discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b);types.setEnabled(!b);
-        for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency})c->setEnabled(!b);
+        for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
         inspect.setEnabled(!b&&currentPath.isNotEmpty());measure.setEnabled(!b&&types.getSelectedId()>0);
     }
     void addPath(String p) {
@@ -236,11 +241,12 @@ class MainView final : public Component, private ListBoxModel {
         plot.setData(std::move(points));status.setText("Linear response complete",dontSendNotification);repaint();
     }
     void updateView(){
-        bool lin=linear(), sweep=analysis.getSelectedId()==3;
+        bool lin=linear(), sweep=analysis.getSelectedId()==3, dyn=analysis.getSelectedId()==4;
         plot.setVisible(lin);tonePlot.setVisible(!lin);phaseView.setVisible(lin);
         hold.setVisible(lin);clearHold.setVisible(lin);zoom.setVisible(lin);
-        toneView.setVisible(!lin&&!sweep);
-        tonePlot.setMode(sweep?4:toneView.getSelectedId()-1);
+        toneView.setVisible(!lin&&!sweep&&!dyn);
+        dynamicsView.setVisible(dyn);stepHigh.setVisible(dyn);stepDuration.setVisible(dyn);
+        tonePlot.setMode(dyn?4+dynamicsView.getSelectedId():sweep?4:toneView.getSelectedId()-1);
     }
     void startMeasurement(bool ref){
         clearResult();bool isLinear=linear();
@@ -248,12 +254,17 @@ class MainView final : public Component, private ListBoxModel {
         if(ref)args.add(isLinear?"--linear-reference":"--reference");
         else {args.add(isLinear?(clap()?"--linear-clap":"--linear-vst3"):(clap()?"--clap":"--vst3"));args.add(currentPath);args.add(String(types.getSelectedId()-1));}
         args.addArray(settings());
-        bool sweep=analysis.getSelectedId()==3;
+        bool sweep=analysis.getSelectedId()==3,dyn=analysis.getSelectedId()==4;
         if(sweep)args.add("sweep");
-        int timeout=sweep?120000:30000;
+        if(dyn){
+            args.add("dynamics");args.add("-36");args.add(String(stepHigh.getSelectedId()-101));
+            auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
+        }
+        int timeout=dyn?300000:sweep?120000:30000;
         launch("Measuring in isolated worker…",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
-            [this,isLinear,sweep](Result r){
+            [this,isLinear,sweep,dyn](Result r){
                 if(isLinear)handleResponse(std::move(r));
+                else if(dyn)handleDynamics(std::move(r));
                 else if(sweep){
                     if(r.code==0&&field(r.output,"sweep_end")=="1"){
                         tonePlot.load(r.output);tonePlot.setMode(4);valid=tonePlot.hasData();
@@ -262,6 +273,18 @@ class MainView final : public Component, private ListBoxModel {
                     }else{log.setText(r.output,false);status.setText("Sweep failed (status "+String(r.code)+")",dontSendNotification);}
                 }else handleMeasurement(std::move(r));
             });
+    }
+    void handleDynamics(Result r){
+        if(r.code!=0||field(r.output,"dynamics_end")!="1"){
+            clearResult();log.setText(r.output,false);status.setText("Dynamics failed (status "+String(r.code)+")",dontSendNotification);return;
+        }
+        tonePlot.load(r.output);valid=tonePlot.hasData();
+        auto a=field(r.output,"attack_ms").getDoubleValue(),b=field(r.output,"release_ms").getDoubleValue();
+        gain=String(field(r.output,"high_gain_db").getDoubleValue(),2)+" dB";
+        thd=a<0?"N/A":String(a,2)+" ms";thdn=b<0?"N/A":String(b,2)+" ms";
+        latency=field(r.output,"latency_samples")+" samples";frequency=String(field(r.output,"frequency_hz").getDoubleValue(),2)+" Hz";
+        log.setText("Attack/release = first 63.2% crossing of observed dB gain change. One-cycle resolution; N/A if no measurable change. Static curve uses independent levels; times are estimates, not plugin knob values.",false);
+        status.setText("Dynamics measurement complete",dontSendNotification);repaint();
     }
     void handleMeasurement(Result r) {
         log.setText(r.code==0?"Measured spectrum and waveform. THD+N excludes DC and fundamental; residual includes noise and non-harmonic spurs.":r.output,false);
@@ -332,16 +355,16 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(26.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("PRE-ALPHA 0.0.7  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("PRE-ALPHA 0.0.8  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Select a plugin candidate",dontSendNotification);details.setColour(Label::textColourId,muted);
         status.setText("Ready — discover plugins or run a reference test",dontSendNotification);status.setColour(Label::textColourId,accent);
         log.setMultiLine(true);log.setReadOnly(true);log.setScrollbarsShown(true);
         list.setRowHeight(30);types.setTextWhenNothingSelected("Inspect types first");
         types.onChange=[this]{setBusy(busy);};
-        analysis.addItem("Harmonic analysis",1);analysis.addItem("Linear response",2);analysis.addItem("Distortion sweep",3);analysis.setSelectedId(2);
+        analysis.addItem("Harmonic analysis",1);analysis.addItem("Linear response",2);analysis.addItem("Distortion sweep",3);analysis.addItem("Dynamics",4);analysis.setSelectedId(2);
         for(int v:{44100,48000,88200,96000,192000})rate.addItem(String(v)+" Hz",v);
         rate.setSelectedId(48000);
         for(int v:{64,128,256,512,1024,2048})block.addItem(String(v)+" samples",v);
@@ -357,6 +380,12 @@ public:
         toneView.addItem("Spectrum",1);toneView.addItem("Harmonics",2);toneView.addItem("Oscilloscope",3);toneView.addItem("Transfer XY",4);
         toneView.setSelectedId(1);
         toneView.onChange=[this]{tonePlot.setMode(toneView.getSelectedId()-1);};
+        dynamicsView.addItem("Static curve",1);dynamicsView.addItem("Step envelope",2);dynamicsView.addItem("Gain vs time",3);dynamicsView.setSelectedId(1);
+        dynamicsView.onChange=[this]{tonePlot.setMode(4+dynamicsView.getSelectedId());};
+        for(int v:{-24,-18,-12,-6,0})stepHigh.addItem(String(v)+" dBFS high",101+v);
+        stepHigh.setSelectedId(95);
+        for(int v:{1,2,5})stepDuration.addItem(String(v)+" s hold",v);
+        stepDuration.setSelectedId(1);
         analysis.onChange=[this]{clearResult();updateView();};
         updateView();
         hold.onClick=[this]{if(plot.hasData())plot.hold();};
@@ -386,6 +415,11 @@ public:
         setBusy(false);
         setSize(1200,800);
     }
+    bool smokeDynamics(Result r) {
+        analysis.setSelectedId(4,dontSendNotification);updateView();handleDynamics(std::move(r));
+        auto image=createComponentSnapshot(getLocalBounds());
+        return valid&&tonePlot.hasData()&&!image.isNull()&&gain.startsWith("-6.02")&&thd=="N/A"&&thdn=="N/A";
+    }
     bool smokeTone(Result r) {
         analysis.setSelectedId(1,dontSendNotification);updateView();
         handleMeasurement(std::move(r));
@@ -407,7 +441,8 @@ public:
         auto area=getLocalBounds().reduced(20);
         area.removeFromTop(76);area.removeFromLeft(300);
         auto cards=area.removeFromTop(86).reduced(0,8);
-        String labels[]={"GAIN","THD","THD+N","LATENCY","FREQ / RATE"};
+        bool dyn=analysis.getSelectedId()==4;
+        String labels[]={dyn?"HIGH GAIN":"GAIN",dyn?"ATTACK":"THD",dyn?"RELEASE":"THD+N","LATENCY","FREQ / RATE"};
         String values[]={gain,thd,thdn,latency,frequency};
         for(int i=0;i<5;++i){
             auto r=cards.removeFromLeft(cards.getWidth()/(5-i)).reduced(4);
@@ -433,6 +468,7 @@ public:
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level})c->setBounds(config.removeFromLeft(config.getWidth()/(c==&analysis?5:c==&rate?4:c==&block?3:c==&fftSize?2:1)).reduced(2));
         auto display=r.removeFromTop(32);
         toneView.setBounds(display.withWidth(155).reduced(2));
+        dynamicsView.setBounds(display.withWidth(155).reduced(2));stepHigh.setBounds(display.withTrimmedLeft(155).withWidth(140).reduced(2));stepDuration.setBounds(display.withTrimmedLeft(295).withWidth(110).reduced(2));
         phaseView.setBounds(display.removeFromLeft(155).reduced(2));hold.setBounds(display.removeFromLeft(95).reduced(2));clearHold.setBounds(display.removeFromLeft(95).reduced(2));zoom.setBounds(display.removeFromLeft(80).reduced(2));
         log.setBounds(r.removeFromBottom(80).reduced(0,3));plot.setBounds(r.reduced(0,3));tonePlot.setBounds(plot.getBounds());
     }
@@ -449,14 +485,14 @@ class App final:public JUCEApplication{
     std::unique_ptr<Window> window;
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.0.7";}
+    const String getApplicationVersion()override{return "0.0.8";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto image=view.createComponentSnapshot(view.getLocalBounds());
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
-             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result)))setApplicationReturnValue(1);}
+             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000)))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();
