@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <span>
 #include <vector>
+#include <memory>
+#include <stdexcept>
 namespace opa {
 struct ProcessSpec { double sampleRate=48000; std::size_t blockSize=512; };
 class Processor {
@@ -55,6 +57,35 @@ struct ResponseResult { std::size_t latencySamples; std::vector<ResponsePoint> p
 // Difference of positive and negative impulses, after equal silence warmup.
 // Raw phase includes reported latency; response is exact for time-invariant linear effects.
 ResponseResult measureResponse(Processor&, ProcessSpec, double inputPeak, std::size_t fftSize=65536);
+struct PerformanceResult {
+    double prepareMs=0,meanUs=0,p95Us=0,maxUs=0,deadlinePercent=0,realtimeFactor=0;
+    std::size_t latencySamples=0;
+    std::vector<double> blockUs;
+};
+PerformanceResult measurePerformance(Processor&,ProcessSpec,double inputPeak);
+struct KernelPoint {std::size_t order;double hz,db,phaseDegrees;};
+struct HammersteinResult {
+    std::size_t latencySamples=0;
+    double validationResidualRatio=0;
+    std::vector<KernelPoint> points;
+};
+// Polynomial impulse identification of generalized Hammerstein branches 1..7.
+// Scaled input u=x/inputPeak; branch kernels represent output for powers of u.
+HammersteinResult measureHammerstein(Processor&,ProcessSpec,double inputPeak,std::size_t fftSize=65536);
+// Serial mono measurement chain. Owns its stages; bypassed stages are not processed.
+class SerialChain final:public Processor {
+    struct Stage {std::unique_ptr<Processor> processor;bool bypass=false;};
+    std::vector<Stage> stages_;
+public:
+    void add(std::unique_ptr<Processor> p,bool bypass=false){
+        if(!p||stages_.size()>=6)throw std::invalid_argument("Chain supports 1-6 non-null stages");
+        stages_.push_back({std::move(p),bypass});
+    }
+    void prepare(ProcessSpec s)override{for(auto& stage:stages_)if(!stage.bypass)stage.processor->prepare(s);}
+    void reset()override{for(auto& stage:stages_)if(!stage.bypass)stage.processor->reset();}
+    void process(std::span<double> b)override{for(auto& stage:stages_)if(!stage.bypass)stage.processor->process(b);}
+    std::size_t latency()const override{std::size_t result=0;for(auto& stage:stages_)if(!stage.bypass){auto n=stage.processor->latency();if(n>static_cast<std::size_t>(-1)-result)throw std::runtime_error("Chain latency overflow");result+=n;}return result;}
+};
 class ReferenceGain final : public Processor {
     double gain_;
 public:
