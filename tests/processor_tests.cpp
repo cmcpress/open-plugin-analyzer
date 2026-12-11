@@ -23,6 +23,13 @@ public:
     void process(std::span<double> b)override{for(auto& x:b){z=0.25*x+0.75*z;x=z;}}
     std::size_t latency()const override{return 0;}
 };
+class Cubic final:public opa::Processor {
+public:
+    void prepare(opa::ProcessSpec)override{}
+    void reset()override{}
+    void process(std::span<double> b)override{for(auto& x:b)x=x*x*x+0.02;}
+    std::size_t latency()const override{return 0;}
+};
 static void near(double a,double b,double tol){if(!std::isfinite(a)||std::abs(a-b)>tol)throw std::runtime_error("response accuracy");}
 int main() {
     try {
@@ -50,6 +57,17 @@ int main() {
             near(lowpass.points[k].db,20*std::log10(0.25/std::hypot(1-0.75*std::cos(w),0.75*std::sin(w))),1e-8);
             near(lowpass.points[k].phaseDegrees,-std::atan2(0.75*std::sin(w),1-0.75*std::cos(w))*180/std::numbers::pi,1e-8);
         }
+        Cubic cubic;auto h=opa::measureHarmonics(cubic,{48000,127},1000,0.5,4096);
+        near(h.tone.thdRatio,1.0/3,1e-9);near(h.thdnRatio,1.0/3,1e-9);
+        near(h.residualRatio,0,1e-9);near(h.dc,0.02,1e-10);
+        if(h.harmonics.size()<3||h.spectrum.empty()||h.waveform.empty())throw std::runtime_error("Missing tone data");
+        near(h.harmonics[2].dbc,20*std::log10(1.0/3),1e-8);
+        for(auto& q:h.waveform)near(q.output,q.input*q.input*q.input+0.02,1e-10);
+        auto dh=opa::measureHarmonics(d,{48000,512},1000,0.5,4096);
+        for(auto& q:dh.waveform)near(q.input,q.output,1e-10);
+        auto high=opa::measureHarmonics(p,{48000,512},20000,0.5,4096);
+        if(high.harmonics.size()!=1)throw std::runtime_error("Unexpected out-of-band harmonic");
+        near(high.thdnRatio,0,1e-9);
         std::cout<<"Processor checks passed\n";
     } catch(const std::exception& e) {std::cerr<<e.what()<<"\n";return 1;}
 }
