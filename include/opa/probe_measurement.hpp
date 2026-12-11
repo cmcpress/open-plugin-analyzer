@@ -9,10 +9,10 @@
 #include <string>
 #include <vector>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
-    if(args.size()<4||args.size()>6)throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep]");
+    if(args.size()<4||(args.size()>6&&args.size()!=11))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
     auto number=[](const std::string& s){
         std::size_t used=0;auto v=std::stod(s,&used);
         if(used!=s.size()||!std::isfinite(v))throw std::invalid_argument("Invalid numeric argument");
@@ -27,12 +27,27 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
     auto hz=args.size()>=5?number(args[4]):1000;
     if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
-    if(args.size()==6&&args[5]!="sweep")throw std::invalid_argument("Unknown measurement option");
-    return {{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz,args.size()==6};
+    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics")throw std::invalid_argument("Unknown measurement option");
+    ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
+    s.sweep=args.size()>=6&&args[5]=="sweep";s.dynamics=args.size()>=6&&args[5]=="dynamics";
+    if(args.size()==11){
+        if(!s.dynamics)throw std::invalid_argument("Durations only apply to dynamics");
+        s.lowDb=number(args[6]);s.highDb=number(args[7]);s.settle=number(args[8]);s.hold=number(args[9]);s.release=number(args[10]);
+    }
+    return s;
 }
 inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s) {
     std::cout<<std::fixed<<std::setprecision(8);
     if(!linear){
+        if(s.dynamics){
+            auto r=measureDynamics(p,s.spec,s.frequency,s.lowDb,s.highDb,s.settle,s.hold,s.release);
+            std::cout<<"dynamics_version=1\nfrequency_hz="<<r.actualHz<<"\nlatency_samples="<<r.latencySamples
+                <<"\nattack_ms="<<r.attackMs<<"\nrelease_ms="<<r.releaseMs<<"\nbaseline_gain_db="<<r.baselineGainDb
+                <<"\nhigh_gain_db="<<r.highGainDb<<"\nrecovered_gain_db="<<r.recoveredGainDb<<'\n';
+            for(auto& q:r.curve)std::cout<<"curve="<<q.inputDb<<','<<q.outputDb<<','<<q.gainDb<<'\n';
+            for(auto& q:r.envelope)std::cout<<"envelope="<<q.ms<<','<<q.inputDb<<','<<q.outputDb<<','<<q.gainDb<<'\n';
+            std::cout<<"dynamics_end=1\n";return;
+        }
         if(s.sweep){
             std::cout<<"sweep_version=1\n";
             for(int db=-60;db<=0;db+=5){
