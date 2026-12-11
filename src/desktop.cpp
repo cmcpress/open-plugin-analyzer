@@ -194,12 +194,17 @@ public:
         g.setColour(muted);g.drawText(isSpec?"Hz":isHarm?"Harmonic order":isWave?"ms  |  green: input  /  orange: output":isTransfer?"Input amplitude (linear)":isCurve?"Input dBFS  |  green: unity / orange: measured output":isEnvelope?"ms  |  green: input / orange: output":isGain?"ms  |  measured gain (output minus input)":"Input dBFS  |  green: THD  /  orange: THD+N",r.withY(r.getBottom()+14).withHeight(12).toNearestInt(),Justification::centred);
     }
 };
-class MainView final : public Component, private ListBoxModel {
+class MainView final : public Component, private ListBoxModel, private Timer {
     LookAndFeel_V4 theme;
     Label title,sub,heading,status,details;
     TextButton discover{"Discover"},browse{"Add plugin"},reference{"Reference test"},measure{"Measure"},inspect{"Inspect types"};
     ListBox list{"Plugins",this};
-    TextButton editPlugin{"Edit plugin"},applyParam{"Apply value"},resetSettings{"Reset settings"};
+    TextButton editPlugin{"Edit plugin"},applyParam{"Apply value"},resetSettings{"Reset settings"},closeEditor{"Close editor"},genericParams{"CLAP params"};
+    ToggleButton autoRefresh{"Auto refresh"};
+    File sessionDir;
+    bool sessionRunning=false,sessionPending=false,sessionClosing=false;
+    int sessionMode=0;
+    double lastRequest=0;
     ComboBox paramChoice;
     TextEditor paramValue;
     struct Param {String id,name;double min,max,value;};
@@ -227,6 +232,13 @@ class MainView final : public Component, private ListBoxModel {
         editPlugin.setEnabled(!b&&types.getSelectedId()>0);resetSettings.setEnabled(!b&&types.getSelectedId()>0);
         paramChoice.setEnabled(!b&&!parameters.empty());paramValue.setEnabled(!b&&!parameters.empty());
         applyParam.setEnabled(!b&&paramChoice.getSelectedId()>0);
+        closeEditor.setEnabled(sessionRunning&&!sessionClosing);autoRefresh.setEnabled(sessionRunning&&!sessionClosing);
+        genericParams.setEnabled(!b&&types.getSelectedId()>0&&clap());
+        if(sessionRunning&&!sessionClosing){
+            bool ready=sessionDir.getChildFile("ready").existsAsFile();
+            measure.setEnabled(ready&&!sessionPending);reference.setEnabled(false);
+            for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!sessionPending);
+        }
     }
     void addPath(String p) {
         if(p.isEmpty()||paths.contains(p))return;
@@ -290,20 +302,73 @@ class MainView final : public Component, private ListBoxModel {
             status.setText(parameters.empty()?"No editable CLAP parameters":"Choose a CLAP parameter, enter its native value, then Apply",dontSendNotification);
         });
     }
+    void requestSession(){
+        if(!sessionRunning||sessionPending||sessionClosing||!sessionDir.getChildFile("ready").existsAsFile())return;
+        StringArray args=settings();
+        auto mode=analysis.getSelectedId();
+        if(mode==3)args.add("sweep");
+        if(mode==4){
+            args.add("dynamics");args.add("-36");args.add(String(stepHigh.getSelectedId()-101));
+            auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
+        }
+        auto request=sessionDir.getChildFile("request");
+        if(!request.replaceWithText(String(mode==2?"linear":"tone")+" "+args.joinIntoString(" ")+"\n")){
+            status.setText("Cannot write editor request",dontSendNotification);return;
+        }
+        sessionMode=mode;sessionPending=true;lastRequest=Time::getMillisecondCounterHiRes();
+        setBusy(true);status.setText("Measuring the open plugin…",dontSendNotification);
+    }
+    void timerCallback()override{
+        if(!sessionRunning)return;
+        if(sessionDir.getChildFile("ready").existsAsFile())setBusy(true);
+        auto response=sessionDir.getChildFile("response");
+        if(sessionPending&&response.existsAsFile()){
+            auto data=response.loadFileAsString();
+            if(!response.deleteFile()){status.setText("Cannot consume editor response",dontSendNotification);return;}
+            sessionPending=false;
+            auto body=data.fromFirstOccurrenceOf("\n",false,false);
+            Result r{data.startsWith("ok\n")?0:1,body};
+            if(sessionMode==2)handleResponse(std::move(r));
+            else if(sessionMode==4)handleDynamics(std::move(r));
+            else if(sessionMode==3){
+                if(r.code==0&&field(r.output,"sweep_end")=="1"){
+                    clearResult();tonePlot.load(r.output);tonePlot.setMode(4);valid=tonePlot.hasData();
+                    status.setText("Distortion sweep complete",dontSendNotification);
+                }else{log.setText(r.output,false);status.setText("Sweep failed",dontSendNotification);}
+            }else handleMeasurement(std::move(r));
+            setBusy(true);
+        }
+        if(autoRefresh.getToggleState()&&!sessionPending&&!sessionClosing&&analysis.getSelectedId()<=2&&
+            Time::getMillisecondCounterHiRes()-lastRequest>1500)requestSession();
+    }
+    void closeSession(){
+        if(!sessionRunning)return;
+        if(sessionDir.getChildFile("close").replaceWithText("close\n")){
+            sessionClosing=true;autoRefresh.setToggleState(false,dontSendNotification);
+            status.setText("Closing editor after current measurement…",dontSendNotification);setBusy(true);
+        }
+    }
     void editSelected(){
-        if(types.getSelectedId()<=0)return;
-        if(clap()){readParams();return;}
+        if(types.getSelectedId()<=0||busy)return;
         auto key=pluginKey();
-        if(stateDirectory.createDirectory().failed()){status.setText("Cannot create session state directory",dontSendNotification);return;}
+        sessionDir=stateDirectory.getChildFile(Uuid().toString());
+        if(sessionDir.createDirectory().failed()){status.setText("Cannot create session directory",dontSendNotification);return;}
         auto it=savedStates.find(key);
         auto file=it==savedStates.end()?stateDirectory.getChildFile(Uuid().toString()+".state"):it->second;
-        launch("VST3 editor open — close it to save settings",supervised("opa_probe",{"--edit-vst3",currentPath,String(types.getSelectedId()-1),file.getFullPathName()},600000),605000,
-            [this,key,file](Result r){
+        bool isClap=clap();
+        StringArray args{isClap?"--session-clap":"--session-vst3",currentPath,String(types.getSelectedId()-1),sessionDir.getFullPathName()};
+        if(isClap)appendPluginSettings(args);else args.add(file.getFullPathName());
+        sessionRunning=true;sessionPending=false;sessionClosing=false;lastRequest=0;
+        launch("Opening native plugin editor…",supervised(tool(),args,600000),605000,
+            [this,key,file,isClap](Result r){
+                stopTimer();sessionRunning=false;sessionPending=false;sessionClosing=false;
+                autoRefresh.setToggleState(false,dontSendNotification);sessionDir.deleteRecursively();
+                if(!isClap&&r.code==0&&file.existsAsFile())savedStates[key]=file;
                 log.setText(r.output,false);
-                if(r.code==0&&field(r.output,"state_saved")=="1"&&file.existsAsFile()){
-                    savedStates[key]=file;clearResult();status.setText("Plugin state saved for this session; measure to apply",dontSendNotification);
-                }else status.setText("Editor closed without saving (status "+String(r.code)+")",dontSendNotification);
+                status.setText(r.code==0?(isClap?"Editor closed; native CLAP edits were session-only":"Editor closed; VST3 state retained"):
+                    "Editor failed or timed out; use CLAP params if available (status "+String(r.code)+")",dontSendNotification);
             });
+        startTimer(100);
     }
     void applySelectedParam(){
         auto i=paramChoice.getSelectedId()-1;if(i<0||i>=static_cast<int>(parameters.size()))return;
@@ -325,6 +390,7 @@ class MainView final : public Component, private ListBoxModel {
             });
     }
     void startMeasurement(bool ref){
+        if(sessionRunning){if(!ref)requestSession();return;}
         clearResult();bool isLinear=linear();
         StringArray args;
         if(ref)args.add(isLinear?"--linear-reference":"--reference");
@@ -432,9 +498,9 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(26.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("PRE-ALPHA 0.0.9  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("PRE-ALPHA 0.0.10  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Select a plugin candidate",dontSendNotification);details.setColour(Label::textColourId,muted);
         status.setText("Ready — discover plugins or run a reference test",dontSendNotification);status.setColour(Label::textColourId,accent);
@@ -449,6 +515,8 @@ public:
             setBusy(busy);
         };
         editPlugin.onClick=[this]{editSelected();};
+        closeEditor.onClick=[this]{closeSession();};genericParams.onClick=[this]{readParams();};
+        autoRefresh.setColour(ToggleButton::textColourId,ink);
         applyParam.onClick=[this]{applySelectedParam();};
         resetSettings.onClick=[this]{
             auto key=pluginKey();auto it=savedStates.find(key);
@@ -524,6 +592,7 @@ public:
         return valid&&plot.hasData()&&!image.isNull()&&gain.startsWith("-6.021");
     }
     ~MainView() override {
+        stopTimer();if(sessionRunning)closeSession();
         chooser.reset();
         if(worker.joinable())worker.join();
         stateDirectory.deleteRecursively();
@@ -551,6 +620,8 @@ public:
         heading.setBounds(left.removeFromTop(30));
         auto buttons=left.removeFromTop(34);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         left.removeFromTop(8);
+        auto sessionRow=left.removeFromBottom(34);closeEditor.setBounds(sessionRow.removeFromLeft(sessionRow.getWidth()/2).reduced(2));autoRefresh.setBounds(sessionRow.reduced(2));
+        genericParams.setBounds(left.removeFromBottom(30).reduced(2));
         auto settingsRow=left.removeFromBottom(34);editPlugin.setBounds(settingsRow.removeFromLeft(settingsRow.getWidth()/2).reduced(2));resetSettings.setBounds(settingsRow.reduced(2));
         auto valueRow=left.removeFromBottom(34);paramValue.setBounds(valueRow.removeFromLeft(valueRow.getWidth()/2).reduced(2));applyParam.setBounds(valueRow.reduced(2));
         paramChoice.setBounds(left.removeFromBottom(34).reduced(2));list.setBounds(left.reduced(0,3));
@@ -581,7 +652,7 @@ class App final:public JUCEApplication{
     std::unique_ptr<Window> window;
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.0.9";}
+    const String getApplicationVersion()override{return "0.0.10";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto image=view.createComponentSnapshot(view.getLocalBounds());
