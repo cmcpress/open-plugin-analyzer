@@ -2,6 +2,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_core/juce_core.h>
 #include <cmath>
+#include <algorithm>
+#include <vector>
 #include <functional>
 #include <initializer_list>
 #include <atomic>
@@ -45,12 +47,78 @@ String field(const String& s,const String& key) {
         if(line.startsWith(key+"="))return line.fromFirstOccurrenceOf("=",false,false).trim();
     return {};
 }
+struct PlotPoint {double hz,db,phase,unwrapped;};
+class ResponsePlot final:public Component {
+    std::vector<PlotPoint> data,overlay;
+    int mode=0;
+    double cursorHz=0;
+    bool zoom=false;
+    Rectangle<float> plotBounds()const{return getLocalBounds().toFloat().reduced(8).withTrimmedLeft(53).withTrimmedBottom(25).withTrimmedTop(18);}
+    double minHz()const{return zoom?100.0:20.0;}
+    double maxHz()const{return zoom?10000.0:20000.0;}
+    double value(const PlotPoint& p)const{return mode==0?p.db:mode==1?p.phase:p.unwrapped;}
+public:
+    void setData(std::vector<PlotPoint> p){data=std::move(p);cursorHz=0;repaint();}
+    void clear(){data.clear();cursorHz=0;repaint();}
+    bool hasData()const{return !data.empty();}
+    void setMode(int m){mode=m;repaint();}
+    void setZoom(bool z){zoom=z;repaint();}
+    void hold(){overlay=data;repaint();}
+    void clearHold(){overlay.clear();repaint();}
+    void mouseMove(const MouseEvent& e)override{
+        auto r=plotBounds();if(!r.contains(e.position)){cursorHz=0;repaint();return;}
+        cursorHz=minHz()*std::pow(maxHz()/minHz(),(e.position.x-r.getX())/r.getWidth());repaint();
+    }
+    void mouseExit(const MouseEvent&)override{cursorHz=0;repaint();}
+    void paint(Graphics& g)override{
+        g.fillAll(panel);auto r=plotBounds();if(r.getWidth()<20||r.getHeight()<20)return;
+        double lo=mode==0?-24:-180,hi=mode==0?24:180;
+        if(mode!=1){
+            for(auto* series:{&data,&overlay})for(auto& p:*series)if(p.hz>=minHz()&&p.hz<=maxHz()){
+                lo=std::min(lo,value(p));hi=std::max(hi,value(p));}
+            double step=mode==0?6:180;lo=std::floor(lo/step)*step;hi=std::ceil(hi/step)*step;
+        }
+        auto x=[&](double f){return r.getX()+r.getWidth()*static_cast<float>(std::log(f/minHz())/std::log(maxHz()/minHz()));};
+        auto y=[&](double v){return r.getBottom()-r.getHeight()*static_cast<float>((v-lo)/(hi-lo));};
+        g.setFont(11.0f);g.setColour(muted);
+        g.drawText(mode==0?"MAGNITUDE (dB)":mode==1?"WRAPPED PHASE (degrees)":"UNWRAPPED PHASE (degrees)",r.withY(0).withHeight(18).toNearestInt(),Justification::centredLeft);
+        for(int i=0;i<=4;++i){
+            double v=lo+(hi-lo)*i/4;auto py=y(v);
+            g.setColour(Colour(0xff37404a));g.drawHorizontalLine(static_cast<int>(py),r.getX(),r.getRight());
+            g.setColour(muted);g.drawText(String(v,0),0,static_cast<int>(py)-7,55,14,Justification::centredRight);
+        }
+        for(double f:{20.,50.,100.,200.,500.,1000.,2000.,5000.,10000.,20000.}){
+            if(f<minHz()||f>maxHz())continue;auto px=x(f);
+            g.setColour(Colour(0xff37404a));g.drawVerticalLine(static_cast<int>(px),r.getY(),r.getBottom());
+            g.setColour(muted);g.drawText(f>=1000?String(f/1000,0)+"k":String(f,0),static_cast<int>(px)-21,static_cast<int>(r.getBottom())+2,42,17,Justification::centred);
+        }
+        {
+            Graphics::ScopedSaveState clip(g);g.reduceClipRegion(r.toNearestInt());
+            auto draw=[&](const std::vector<PlotPoint>& series,Colour colour){
+                Path line;bool started=false;double previous=0;
+                for(auto& p:series){if(p.hz<minHz()||p.hz>maxHz())continue;double v=value(p);
+                    if(!started||(mode==1&&std::abs(v-previous)>180)){line.startNewSubPath(x(p.hz),y(v));started=true;}
+                    else line.lineTo(x(p.hz),y(v));previous=v;
+                }g.setColour(colour);g.strokePath(line,PathStrokeType(1.8f));
+            };
+            draw(overlay,Colour(0xffe9ad65));draw(data,accent);
+            if(cursorHz>0){g.setColour(muted);g.drawVerticalLine(static_cast<int>(x(cursorHz)),r.getY(),r.getBottom());}
+        }
+        if(data.empty()){g.setColour(muted);g.drawText("Run Linear response to display actual measurements",r.toNearestInt(),Justification::centred);}
+        else if(cursorHz>0){
+            auto it=std::min_element(data.begin(),data.end(),[&](auto& a,auto& b){return std::abs(a.hz-cursorHz)<std::abs(b.hz-cursorHz);});
+            g.setColour(ink);g.drawText(String(it->hz,1)+" Hz  |  "+String(value(*it),2)+(mode==0?" dB":" deg"),r.withY(0).withHeight(18).toNearestInt(),Justification::centredRight);
+        }
+    }
+};
 class MainView final : public Component, private ListBoxModel {
     LookAndFeel_V4 theme;
     Label title,sub,heading,status,details;
     TextButton discover{"Discover"},browse{"Add plugin"},reference{"Reference test"},measure{"Measure"},inspect{"Inspect types"};
     ListBox list{"Plugins",this};
-    ComboBox types;
+    ComboBox types,analysis,rate,block,fftSize,level,phaseView;
+    TextButton hold{"Hold trace"},clearHold{"Clear hold"},zoom{"Zoom"};
+    ResponsePlot plot;
     TextEditor log;
     StringArray paths;
     std::unique_ptr<FileChooser> chooser;
@@ -62,13 +130,43 @@ class MainView final : public Component, private ListBoxModel {
     void setBusy(bool b) {
         busy=b; discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b);types.setEnabled(!b);
+        for(auto* c:{&analysis,&rate,&block,&fftSize,&level})c->setEnabled(!b);
         inspect.setEnabled(!b&&currentPath.isNotEmpty());measure.setEnabled(!b&&types.getSelectedId()>0);
     }
     void addPath(String p) {
         if(p.isEmpty()||paths.contains(p))return;
         paths.add(p);list.updateContent();list.repaint();
     }
-    void clearResult(){valid=false;gain=thd=latency=frequency="—";repaint();}
+    void clearResult(){valid=false;gain=thd=latency=frequency="—";plot.clear();repaint();}
+    bool linear()const{return analysis.getSelectedId()==2;}
+    StringArray settings()const{return {String(rate.getSelectedId()),String(block.getSelectedId()),String(fftSize.getSelectedId()),String(level.getSelectedId()-101)};}
+    void handleResponse(Result r){
+        log.setText(r.code==0?"Linear response measured. Green: current. Orange: held trace. Raw phase includes plugin latency.":r.output,false);
+        std::vector<PlotPoint> points;
+        if(r.code==0&&field(r.output,"response_version")=="1"&&field(r.output,"response_end")=="1"){
+            for(auto& line:StringArray::fromLines(r.output)){
+                if(!line.startsWith("point="))continue;
+                auto parts=StringArray::fromTokens(line.substring(6),",","");
+                if(parts.size()!=4)continue;
+                PlotPoint p{parts[0].getDoubleValue(),parts[1].getDoubleValue(),parts[2].getDoubleValue(),parts[3].getDoubleValue()};
+                if(p.hz>0&&std::isfinite(p.hz)&&std::isfinite(p.db)&&std::isfinite(p.phase)&&std::isfinite(p.unwrapped))points.push_back(p);
+            }
+        }
+        if(points.size()<2){clearResult();log.setText(r.output,false);status.setText("Response measurement failed (status "+String(r.code)+")",dontSendNotification);return;}
+        latency=field(r.output,"latency_samples")+" samples";frequency=field(r.output,"sample_rate")+" Hz SR";
+        auto it=std::min_element(points.begin(),points.end(),[](auto& a,auto& b){return std::abs(a.hz-1000)<std::abs(b.hz-1000);});
+        gain=String(it->db,3)+" dB @ "+String(it->hz,0)+" Hz";thd="N/A";valid=true;
+        plot.setData(std::move(points));status.setText("Linear response complete",dontSendNotification);repaint();
+    }
+    void startMeasurement(bool ref){
+        clearResult();bool isLinear=linear();
+        StringArray args;
+        if(ref)args.add(isLinear?"--linear-reference":"--reference");
+        else {args.add(isLinear?(clap()?"--linear-clap":"--linear-vst3"):(clap()?"--clap":"--vst3"));args.add(currentPath);args.add(String(types.getSelectedId()-1));}
+        args.addArray(settings());
+        launch("Measuring in isolated worker…",supervised(ref?"opa_probe":tool(),args,30000),35000,
+            [this,isLinear](Result r){if(isLinear)handleResponse(std::move(r));else handleMeasurement(std::move(r));});
+    }
     void handleMeasurement(Result r) {
         log.setText(r.output,false);
         auto g=field(r.output,"gain_db"),t=field(r.output,"thd_ratio"),l=field(r.output,"latency_samples"),f=field(r.output,"frequency_hz");
@@ -136,15 +234,29 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(26.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("PRE-ALPHA 0.0.5  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("PRE-ALPHA 0.0.6  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Select a plugin candidate",dontSendNotification);details.setColour(Label::textColourId,muted);
         status.setText("Ready — discover plugins or run a reference test",dontSendNotification);status.setColour(Label::textColourId,accent);
         log.setMultiLine(true);log.setReadOnly(true);log.setScrollbarsShown(true);
         list.setRowHeight(30);types.setTextWhenNothingSelected("Inspect types first");
         types.onChange=[this]{setBusy(busy);};
+        analysis.addItem("Tone / THD",1);analysis.addItem("Linear response",2);analysis.setSelectedId(2);
+        for(int v:{44100,48000,88200,96000,192000})rate.addItem(String(v)+" Hz",v);
+        rate.setSelectedId(48000);
+        for(int v:{64,128,256,512,1024,2048})block.addItem(String(v)+" samples",v);
+        block.setSelectedId(512);
+        for(int v:{16384,65536,262144,1048576})fftSize.addItem("FFT "+String(v),v);
+        fftSize.setSelectedId(65536);
+        for(int v:{-60,-36,-24,-18,-12,-6,0})level.addItem(String(v)+" dBFS",101+v);
+        level.setSelectedId(83);
+        phaseView.addItem("Magnitude",1);phaseView.addItem("Wrapped phase",2);phaseView.addItem("Unwrapped phase",3);phaseView.setSelectedId(1);
+        phaseView.onChange=[this]{plot.setMode(phaseView.getSelectedId()-1);};
+        hold.onClick=[this]{if(plot.hasData())plot.hold();};
+        clearHold.onClick=[this]{plot.clearHold();};
+        zoom.setClickingTogglesState(true);zoom.onClick=[this]{plot.setZoom(zoom.getToggleState());};
         discover.onClick=[this]{
             launch("Discovering plugin files…",supervised("opa_discover",{},15000),20000,[this](Result r){
                 if(r.code==0)for(auto& p:StringArray::fromLines(r.output))
@@ -163,15 +275,11 @@ public:
                     }
                 });
         };
-        reference.onClick=[this]{clearResult();launch("Measuring reference gain…",supervised("opa_probe",{"--reference"},30000),35000,[this](Result r){handleMeasurement(std::move(r));});};
+        reference.onClick=[this]{startMeasurement(true);};
         inspect.onClick=[this]{scanTypes();};
-        measure.onClick=[this]{
-            clearResult();
-            launch("Measuring plugin in isolated worker…",supervised(tool(),{clap()?"--clap":"--vst3",currentPath,String(types.getSelectedId()-1)},30000),35000,
-                [this](Result r){handleMeasurement(std::move(r));});
-        };
+        measure.onClick=[this]{startMeasurement(false);};
         setBusy(false);
-        setSize(1060,680);
+        setSize(1200,800);
     }
     ~MainView() override {
         chooser.reset();
@@ -181,15 +289,15 @@ public:
     void paint(Graphics& g) override{
         g.fillAll(bg);
         auto area=getLocalBounds().reduced(20);
-        area.removeFromTop(92);area.removeFromLeft(300);
-        auto cards=area.removeFromTop(120).reduced(0,8);
-        String labels[]={"GAIN","THD","LATENCY","FREQUENCY"};
+        area.removeFromTop(76);area.removeFromLeft(300);
+        auto cards=area.removeFromTop(86).reduced(0,8);
+        String labels[]={"GAIN","THD","LATENCY","FREQ / RATE"};
         String values[]={gain,thd,latency,frequency};
         for(int i=0;i<4;++i){
             auto r=cards.removeFromLeft(cards.getWidth()/(4-i)).reduced(4);
             g.setColour(panel);g.fillRoundedRectangle(r.toFloat(),8);
             g.setColour(muted);g.setFont(13.0f);g.drawText(labels[i],r.reduced(12).removeFromTop(24),Justification::centredLeft);
-            g.setColour(valid?accent:ink);g.setFont(21.0f);g.drawFittedText(values[i],r.reduced(12).withTrimmedTop(26),Justification::centredLeft,1);
+            g.setColour(valid?accent:ink);g.setFont(17.0f);g.drawFittedText(values[i],r.reduced(12).withTrimmedTop(26),Justification::centredLeft,1);
         }
     }
     void resized() override{
@@ -199,20 +307,24 @@ public:
         heading.setBounds(left.removeFromTop(30));
         auto buttons=left.removeFromTop(34);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         left.removeFromTop(8);list.setBounds(left);
-        r.removeFromTop(137);
+        r.removeFromTop(88);
         details.setBounds(r.removeFromTop(32));
         auto controls=r.removeFromTop(38);
         inspect.setBounds(controls.removeFromLeft(115).reduced(2));types.setBounds(controls.removeFromLeft(juce::jmax(120,controls.getWidth()-230)).reduced(2));
         measure.setBounds(controls.removeFromLeft(110).reduced(2));reference.setBounds(controls.reduced(2));
         r.removeFromTop(8);status.setBounds(r.removeFromTop(28));
-        log.setBounds(r);
+        auto config=r.removeFromTop(34);
+        for(auto* c:{&analysis,&rate,&block,&fftSize,&level})c->setBounds(config.removeFromLeft(config.getWidth()/(c==&analysis?5:c==&rate?4:c==&block?3:c==&fftSize?2:1)).reduced(2));
+        auto display=r.removeFromTop(32);
+        phaseView.setBounds(display.removeFromLeft(155).reduced(2));hold.setBounds(display.removeFromLeft(95).reduced(2));clearHold.setBounds(display.removeFromLeft(95).reduced(2));zoom.setBounds(display.removeFromLeft(80).reduced(2));
+        log.setBounds(r.removeFromBottom(80).reduced(0,3));plot.setBounds(r.reduced(0,3));
     }
 };
 class Window final:public DocumentWindow{
 public:
     Window():DocumentWindow("OpenPluginAnalyzer",bg,DocumentWindow::allButtons){
         setUsingNativeTitleBar(true);setContentOwned(new MainView(),true);
-        setResizable(true,true);setResizeLimits(900,560,2400,1600);centreWithSize(1060,680);setVisible(true);
+        setResizable(true,true);setResizeLimits(1000,690,2400,1600);centreWithSize(1200,800);setVisible(true);
     }
     void closeButtonPressed()override{JUCEApplication::getInstance()->systemRequestedQuit();}
 };
@@ -220,10 +332,10 @@ class App final:public JUCEApplication{
     std::unique_ptr<Window> window;
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.0.5";}
+    const String getApplicationVersion()override{return "0.0.6";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
-            {MainView view;view.setSize(1060,680);auto image=view.createComponentSnapshot(view.getLocalBounds());
+            {MainView view;view.setSize(1200,800);auto image=view.createComponentSnapshot(view.getLocalBounds());
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001)setApplicationReturnValue(1);}
