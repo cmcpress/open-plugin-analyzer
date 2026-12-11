@@ -9,6 +9,8 @@
 #include <map>
 #include <chrono>
 #include <functional>
+#include <memory>
+#include <cstdint>
 #endif
 #include <clap/clap.h>
 #include <clap/ext/audio-ports.h>
