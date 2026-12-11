@@ -294,7 +294,7 @@ class MainView final : public Component, private ListBoxModel {
         if(types.getSelectedId()<=0)return;
         if(clap()){readParams();return;}
         auto key=pluginKey();
-        if(!stateDirectory.createDirectory()){status.setText("Cannot create session state directory",dontSendNotification);return;}
+        if(stateDirectory.createDirectory().failed()){status.setText("Cannot create session state directory",dontSendNotification);return;}
         auto it=savedStates.find(key);
         auto file=it==savedStates.end()?stateDirectory.getChildFile(Uuid().toString()+".state"):it->second;
         launch("VST3 editor open — close it to save settings",supervised("opa_probe",{"--edit-vst3",currentPath,String(types.getSelectedId()-1),file.getFullPathName()},600000),605000,
