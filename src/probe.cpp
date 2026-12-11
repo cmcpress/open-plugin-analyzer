@@ -85,7 +85,7 @@ class SessionTimer final:private juce::Timer {
         stopTimer();juce::MessageManager::getInstance()->stopDispatchLoop();
     }
 public:
-    SessionTimer(opa::EditorSession& s,Vst3Processor& p):session(s),processor(p){startTimer(100);}
+    SessionTimer(opa::EditorSession& s,Vst3Processor& p):session(s),processor(p){startTimer(20);}
 };
 #endif
 #if defined(_WIN32)

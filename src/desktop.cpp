@@ -52,22 +52,40 @@ String field(const String& s,const String& key) {
 }
 struct PlotPoint {double hz,db,phase,unwrapped;};
 class ResponsePlot final:public Component {
-    std::vector<PlotPoint> data,overlay;
+    struct Trace{String name;std::vector<PlotPoint> points;};
+    std::vector<PlotPoint> data;
+    std::vector<Trace> overlays;
+    static Colour traceColour(std::size_t i){const Colour colours[]={Colour(0xffe9ad65),Colour(0xff99aaff),Colour(0xffe08cb3),Colour(0xffb7ce78),Colour(0xff73b6e5)};return colours[i%5];}
     int mode=0;
     double cursorHz=0;
-    bool zoom=false;
+    double low=std::log10(20.),high=std::log10(20000.);
+    double dragLow=0,dragHigh=0;
+    void range(double a,double b){double width=std::clamp(b-a,0.15,3.0);low=std::clamp(a,std::log10(20.),std::log10(20000.)-width);high=low+width;repaint();}
     Rectangle<float> plotBounds()const{return getLocalBounds().toFloat().reduced(8).withTrimmedLeft(53).withTrimmedBottom(25).withTrimmedTop(18);}
-    double minHz()const{return zoom?100.0:20.0;}
-    double maxHz()const{return zoom?10000.0:20000.0;}
+    double minHz()const{return std::pow(10.,low);}
+    double maxHz()const{return std::pow(10.,high);}
     double value(const PlotPoint& p)const{return mode==0?p.db:mode==1?p.phase:p.unwrapped;}
 public:
     void setData(std::vector<PlotPoint> p){data=std::move(p);cursorHz=0;repaint();}
     void clear(){data.clear();cursorHz=0;repaint();}
     bool hasData()const{return !data.empty();}
     void setMode(int m){mode=m;repaint();}
-    void setZoom(bool z){zoom=z;repaint();}
-    void hold(){overlay=data;repaint();}
-    void clearHold(){overlay.clear();repaint();}
+    void setZoom(bool z){if(z)range(2,4);else range(std::log10(20.),std::log10(20000.));}
+    void hold(String name){if(data.empty())return;if(overlays.size()==5)overlays.erase(overlays.begin());overlays.push_back({std::move(name),data});repaint();}
+    void clearHold(){overlays.clear();repaint();}
+    void mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& wheel)override{
+        auto r=plotBounds();if(!r.contains(e.position)||r.getWidth()<1)return;
+        auto f=std::clamp(static_cast<double>((e.position.x-r.getX())/r.getWidth()),0.,1.);
+        auto center=low+f*(high-low),width=std::clamp((high-low)*std::exp(-wheel.deltaY),0.15,3.0);
+        range(center-f*width,center+(1-f)*width);mouseMove(e);
+    }
+    void mouseDown(const MouseEvent&)override{dragLow=low;dragHigh=high;}
+    void mouseDrag(const MouseEvent& e)override{
+        auto width=plotBounds().getWidth();if(width<=0)return;
+        auto delta=-e.getDistanceFromDragStartX()*(dragHigh-dragLow)/width;
+        range(dragLow+delta,dragHigh+delta);mouseMove(e);
+    }
+    void mouseDoubleClick(const MouseEvent&)override{setZoom(false);}
     void mouseMove(const MouseEvent& e)override{
         auto r=plotBounds();if(!r.contains(e.position)){cursorHz=0;repaint();return;}
         cursorHz=minHz()*std::pow(maxHz()/minHz(),(e.position.x-r.getX())/r.getWidth());repaint();
@@ -77,8 +95,8 @@ public:
         g.fillAll(panel);auto r=plotBounds();if(r.getWidth()<20||r.getHeight()<20)return;
         double lo=mode==0?-24:-180,hi=mode==0?24:180;
         if(mode!=1){
-            for(auto* series:{&data,&overlay})for(auto& p:*series)if(p.hz>=minHz()&&p.hz<=maxHz()){
-                lo=std::min(lo,value(p));hi=std::max(hi,value(p));}
+            auto bounds=[&](const std::vector<PlotPoint>& series){for(auto& p:series)if(p.hz>=minHz()&&p.hz<=maxHz()){lo=std::min(lo,value(p));hi=std::max(hi,value(p));}};
+            bounds(data);for(auto& trace:overlays)bounds(trace.points);
             double step=mode==0?6:180;lo=std::floor(lo/step)*step;hi=std::ceil(hi/step)*step;
         }
         auto x=[&](double f){return r.getX()+r.getWidth()*static_cast<float>(std::log(f/minHz())/std::log(maxHz()/minHz()));};
@@ -104,8 +122,11 @@ public:
                     else line.lineTo(x(p.hz),y(v));previous=v;
                 }g.setColour(colour);g.strokePath(line,PathStrokeType(1.8f));
             };
-            draw(overlay,Colour(0xffe9ad65));draw(data,accent);
+            for(std::size_t i=0;i<overlays.size();++i)draw(overlays[i].points,traceColour(i));draw(data,accent);
             if(cursorHz>0){g.setColour(muted);g.drawVerticalLine(static_cast<int>(x(cursorHz)),r.getY(),r.getBottom());}
+        }
+        if(!overlays.empty()){
+            int yLabel=20;for(std::size_t i=0;i<overlays.size();++i){g.setColour(traceColour(i));g.drawFittedText(overlays[i].name,r.toNearestInt().withY(yLabel).withHeight(14).removeFromRight(210),Justification::centredRight,1);yLabel+=14;}
         }
         if(data.empty()){g.setColour(muted);g.drawText("Run Linear response to display actual measurements",r.toNearestInt(),Justification::centred);}
         else if(cursorHz>0){
@@ -203,7 +224,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     TextButton discover{"Discover"},browse{"Add plugin"},reference{"Reference test"},measure{"Measure"},inspect{"Inspect types"};
     ListBox list{"Plugins",this};
     TextButton editPlugin{"Edit plugin"},applyParam{"Apply value"},resetSettings{"Reset settings"},closeEditor{"Close editor"},genericParams{"CLAP params"};
-    ToggleButton autoRefresh{"Auto refresh"};
+    ToggleButton autoRefresh{"Auto refresh"},driveMeters{"Drive meters"};
     TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"};
     std::unique_ptr<FileChooser> presetChooser;
     std::unique_ptr<FileChooser> exportChooser;
@@ -242,6 +263,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         applyParam.setEnabled(!b&&paramChoice.getSelectedId()>0);
         exportCsv.setEnabled(lastCsv.isNotEmpty());
         savePreset.setEnabled(!b&&types.getSelectedId()>0);loadPreset.setEnabled(!b&&types.getSelectedId()>0);
+        driveMeters.setEnabled(sessionRunning&&!sessionClosing&&sessionDir.getChildFile("ready").existsAsFile());
         closeEditor.setEnabled(sessionRunning&&!sessionClosing);autoRefresh.setEnabled(sessionRunning&&!sessionClosing);
         genericParams.setEnabled(!b&&types.getSelectedId()>0&&clap());
         if(sessionRunning&&!sessionClosing){
@@ -289,7 +311,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             });
     }
     void handleResponse(Result r){
-        log.setText(r.code==0?"Linear response measured. Green: current. Orange: held trace. Raw phase includes plugin latency.":r.output,false);
+        log.setText(r.code==0?"Linear response measured. Green: current. Colored traces: held measurements. Scroll to zoom; drag to pan; double-click to reset. Raw phase includes plugin latency.":r.output,false);
         std::vector<PlotPoint> points;
         if(r.code==0&&field(r.output,"response_version")=="1"&&field(r.output,"response_end")=="1"){
             for(auto& line:StringArray::fromLines(r.output)){
@@ -430,6 +452,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void timerCallback()override{
         if(!sessionRunning)return;
+        auto meterError=sessionDir.getChildFile("meter_error");
+        if(meterError.existsAsFile()){log.setText("Meter processing stopped: "+meterError.loadFileAsString(),false);meterError.deleteFile();driveMeters.setToggleState(false,dontSendNotification);}
         if(sessionDir.getChildFile("ready").existsAsFile())setBusy(true);
         auto response=sessionDir.getChildFile("response");
         if(sessionPending&&response.existsAsFile()){
@@ -471,7 +495,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         sessionRunning=true;sessionPending=false;sessionClosing=false;lastRequest=0;
         launch("Opening native plugin editor…",supervised(tool(),args,600000),605000,
             [this,key,file,isClap](Result r){
-                stopTimer();sessionRunning=false;sessionPending=false;sessionClosing=false;
+                stopTimer();sessionRunning=false;sessionPending=false;sessionClosing=false;driveMeters.setToggleState(false,dontSendNotification);
                 autoRefresh.setToggleState(false,dontSendNotification);sessionDir.deleteRecursively();
         bool saved=r.code==0&&file.existsAsFile()&&(!isClap||field(r.output,"state_saved")=="1");
                 if(saved){savedStates[key]=file;if(isClap)overrides.erase(key);}
@@ -617,9 +641,9 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(26.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("PRE-ALPHA 0.0.12  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("PRE-ALPHA 0.1.0  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Select a plugin candidate",dontSendNotification);details.setColour(Label::textColourId,muted);
         status.setText("Ready — discover plugins or run a reference test",dontSendNotification);status.setColour(Label::textColourId,accent);
@@ -636,6 +660,13 @@ public:
         editPlugin.onClick=[this]{editSelected();};
         closeEditor.onClick=[this]{closeSession();};genericParams.onClick=[this]{readParams();};
         autoRefresh.setColour(ToggleButton::textColourId,ink);
+        driveMeters.setColour(ToggleButton::textColourId,ink);
+        driveMeters.onClick=[this]{
+            auto flag=sessionDir.getChildFile("meter");
+            if(driveMeters.getToggleState()){
+                if(!flag.replaceWithText("on")){driveMeters.setToggleState(false,dontSendNotification);status.setText("Cannot enable meter signal",dontSendNotification);}
+            }else flag.deleteFile();
+        };
         exportCsv.onClick=[this]{exportMeasurement();};
         savePreset.onClick=[this]{choosePreset(true);};loadPreset.onClick=[this]{choosePreset(false);};
         applyParam.onClick=[this]{applySelectedParam();};
@@ -668,7 +699,7 @@ public:
         stepDuration.setSelectedId(1);
         analysis.onChange=[this]{clearResult();if(analysis.getSelectedId()==5)toneFrequency.setSelectedId(10000,dontSendNotification);updateView();};
         updateView();
-        hold.onClick=[this]{if(plot.hasData())plot.hold();};
+        hold.onClick=[this]{if(plot.hasData()){auto name=String(measurementMeta["type"])+" / "+String(measurementMeta["sample_rate_hz"])+" Hz / "+String(measurementMeta["requested_peak_dbfs"])+" dBFS";plot.hold(name);}};
         clearHold.onClick=[this]{plot.clearHold();};
         zoom.setClickingTogglesState(true);zoom.onClick=[this]{plot.setZoom(zoom.getToggleState());};
         discover.onClick=[this]{
@@ -747,6 +778,7 @@ public:
         heading.setBounds(left.removeFromTop(30));
         auto buttons=left.removeFromTop(34);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         left.removeFromTop(8);
+        driveMeters.setBounds(left.removeFromBottom(28).reduced(2));
         auto sessionRow=left.removeFromBottom(34);closeEditor.setBounds(sessionRow.removeFromLeft(sessionRow.getWidth()/2).reduced(2));autoRefresh.setBounds(sessionRow.reduced(2));
         auto presetRow=left.removeFromBottom(34);savePreset.setBounds(presetRow.removeFromLeft(presetRow.getWidth()/2).reduced(2));loadPreset.setBounds(presetRow.reduced(2));
         auto exportRow=left.removeFromBottom(34);genericParams.setBounds(exportRow.removeFromLeft(exportRow.getWidth()/2).reduced(2));exportCsv.setBounds(exportRow.reduced(2));
@@ -780,7 +812,7 @@ class App final:public JUCEApplication{
     std::unique_ptr<Window> window;
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.0.12";}
+    const String getApplicationVersion()override{return "0.1.0";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto image=view.createComponentSnapshot(view.getLocalBounds());

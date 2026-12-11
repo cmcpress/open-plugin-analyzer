@@ -22,7 +22,7 @@ jobs:
         if: runner.os == 'Linux' && matrix.vst3 == 'ON'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth openbox x11-utils
+          sudo apt-get install -y libasound2-dev libfreetype6-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libxi-dev libgl1-mesa-dev libglu1-mesa-dev squashfs-tools desktop-file-utils xvfb xauth openbox x11-utils
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPA_WITH_VST3=${{ matrix.vst3 }}
       - name: Build
@@ -57,6 +57,72 @@ jobs:
       - name: Desktop smoke test (Windows)
         if: runner.os == 'Windows' && matrix.vst3 == 'ON'
         run: cmake -DDIST=dist -P tests/check_desktop.cmake
+      - name: Create Windows packages
+        if: runner.os == 'Windows' && matrix.vst3 == 'ON'
+        shell: pwsh
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS"
+          if (Test-Path "$nsis\makensis.exe") { $env:PATH = "$nsis;$env:PATH" }
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:PATH = "$nsis;$env:PATH"
+          }
+          cpack --config build/CPackConfig.cmake -C Release -G ZIP -B packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cpack --config build/CPackConfig.cmake -C Release -G NSIS -B packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test Windows portable archive and installer
+        if: runner.os == 'Windows' && matrix.vst3 == 'ON'
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem packages -Filter '*.zip' | Select-Object -First 1
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath unpacked
+          $app = Get-ChildItem unpacked -Filter OpenPluginAnalyzer.exe -Recurse | Select-Object -First 1
+          if (-not $app) { throw "Missing application in ZIP" }
+          $p = Start-Process -FilePath $app.FullName -ArgumentList '--smoke-test' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "ZIP smoke test failed: $($p.ExitCode)" }
+          $installer = Get-ChildItem packages -Filter '*.exe' | Select-Object -First 1
+          $destination = Join-Path $env:RUNNER_TEMP 'OPA-install-test'
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList @('/S',"/D=$destination") -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          $p = Start-Process -FilePath "$destination\bin\OpenPluginAnalyzer.exe" -ArgumentList '--smoke-test' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Installed application failed: $($p.ExitCode)" }
+      - name: Create Linux packages
+        if: runner.os == 'Linux' && matrix.vst3 == 'ON'
+        run: |
+          cpack --config build/CPackConfig.cmake -C Release -G TGZ -B packages
+          bash packaging/linux/build-appimage.sh dist packages
+      - name: Test packaged Linux applications
+        if: runner.os == 'Linux' && matrix.vst3 == 'ON'
+        run: |
+          mkdir unpacked
+          tar -xzf packages/*.tar.gz -C unpacked
+          app="$(find unpacked -type f -name OpenPluginAnalyzer -print -quit)"
+          test -n "$app"
+          export APP="$app"
+          xvfb-run -a sh -c 'openbox >/tmp/opa-wm.log 2>&1 & sleep 1; "$APP" --smoke-test'
+          xvfb-run -a sh -c 'openbox >/tmp/opa-wm.log 2>&1 & sleep 1; APPIMAGE_EXTRACT_AND_RUN=1 packages/OpenPluginAnalyzer-linux-x86_64.AppImage --smoke-test'
+      - name: Package checksums
+        if: matrix.vst3 == 'ON'
+        shell: bash
+        run: |
+          cd packages
+          for file in *.zip *.exe *.tar.gz *.AppImage; do
+            if [ -f "$file" ]; then sha256sum "$file"; fi
+          done > SHA256SUMS.txt
+          test -s SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: matrix.vst3 == 'ON'
+        with:
+          name: opa-packages-${{ matrix.os }}
+          path: |
+            packages/*.zip
+            packages/*.exe
+            packages/*.tar.gz
+            packages/*.AppImage
+            packages/SHA256SUMS.txt
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: opa-${{ matrix.os }}-vst3-${{ matrix.vst3 }}
