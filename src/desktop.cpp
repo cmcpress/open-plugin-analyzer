@@ -3,6 +3,7 @@
 #include <juce_core/juce_core.h>
 #include <cmath>
 #include <map>
+#include <set>
 #include <optional>
 #include "opa/measurement_csv.hpp"
 #include "opa/null_test.hpp"
@@ -307,6 +308,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     struct Param {String id,name;double min,max,value;};
     std::vector<Param> parameters;
     std::map<String,File> savedStates;
+    std::set<String> failedLibraryStates;
     std::map<String,std::map<String,String>> overrides;
     File stateDirectory=File::getSpecialLocation(File::tempDirectory).getChildFile("opa-"+Uuid().toString());
     ComboBox types,analysis,rate,block,fftSize,level,phaseView,toneFrequency,toneView,dynamicsView,stepHigh,stepDuration;
@@ -380,7 +382,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         bypassStage.setEnabled(!busy&&i>0);removeStage.setEnabled(!busy&&i>0);
         editStage.setEnabled((!busy&&i>0)||(stageEditing&&sessionReady&&!sessionClosing));
         editStage.setButtonText(stageEditing?"Show stage UI":"Edit selected stage");
-        compareChains.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
+        compareChains.setButtonText("Measure linear A/B");compareChains.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
         chainChoice.setEnabled(!busy);stageChoice.setEnabled(!busy&&!stages.empty());
         if(analysis.getSelectedId()==8||(chainsOpen&&linear()&&!sessionRunning))measure.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
     }
@@ -390,7 +392,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!stages.empty()&&stages.front().path.endsWithIgnoreCase(".clap")!=clap()){
             status.setText("Each chain currently requires one plugin format",dontSendNotification);return;
         }
-        auto key=pluginKey();auto params=overrides.find(key);
+        auto key=pluginKey();if(failedLibraryStates.contains(key)){status.setText("Library state was not saved - reopen editor or Reset settings before adding",dontSendNotification);return;}auto params=overrides.find(key);
         if(clap()&&params!=overrides.end()&&!params->second.empty()){
             status.setText("Close the native CLAP editor to capture state before adding this plugin",dontSendNotification);return;
         }
@@ -430,6 +432,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         StringArray args{isClap?"--session-clap":"--session-vst3",stage.path,String(stage.index),sessionDir.getFullPathName()};
         if(isClap){if(file.existsAsFile()){args.add("--state");args.add(file.getFullPathName());}args.add("--save-state");args.add(file.getFullPathName());}
         else args.add(file.getFullPathName());
+        details.setText(stageEditorTitle,dontSendNotification);
         stageEditing=true;sessionRunning=true;sessionReady=false;sessionPending=false;sessionClosing=false;lastRequest=0;
         autoRefresh.setToggleState(false,dontSendNotification);invalidateChainResult();
         launch("Opening "+stageEditorTitle+"...",supervised(isClap?"opa_clap_probe":"opa_probe",args,workflowTest?20000:600000),workflowTest?25000:605000,
@@ -449,6 +452,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     status.setText(stageEditorTitle+" not saved - retry editor or remove stage. Measurement blocked.",dontSendNotification);
                     diagnostic("CHAIN STATE FAILED",stageEditorTitle+" | "+r.output);
                 }
+                details.setText(currentPath.isEmpty()?"Choose a plugin from the library":File(currentPath).getFileNameWithoutExtension()+"  |  "+(clap()?"CLAP":"VST3"),dontSendNotification);
                 log.setText(r.output,false);refreshLayout();
             });
         startTimer(100);
@@ -848,7 +852,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto meterError=sessionDir.getChildFile("meter_error");
         if(meterError.existsAsFile()){diagnostic("METER ERROR",currentPath+" | "+meterError.loadFileAsString());log.setText("Meter processing stopped: "+meterError.loadFileAsString(),false);meterError.deleteFile();driveMeters.setToggleState(false,dontSendNotification);}
         if(!sessionReady&&sessionDir.getChildFile("ready").existsAsFile()){
-            sessionReady=true;diagnostic("EDITOR READY",currentPath+" | "+types.getText());setBusy(true);status.setText("Plugin open - measuring...",dontSendNotification);
+            sessionReady=true;diagnostic("EDITOR READY",stageEditing?stageEditorTitle:currentPath+" | "+types.getText());setBusy(true);status.setText("Plugin open - measuring...",dontSendNotification);
             if(stageEditing)status.setText(stageEditorTitle+" - close UI to save",dontSendNotification);else requestSession();
         }
         auto response=sessionDir.getChildFile("response");
@@ -877,7 +881,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     void closeSession(){
         if(!sessionRunning)return;
         if(sessionDir.getChildFile("close").replaceWithText("close\n")){
-            diagnostic("EDITOR CLOSE REQUEST",currentPath);sessionClosing=true;autoRefresh.setToggleState(false,dontSendNotification);
+            diagnostic("EDITOR CLOSE REQUEST",stageEditing?stageEditorTitle:currentPath);sessionClosing=true;autoRefresh.setToggleState(false,dontSendNotification);
             status.setText("Closing editor after current measurement...",dontSendNotification);setBusy(true);
         }
     }
@@ -899,7 +903,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 auto wasReady=sessionReady;stopTimer();sessionRunning=false;sessionReady=false;sessionPending=false;sessionClosing=false;driveMeters.setToggleState(false,dontSendNotification);
                 autoRefresh.setToggleState(false,dontSendNotification);sessionDir.deleteRecursively();
         bool saved=r.code==0&&file.existsAsFile()&&(!isClap||field(r.output,"state_saved")=="1");
-                if(saved){savedStates[key]=file;if(isClap)overrides.erase(key);}
+                if(saved){savedStates[key]=file;failedLibraryStates.erase(key);if(isClap)overrides.erase(key);}
+                else if(wasReady)failedLibraryStates.insert(key);
                 log.setText(r.output,false);
                 if(queuedPath.isNotEmpty()){auto next=queuedPath;queuedPath.clear();activatePath(next);return;}
                 if(r.code!=0){
@@ -1146,7 +1151,7 @@ public:
         resetSettings.onClick=[this]{
             auto key=pluginKey();auto it=savedStates.find(key);
             if(it!=savedStates.end()){it->second.deleteFile();savedStates.erase(it);}
-            overrides.erase(key);clearParams();clearResult();status.setText("Plugin settings reset to defaults",dontSendNotification);
+            overrides.erase(key);failedLibraryStates.erase(key);clearParams();clearResult();status.setText("Plugin settings reset to defaults",dontSendNotification);
         };
         analysis.addItem("Harmonic analysis",1);analysis.addItem("Linear response",2);analysis.addItem("Distortion sweep",3);analysis.addItem("Dynamics",4);analysis.addItem("Aliasing",5);analysis.addItem("Hammerstein",6);analysis.addItem("Performance",7);analysis.addItem("Null test",8);analysis.setSelectedId(2);
         for(int v:{44100,48000,88200,96000,192000})rate.addItem(formatHz(v),v);
@@ -1235,12 +1240,13 @@ public:
             auto image=createComponentSnapshot(getLocalBounds());
             if(!valid||!nullResult||!nullResult->raw.perfect||!nullResult->selected.perfect||image.isNull())return 1;
             // Configure B's first reference stage through its actual worker state API.
-            auto& stage=chains[1][0];auto original=chains[0][0].state.loadFileAsString();
+            auto& stage=chains[1][0];MemoryBlock original;if(!chains[0][0].state.loadFileAsData(original))return 1;
             bool isClap=stage.path.endsWithIgnoreCase(".clap");
             StringArray args=isClap?StringArray{"--save-clap-state",stage.path,String(stage.index),"--state",stage.state.getFullPathName(),"--param","8","0.5","--save-state",stage.state.getFullPathName()}:
                 StringArray{"--set-vst3-param",stage.path,String(stage.index),stage.state.getFullPathName(),"1","0.5"};
             auto result=runWorker(supervised(isClap?"opa_clap_probe":"opa_probe",args,15000),20000);
-            if(result.code!=0||chains[0][0].state==stage.state||chains[0][0].state.loadFileAsString()!=original)return 1;
+            MemoryBlock unchanged;
+            if(result.code!=0||chains[0][0].state==stage.state||!chains[0][0].state.loadFileAsData(unchanged)||unchanged!=original)return 1;
             nullRepeat.setToggleState(false,dontSendNotification);chainChoice.setSelectedId(2,dontSendNotification);refreshChain();stageChoice.setSelectedId(1,dontSendNotification);
             testPhase=5;editChainStage();
         }
