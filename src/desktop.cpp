@@ -2,6 +2,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_core/juce_core.h>
 #include <cmath>
+#include <functional>
+#include <initializer_list>
 #include <atomic>
 #include <memory>
 #include <thread>
@@ -203,7 +205,6 @@ public:
         inspect.setBounds(controls.removeFromLeft(115).reduced(2));types.setBounds(controls.removeFromLeft(juce::jmax(120,controls.getWidth()-230)).reduced(2));
         measure.setBounds(controls.removeFromLeft(110).reduced(2));reference.setBounds(controls.reduced(2));
         r.removeFromTop(8);status.setBounds(r.removeFromTop(28));
-        Label unused; // raw worker output is shown, not a simulated graph
         log.setBounds(r);
     }
 };
@@ -222,7 +223,10 @@ public:
     const String getApplicationVersion()override{return "0.0.5";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
-            {MainView view;view.setSize(1060,680);auto image=view.createComponentSnapshot(view.getLocalBounds());if(image.isNull())setApplicationReturnValue(1);}
+            {MainView view;view.setSize(1060,680);auto image=view.createComponentSnapshot(view.getLocalBounds());
+             auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
+             auto value=field(result.output,"gain_db");
+             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001)setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();
