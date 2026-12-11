@@ -286,8 +286,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void rebuildLibrary(){
         filtering=true;paths.clear();auto needle=search.getText().trim();
-        allPaths.sort(true);
-        for(auto& p:allPaths)if(needle.isEmpty()||p.containsIgnoreCase(needle))paths.add(p);
+        std::vector<String> sorted;for(auto& p:allPaths)if(needle.isEmpty()||p.containsIgnoreCase(needle))sorted.push_back(p);
+        std::sort(sorted.begin(),sorted.end(),[](const String& a,const String& b){auto cmp=File(a).getFileName().compareIgnoreCase(File(b).getFileName());return cmp==0?a.compareIgnoreCase(b)<0:cmp<0;});
+        for(auto& p:sorted)paths.add(p);
         list.updateContent();auto row=paths.indexOf(currentPath);
         if(row>=0)list.selectRow(row);else list.deselectAllRows();
         list.repaint();filtering=false;
@@ -329,6 +330,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }
     }
     void recordResult(const String& output){
+        auto type=measurementMeta.find("type");if(type!=measurementMeta.end())setSource(type->second=="Reference"?"INTERNAL REFERENCE — not the selected plugin":String(type->second)+"  •  "+(clap()?"CLAP":"VST3"));
         lastCsv=String::fromUTF8(opa::measurementCsv(output.toStdString(),measurementMeta).c_str());
         exportCsv.setEnabled(lastCsv.isNotEmpty());
     }
@@ -521,7 +523,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             if(!valid){autoRefresh.setToggleState(false,dontSendNotification);}
             setBusy(true);
         }
-        if(autoRefresh.getToggleState()&&!sessionPending&&!sessionClosing&&analysis.getSelectedId()<=2&&
+        if(!workflowTest&&autoRefresh.getToggleState()&&!sessionPending&&!sessionClosing&&analysis.getSelectedId()<=2&&
             Time::getMillisecondCounterHiRes()-lastRequest>1500)requestSession();
     }
     void closeSession(){
@@ -583,7 +585,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void startMeasurement(bool ref){
         if(sessionRunning){if(!ref)requestSession();return;}
-        clearResult();captureMetadata(ref);bool isLinear=linear();
+        if(ref)editorFailure.clear();clearResult();captureMetadata(ref);bool isLinear=linear();
         StringArray args;
         if(ref)args.add(isLinear?"--linear-reference":"--reference");
         else {args.add(isLinear?(clap()?"--linear-clap":"--linear-vst3"):(clap()?"--clap":"--vst3"));args.add(currentPath);args.add(String(types.getSelectedId()-1));}
@@ -795,7 +797,7 @@ public:
                 [safe=Component::SafePointer<MainView>(this)](const FileChooser& fc){
                     if(auto* self=safe.getComponent()) {
                         auto f=fc.getResult();if(f==File{})return;
-                        if(f.hasFileExtension("vst3;clap")){self->addPath(f.getFullPathName());self->list.selectRow(self->paths.indexOf(f.getFullPathName()));}
+                        if(f.hasFileExtension("vst3;clap")){self->search.setText({},false);self->addPath(f.getFullPathName());self->rebuildLibrary();auto row=self->paths.indexOf(f.getFullPathName());if(row>=0){self->list.selectRow(row);if(self->currentPath==f.getFullPathName()&&!self->busy&&self->types.getSelectedId()>0)self->editSelected();}}
                         else self->status.setText("Choose a .vst3 or .clap file or bundle",dontSendNotification);
                     }
                 });
@@ -805,6 +807,25 @@ public:
         measure.onClick=[this]{startMeasurement(false);};
         setBusy(false);
         setSize(1200,800);
+    }
+    void beginWorkflowTest(const String& plugin){
+        workflowTest=true;testStarted=Time::getMillisecondCounterHiRes();testPhase=0;
+        addPath(plugin);list.selectRow(paths.indexOf(plugin));
+    }
+    int workflowTestResult(){
+        if(Time::getMillisecondCounterHiRes()-testStarted>30000)return 1;
+        if(testPhase==0&&sessionReady&&valid&&!sessionPending){
+            if(!plot.hasData()||frequency!="48 kHz"||!gain.startsWith("-6.021")||
+               sourceLabel.getText().containsIgnoreCase("internal reference")||!measure.isEnabled())return 1;
+            testPhase=1;closeSession();
+        }
+        if(testPhase==1&&!busy&&!sessionRunning){
+            if(!savedStates.contains(pluginKey()))return 1;
+            auto image=createComponentSnapshot(getLocalBounds());
+            return image.isNull()?1:0;
+        }
+        if(testPhase==0&&!busy&&!sessionRunning)return 1;
+        return -1;
     }
     bool canClose(){if(!busy)return true;status.setText("Close the plugin editor or let the active measurement finish first",dontSendNotification);return false;}
     bool smokeAlias(Result r){
@@ -895,8 +916,13 @@ public:
     }
     void closeButtonPressed()override{if(auto* view=dynamic_cast<MainView*>(getContentComponent());view&&view->canClose())JUCEApplication::getInstance()->systemRequestedQuit();}
 };
-class App final:public JUCEApplication{
+class App final:public JUCEApplication,private Timer{
     std::unique_ptr<Window> window;
+    void timerCallback()override{
+        auto* view=window?dynamic_cast<MainView*>(window->getContentComponent()):nullptr;
+        int result=view?view->workflowTestResult():1;
+        if(result<0)return;stopTimer();setApplicationReturnValue(result);quit();
+    }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
     const String getApplicationVersion()override{return "0.1.1";}
@@ -910,8 +936,13 @@ public:
             quit();return;
         }
         window=std::make_unique<Window>();
+        auto args=getCommandLineParameterArray();
+        if(args.size()==2&&args[0]=="--workflow-test"){
+            if(auto* view=dynamic_cast<MainView*>(window->getContentComponent())){view->beginWorkflowTest(args[1]);startTimer(100);}
+            else{setApplicationReturnValue(1);quit();}
+        }
     }
-    void shutdown()override{window.reset();}
+    void shutdown()override{stopTimer();window.reset();}
 };
 }
 START_JUCE_APPLICATION(App)
