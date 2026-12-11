@@ -270,7 +270,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing));
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
         inspect.setEnabled(!b&&currentPath.isNotEmpty());measure.setEnabled(!b&&types.getSelectedId()>0);
-        editPlugin.setEnabled(!b&&types.getSelectedId()>0);resetSettings.setEnabled(!b&&types.getSelectedId()>0);
+        editPlugin.setButtonText(sessionReady?"Show plugin UI":"Open plugin UI");
+        editPlugin.setEnabled((!b&&types.getSelectedId()>0)||(sessionReady&&!sessionClosing));resetSettings.setEnabled(!b&&types.getSelectedId()>0);
         paramChoice.setEnabled(!b&&!parameters.empty());paramValue.setEnabled(!b&&!parameters.empty());
         applyParam.setEnabled(!b&&paramChoice.getSelectedId()>0);
         exportCsv.setEnabled(lastCsv.isNotEmpty());
@@ -534,6 +535,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }
     }
     void editSelected(){
+        if(sessionReady&&!sessionClosing){if(!sessionDir.getChildFile("raise").replaceWithText("show"))status.setText("Could not request editor focus",dontSendNotification);return;}
         if(types.getSelectedId()<=0||busy)return;
         auto key=pluginKey();
         sessionDir=stateDirectory.getChildFile(Uuid().toString());
@@ -701,7 +703,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!busy)activatePath(path);
     }
     void listBoxItemDoubleClicked(int row,const MouseEvent&)override{
-        if(row<0||row>=paths.size()||busy)return;
+        if(row<0||row>=paths.size())return;
+        if(sessionReady&&paths[row]==currentPath){editSelected();return;}
+        if(busy)return;
         if(paths[row]==currentPath&&types.getSelectedId()>0)editSelected();
         else if(paths[row]==currentPath)scanTypes();
         else activatePath(paths[row]);
@@ -817,7 +821,7 @@ public:
         if(testPhase==0&&sessionReady&&valid&&!sessionPending){
             if(!plot.hasData()||frequency!="48 kHz"||!gain.startsWith("-6.021")||
                sourceLabel.getText().containsIgnoreCase("internal reference")||!measure.isEnabled())return 1;
-            testPhase=1;closeSession();
+            editSelected();testPhase=1;closeSession();
         }
         if(testPhase==1&&!busy&&!sessionRunning){
             if(!savedStates.contains(pluginKey()))return 1;

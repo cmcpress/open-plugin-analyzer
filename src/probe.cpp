@@ -34,7 +34,7 @@ public:
         setUsingNativeTitleBar(true);setContentOwned(editor,true);
         setResizable(editor->isResizable(),false);
         centreWithSize(juce::jmax(320,editor->getWidth()),juce::jmax(160,editor->getHeight()));
-        setVisible(true);
+        setVisible(true);toFront(true);
     }
     void closeButtonPressed()override{setVisible(false);juce::MessageManager::getInstance()->stopDispatchLoop();}
 };
@@ -79,13 +79,13 @@ public:
     }
 };
 class SessionTimer final:private juce::Timer {
-    opa::EditorSession& session;Vst3Processor& processor;
+    opa::EditorSession& session;Vst3Processor& processor;EditorWindow& window;
     void timerCallback()override{
-        try{if(session.tick(processor))return;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
+        try{if(session.takeRaise())window.toFront(true);if(session.tick(processor))return;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
         stopTimer();juce::MessageManager::getInstance()->stopDispatchLoop();
     }
 public:
-    SessionTimer(opa::EditorSession& s,Vst3Processor& p):session(s),processor(p){startTimer(20);}
+    SessionTimer(opa::EditorSession& s,Vst3Processor& p,EditorWindow& w):session(s),processor(p),window(w){startTimer(20);}
 };
 #endif
 #if defined(_WIN32)
@@ -163,7 +163,7 @@ int main(int argc,char** argv)
                 Vst3Processor p(std::move(instance));
                 p.prepare(settings.spec);
                 opa::EditorSession session(std::filesystem::u8path(a[3]));
-                {EditorWindow window(p.instance());SessionTimer timer(session,p);session.ready();
+                {EditorWindow window(p.instance());SessionTimer timer(session,p,window);session.ready();
                  juce::MessageManager::getInstance()->runDispatchLoop();}
                 saveState(p.instance(),stateFile(state));return 0;
             }

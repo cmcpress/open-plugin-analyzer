@@ -15,6 +15,7 @@ endif()
 message(STATUS "Desktop rendering and supervised reference measurement passed")
 
 if(DEFINED BUILD_DIR)
+  get_filename_component(BUILD_DIR "${BUILD_DIR}" ABSOLUTE)
   set(vst "${BUILD_DIR}/opa_reference_artefacts/Release/VST3/OPA Reference Gain.vst3")
   if(NOT EXISTS "${vst}")
     message(FATAL_ERROR "Reference VST3 bundle missing: ${vst}")
