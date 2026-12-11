@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OpenPluginAnalyzer VERSION 0.0.4 LANGUAGES C CXX)
+project(OpenPluginAnalyzer VERSION 0.0.5 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -27,6 +27,11 @@ if(OPA_WITH_VST3)
   target_compile_definitions(opa_probe PRIVATE OPA_WITH_VST3=1 JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
   target_link_libraries(opa_probe PRIVATE juce::juce_audio_processors)
   install(FILES "${juce_SOURCE_DIR}/LICENSE.md" DESTINATION . RENAME JUCE-LICENSE.md)
+  juce_add_gui_app(opa_desktop PRODUCT_NAME "OpenPluginAnalyzer")
+  target_sources(opa_desktop PRIVATE src/desktop.cpp)
+  target_compile_definitions(opa_desktop PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+  target_link_libraries(opa_desktop PRIVATE juce::juce_gui_basics Threads::Threads)
+  install(TARGETS opa_desktop RUNTIME DESTINATION bin)
   if(BUILD_TESTING)
     juce_add_plugin(opa_reference
       COMPANY_NAME "OpenPluginAnalyzer"
