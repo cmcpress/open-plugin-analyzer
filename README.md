@@ -1,8 +1,9 @@
 # OpenPluginAnalyzer (working name)
 
-Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, written in C++20. This is a pre-alpha desktop and command-line project (0.0.9). The desktop is built when VST3 is enabled.
+Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, written in C++20. This is a pre-alpha desktop and command-line project (0.0.10). The desktop is built when VST3 is enabled.
 
 ## What exists
+- Experimental persistent native editor sessions for VST3 and CLAP on Windows and X11/XWayland, with repeat measurements on the same instance and optional periodic graph refresh.
 - Experimental isolated native VST3 editor (generic JUCE fallback), session state capture/restore, and generic CLAP parameter discovery/editing in native numeric units.
 - Dynamics: 31-point static input/output curve, low/high/low stepped sine envelope, gain-versus-time plot and observed attack/release timing estimates.
 - Harmonic spectrum, individual harmonic levels, THD and THD+N, input/output waveform, transfer XY, selectable tone frequency and 13-point distortion versus input-level sweep.
@@ -60,7 +61,7 @@ Optional measurement arguments are sample rate, block size, FFT length and peak 
 opa_clap_probe --scan /path/to/effect.clap
 opa_clap_probe --clap /path/to/effect.clap 0
 ```
-The native host supports an explicit CLAP file, one matching mono/stereo audio port pair, float32 audio and double-precision analysis. The reference CLAP plugin checks symbolic audio/main thread identity and known gain, distortion and latency. The probe services requested main-thread callbacks between processing blocks, rejects restart requests and hard realtime requirements, and supports inactive parameter value flushes, but has no native CLAP GUI, full CLAP state persistence, transport, sidechains, timer services or general host extension support yet. Real third-party CLAP compatibility remains experimental. The separate supervisor can launch opa_clap_probe in the same way as opa_probe.
+The native host supports an explicit CLAP file, one matching mono/stereo audio port pair, float32 audio and double-precision analysis. The reference CLAP plugin checks symbolic audio/main thread identity and known gain, distortion and latency. The probe services requested main-thread callbacks between processing blocks, rejects restart requests and hard realtime requirements, and supports inactive parameter value flushes and experimental native GUI in desktop builds, but has no full CLAP state persistence, transport, sidechains, timer services or general host extension support yet. Real third-party CLAP compatibility remains experimental. The separate supervisor can launch opa_clap_probe in the same way as opa_probe.
 
 ## Discovery and supervised probing
 ```
@@ -72,25 +73,18 @@ Discovery lists VST3 and CLAP file and bundle candidates without loading them, u
 
 
 ## Plugin editing (experimental)
-After inspecting a plugin type, choose **Edit plugin**. For VST3, a separate worker opens the native plugin editor when available, otherwise a JUCE generic editor. Close the editor to capture plugin state; the next measurement loads it into a new worker. No continuous audio is played while editing, and live meters may not move. The editor has a ten-minute timeout. CLAP currently uses a generic parameter dropdown and native numeric value field; select a parameter, enter a value within the displayed range, and Apply value. Changes are checked in an inactive worker and replayed by ID on the next measurement. Some plugins require restart, dependent changes, or extensions not implemented by this host. Native CLAP GUI embedding and full opaque state persistence remain future work.
-State and overrides are keyed by plugin path and type index for the current desktop session. Reset settings discards the stored state or overrides; closing the desktop removes its temporary state directory. This is not a durable preset manager. If a plugin binary changes during the session, reset its settings before measuring. Keep the plugin editor closed while measuring; measurements do not update live while editing.
-```
-opa_probe --edit-vst3 /path/to/effect.vst3 0 /path/to/session.state
-opa_probe --vst3 /path/to/effect.vst3 0 --state /path/to/session.state
-opa_clap_probe --params /path/to/effect.clap 0
-opa_clap_probe --clap /path/to/effect.clap 0 --param 7 0.25
-```
-CLAP IDs and values are plugin-specific. Only load trusted plugins; process supervision is not a sandbox.
+After inspecting a plugin type, choose **Edit plugin** to open its original interface in a separate supervised worker. VST3 uses JUCE native editor hosting, with a generic editor fallback. CLAP uses the official GUI extension: embedded Win32 or X11 child window inside a floating host window, or a plugin-owned floating window if that is the only supported mode. The same plugin instance stays loaded until the editor closes. Click Measure while the window is open, or enable Auto refresh for periodic linear or harmonic analysis (one request at a time, at least 1.5 seconds between starts). Dynamics and distortion sweeps are manual only. The worker processes requests on its GUI thread; long offline measurements may temporarily freeze the plugin window, but not the main application. No continuous audio playback is provided; meters may not animate normally. The current supervisor imposes a ten-minute total session limit, not a separate per-request watchdog. Close editor to finish the session. VST3 state is saved for subsequent measurements; native CLAP edits are retained only while the session is open. Use CLAP params as a numeric fallback for plugins without a compatible native editor; these overrides persist during the desktop session. Native Wayland embedding, POSIX file-descriptor event services, full CLAP opaque state, live audio/meter driving, durable presets, and arbitrary editor resizing remain outstanding. Some plugins may require missing host extensions. Only trusted plugins should be loaded.
+The local mailbox uses separate request and response files, atomic publication, one in-flight command and an explicit close marker. This is process isolation, not a security sandbox. The session folder is temporary. Reset settings discards saved VST3 state and generic CLAP overrides. CI tests repeated measurements through the same reference processor and actual VST3/CLAP editor workers; the CLAP fixture creates a real native child window.
 
 ## Downloads and desktop use
 Visit Actions > Build and test > successful run > Artifacts. Download the artifact matching your OS and ending in `vst3-ON` for the desktop and both plugin formats. Extract the entire archive and run `bin/OpenPluginAnalyzer.exe` (Windows) or `bin/OpenPluginAnalyzer` (Linux). Keep the probe, discovery and supervisor executables beside the desktop. Linux needs compatible system GUI libraries and an X11/XWayland display. These are portable development builds, not installers; Windows Server build success does not establish Windows 10 desktop compatibility.
 
-Use Reference test to check the measurement path, or Discover / Add plugin, select a candidate, Inspect types, then Measure. Choose Linear response, Harmonic analysis, Distortion sweep or Dynamics and select sample rate, block size, FFT, peak level and tone frequency. In harmonic mode, switch among spectrum, harmonic bars, oscilloscope and transfer XY. Sweeps ignore the single-level selection and use the fixed -60 to 0 dBFS sequence. In linear mode, select magnitude or wrapped/unwrapped phase, move over the graph for a cursor readout, toggle the fixed zoom range, or hold one comparison trace (orange) while measuring the next (green). Held traces are not saved or automatically labeled; compare settings carefully. Native VST3 editor windows and generic CLAP parameter editing are experimental; arbitrary pan/zoom, native CLAP editors, persistent database and CSV export remain outstanding. The worker uses a 30-second direct-child timeout (120 seconds for sweeps, 300 seconds for dynamics); closing the application during a measurement may wait for the worker. Descendant process cleanup is not guaranteed. Only load trusted plugins.
+Use Reference test to check the measurement path, or Discover / Add plugin, select a candidate, Inspect types, then Measure. Choose Linear response, Harmonic analysis, Distortion sweep or Dynamics and select sample rate, block size, FFT, peak level and tone frequency. In harmonic mode, switch among spectrum, harmonic bars, oscilloscope and transfer XY. Sweeps ignore the single-level selection and use the fixed -60 to 0 dBFS sequence. In linear mode, select magnitude or wrapped/unwrapped phase, move over the graph for a cursor readout, toggle the fixed zoom range, or hold one comparison trace (orange) while measuring the next (green). Held traces are not saved or automatically labeled; compare settings carefully. Native VST3 and CLAP editor sessions are experimental; arbitrary pan/zoom, persistent database and CSV export remain outstanding. The worker uses a 30-second direct-child timeout (120 seconds for sweeps, 300 seconds for dynamics); closing the application during a measurement may wait for the worker. Descendant process cleanup is not guaranteed. Only load trusted plugins.
 
 ## Roadmap
 1. Verify harmonic, linear and desktop CI and broaden third-party compatibility.
 2. Validate dynamics across both native plugin formats; dedicated aliasing characterization and automatic threshold/ratio/knee fitting.
-3. Verify session editing/state round trips, implement native CLAP editors and full state, improve IPC and graph interactions.
+3. Verify session editing/state round trips, verify persistent native editors, implement full CLAP state, improve IPC and graph interactions.
 4. Export and packaging.
 
 AU requires macOS; a future macOS host or remote macOS worker is needed.
