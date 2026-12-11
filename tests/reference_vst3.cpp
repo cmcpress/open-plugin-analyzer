@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include <juce_audio_processors/juce_audio_processors.h>
 class ReferenceGain final : public juce::AudioProcessor {
-    juce::AudioParameterFloat* gain=nullptr;
+    juce::AudioParameterFloat* gain=nullptr,*shape=nullptr;
+    float previous[2]={};
 public:
     ReferenceGain():AudioProcessor(BusesProperties()
         .withInput("Input",juce::AudioChannelSet::stereo(),true)
         .withOutput("Output",juce::AudioChannelSet::stereo(),true)) {
         gain=new juce::AudioParameterFloat(juce::ParameterID{"gain",1},"Gain",0.0f,1.0f,0.5f);addParameter(gain);
+        shape=new juce::AudioParameterFloat(juce::ParameterID{"shape",1},"Shape",0.0f,1.0f,0.0f);addParameter(shape);
     }
     const juce::String getName() const override { return "OPA Reference Gain"; }
-    void prepareToPlay(double,int) override {}
+    void prepareToPlay(double,int) override {reset();}
+    void reset() override {previous[0]=previous[1]=0;}
     void releaseResources() override {}
     bool isBusesLayoutSupported(const BusesLayout& l) const override {
         auto in=l.getMainInputChannelSet(),out=l.getMainOutputChannelSet();
         return in==out&&(in==juce::AudioChannelSet::mono()||in==juce::AudioChannelSet::stereo());
     }
-    void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer&) override { b.applyGain(gain->get()); }
+    void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer&) override {
+        for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i){auto x=b.getSample(c,i);b.setSample(c,i,gain->get()*(x+shape->get()*previous[c]));previous[c]=x;}
+    }
     bool acceptsMidi() const override {return false;}
     bool producesMidi() const override {return false;}
     bool isMidiEffect() const override {return false;}
@@ -27,7 +32,7 @@ public:
     void setCurrentProgram(int) override {}
     const juce::String getProgramName(int) override {return "Default";}
     void changeProgramName(int,const juce::String&) override {}
-    void getStateInformation(juce::MemoryBlock& b) override {juce::MemoryOutputStream out(b,false);out.writeFloat(gain->get());}
-    void setStateInformation(const void* data,int size) override {if(size==4){juce::MemoryInputStream in(data,4,false);gain->setValueNotifyingHost(in.readFloat());}}
+    void getStateInformation(juce::MemoryBlock& b) override {juce::MemoryOutputStream out(b,false);out.writeFloat(gain->get());out.writeFloat(shape->get());}
+    void setStateInformation(const void* data,int size) override {if(size==4||size==8){juce::MemoryInputStream in(data,static_cast<size_t>(size),false);gain->setValueNotifyingHost(in.readFloat());shape->setValueNotifyingHost(size==8?in.readFloat():0.f);}}
 };
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {return new ReferenceGain();}
