@@ -1,8 +1,9 @@
 # OpenPluginAnalyzer (working name)
 
-Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, written in C++20. This is a pre-alpha command-line project (0.0.4), not a desktop application yet.
+Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, written in C++20. This is a pre-alpha desktop and command-line project (0.0.5). The desktop is built when VST3 is enabled.
 
 ## What exists
+- First JUCE desktop interface: dark resizable window, discovered plugin list, manual file/bundle picker, plugin type inspection, supervised reference and plugin measurements, real gain/THD/latency/frequency cards and raw worker diagnostics.
 - Double-precision radix-2 FFT, coherent sine generation, calibrated peak amplitude and band-limited harmonic THD.
 - Framework-independent processor interface and continuous-tone measurements of gain, harmonic distortion and reported latency, using configurable sample rate, block size and FFT size internally.
 - Separate command-line probe process with a built-in reference gain processor. An optional JUCE 8.0.8 adapter scans an explicitly supplied VST3 binary or bundle and attempts to load and process the selected effect offline. VST3 compatibility remains experimental. CI now builds an actual reference VST3 gain effect and checks scanning, gain, THD and latency.
@@ -43,12 +44,14 @@ opa_supervise 30000 /absolute/path/to/opa_probe --vst3 /path/to/effect.vst3 0
 Discovery lists VST3 and CLAP file and bundle candidates without loading them, using common Windows or Linux roots or explicit paths. It does not validate binaries or maintain a database. Supervisor runs one child directly without a shell and returns its exit status (124 timeout, 125 launch/wait error, 126 abnormal termination). It terminates a hung direct child; descendant cleanup, structured IPC, automatic restart, GUI integration and security sandboxing are future work. Output is inherited from the child; use trusted plugin binaries only. On Windows use the .exe suffix and quote paths containing spaces.
 
 
-## Downloads
-Visit Actions > Build and test > successful run > Artifacts. These are command-line builds, not installers. Windows Server build success does not establish Windows 10 desktop compatibility.
+## Downloads and desktop use
+Visit Actions > Build and test > successful run > Artifacts. Download the artifact matching your OS and ending in `vst3-ON` for the desktop and both plugin formats. Extract the entire archive and run `bin/OpenPluginAnalyzer.exe` (Windows) or `bin/OpenPluginAnalyzer` (Linux). Keep the probe, discovery and supervisor executables beside the desktop. Linux needs compatible system GUI libraries and an X11/XWayland display. These are portable development builds, not installers; Windows Server build success does not establish Windows 10 desktop compatibility.
+
+Use Reference test to check the measurement path, or Discover / Add plugin, select a candidate, Inspect types, then Measure. The GUI displays the fixed coherent 1 kHz test at 48 kHz, 512-sample blocks and 0.5 peak input. It has no plugin editors, adjustable test settings, graphs, persistent database, or comparison overlays yet. The worker uses a 30-second direct-child timeout; closing the application during a measurement may wait for the worker. Descendant process cleanup is not guaranteed. Only load trusted plugins.
 
 ## Roadmap
-1. Verify native CLAP CI tests, broaden third-party compatibility and add structured worker IPC.
-2. Add a JUCE desktop interface with plugin browser, supervised measurement and eventually parameters and editor windows.
+1. Verify desktop smoke tests on both operating systems, broaden third-party compatibility and improve worker IPC.
+2. Add adjustable test settings, plugin parameters and editor windows.
 3. Desktop linear/phase response, harmonic and oscilloscope views.
 4. Dynamics, aliasing, export and packaging.
 
