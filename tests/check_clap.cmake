@@ -25,7 +25,12 @@ endif()
 if(NOT out MATCHES "latency_samples=0")
   message(FATAL_ERROR "Incorrect latency: ${out}")
 endif()
-message(STATUS "Reference CLAP verified: ${out}")
+string(REGEX MATCH "thdn_ratio=([0-9]+[.][0-9]+)" match "${out}")
+set(thdn "${CMAKE_MATCH_1}")
+if(NOT match OR thdn GREATER 0.000001 OR NOT out MATCHES "tone_end=1" OR NOT out MATCHES "wave=" OR NOT out MATCHES "spectrum=" OR NOT out MATCHES "harmonic=")
+  message(FATAL_ERROR "Harmonic output invalid")
+endif()
+message(STATUS "Reference tone, spectrum and THD+N verified")
 
 execute_process(COMMAND "${PROBE}" --linear-clap "${PLUGIN}" 0 48000 127 16384 -18
   RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
