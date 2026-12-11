@@ -696,6 +696,12 @@ public:
         setSize(1200,800);
     }
     bool canClose(){if(!busy)return true;status.setText("Close the plugin editor or let the active measurement finish first",dontSendNotification);return false;}
+    bool smokeAlias(Result r){
+        analysis.setSelectedId(5,dontSendNotification);updateView();
+        auto done=field(r.output,"alias_end")=="1";handleMeasurement(std::move(r));
+        auto image=createComponentSnapshot(getLocalBounds());
+        return done&&valid&&!image.isNull()&&thd=="0.000000 %";
+    }
     bool smokeDynamics(Result r) {
         analysis.setSelectedId(4,dontSendNotification);updateView();handleDynamics(std::move(r));
         auto image=createComponentSnapshot(getLocalBounds());
@@ -781,7 +787,7 @@ public:
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
-             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000)))setApplicationReturnValue(1);}
+             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000)))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();
