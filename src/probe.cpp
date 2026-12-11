@@ -51,6 +51,9 @@ public:
 };
 #endif
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 static std::string utf8(const wchar_t* value) {
     int size=WideCharToMultiByte(CP_UTF8,0,value,-1,nullptr,0,nullptr,nullptr);
@@ -75,7 +78,7 @@ int main(int argc,char** argv)
         auto mode=a[0];
         if(mode=="--reference"||mode=="--linear-reference"){
             opa::ReferenceGain gain(0.5);
-            opa::emitMeasurement(gain,mode=="--linear-reference",opa::parseSettings({a.begin()+1,a.end()}));return 0;
+            opa::emitMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())));return 0;
         }
 #ifdef OPA_WITH_VST3
         if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3")) {
