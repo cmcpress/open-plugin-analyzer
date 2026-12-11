@@ -5,12 +5,29 @@
 #include <clap/ext/params.h>
 #include <cstdio>
 #include <cstdlib>
+#ifdef OPA_TEST_CLAP_GUI
+#include <clap/ext/gui.h>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <X11/Xlib.h>
+#endif
+#endif
 #include <cstring>
 #include <new>
 static const char* const features[]={CLAP_PLUGIN_FEATURE_AUDIO_EFFECT,CLAP_PLUGIN_FEATURE_STEREO,nullptr};
 static const clap_plugin_descriptor_t desc={CLAP_VERSION,"org.openpluginanalyzer.gain","OPA Reference CLAP Gain",
     "OpenPluginAnalyzer","https://github.com/cmcpress/open-plugin-analyzer","","","0.0.4","Fixed half-amplitude reference",features};
-struct State{clap_plugin_t plugin{};const clap_host_t* host=nullptr;const clap_host_thread_check_t* threads=nullptr;double gain=0.5;};
+struct State{clap_plugin_t plugin{};const clap_host_t* host=nullptr;const clap_host_thread_check_t* threads=nullptr;double gain=0.5;
+#ifdef OPA_TEST_CLAP_GUI
+#ifdef _WIN32
+    HWND window=nullptr;
+#else
+    Display* display=nullptr;Window window=0;
+#endif
+#endif
+};
 static State& s(const clap_plugin_t* p){return *static_cast<State*>(p->plugin_data);}
 static bool CLAP_ABI init(const clap_plugin_t* p){
     auto& st=s(p);st.threads=static_cast<const clap_host_thread_check_t*>(st.host->get_extension(st.host,CLAP_EXT_THREAD_CHECK));
@@ -51,10 +68,72 @@ static void CLAP_ABI flush(const clap_plugin_t* p,const clap_input_events_t* in,
         }
     }
 }
+#ifdef OPA_TEST_CLAP_GUI
+static bool CLAP_ABI guiApi(const clap_plugin_t*,const char* api,bool floating){
+#ifdef _WIN32
+    return !floating&&std::strcmp(api,CLAP_WINDOW_API_WIN32)==0;
+#else
+    return !floating&&std::strcmp(api,CLAP_WINDOW_API_X11)==0;
+#endif
+}
+static bool CLAP_ABI guiCreate(const clap_plugin_t* p,const char* api,bool floating){
+    if(!guiApi(p,api,floating))return false;
+#ifndef _WIN32
+    s(p).display=XOpenDisplay(nullptr);return s(p).display!=nullptr;
+#else
+    return true;
+#endif
+}
+static void CLAP_ABI guiDestroy(const clap_plugin_t* p){
+    auto& st=s(p);
+#ifdef _WIN32
+    if(st.window)DestroyWindow(st.window);st.window=nullptr;
+#else
+    if(st.display){if(st.window)XDestroyWindow(st.display,st.window);XCloseDisplay(st.display);}
+    st.display=nullptr;st.window=0;
+#endif
+}
+static bool CLAP_ABI guiSize(const clap_plugin_t*,uint32_t* w,uint32_t* h){*w=320;*h=160;return true;}
+static bool CLAP_ABI guiParent(const clap_plugin_t* p,const clap_window_t* parent){
+    auto& st=s(p);
+#ifdef _WIN32
+    st.window=CreateWindowExW(0,L"STATIC",L"OPA native reference",WS_CHILD|WS_VISIBLE|SS_CENTER,
+        0,0,320,160,static_cast<HWND>(parent->win32),nullptr,GetModuleHandleW(nullptr),nullptr);
+#else
+    st.window=XCreateSimpleWindow(st.display,parent->x11,0,0,320,160,0,0,0x355b60);XSync(st.display,False);
+#endif
+    return st.window!=0;
+}
+static bool CLAP_ABI guiShow(const clap_plugin_t* p){
+    auto& st=s(p);if(!st.window)return false;
+#ifdef _WIN32
+    ShowWindow(st.window,SW_SHOW);
+#else
+    XMapWindow(st.display,st.window);XSync(st.display,False);
+#endif
+    return true;
+}
+static bool CLAP_ABI guiHide(const clap_plugin_t* p){
+    auto& st=s(p);if(!st.window)return false;
+#ifdef _WIN32
+    ShowWindow(st.window,SW_HIDE);
+#else
+    XUnmapWindow(st.display,st.window);XSync(st.display,False);
+#endif
+    return true;
+}
+static const clap_plugin_gui_t nativeGui=[]{
+    clap_plugin_gui_t g{};g.is_api_supported=guiApi;g.create=guiCreate;g.destroy=guiDestroy;
+    g.get_size=guiSize;g.set_parent=guiParent;g.show=guiShow;g.hide=guiHide;return g;
+}();
+#endif
 static const void* CLAP_ABI extension(const clap_plugin_t*,const char* id){
     static const clap_plugin_audio_ports_t ports{portsCount,portsGet};
     static const clap_plugin_params_t params{paramCount,paramInfo,paramValue,toText,fromText,flush};
     if(std::strcmp(id,CLAP_EXT_PARAMS)==0)return &params;
+#ifdef OPA_TEST_CLAP_GUI
+    if(std::strcmp(id,CLAP_EXT_GUI)==0)return &nativeGui;
+#endif
     return std::strcmp(id,CLAP_EXT_AUDIO_PORTS)==0?&ports:nullptr;
 }
 static uint32_t CLAP_ABI count(const clap_plugin_factory_t*){return 1;}
