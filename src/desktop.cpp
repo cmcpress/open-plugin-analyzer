@@ -281,6 +281,11 @@ public:
         setBusy(false);
         setSize(1200,800);
     }
+    bool smokeResponse(Result r) {
+        handleResponse(std::move(r));
+        auto image=createComponentSnapshot(getLocalBounds());
+        return valid&&plot.hasData()&&!image.isNull()&&gain.startsWith("-6.021");
+    }
     ~MainView() override {
         chooser.reset();
         if(worker.joinable())worker.join();
@@ -338,7 +343,8 @@ public:
             {MainView view;view.setSize(1200,800);auto image=view.createComponentSnapshot(view.getLocalBounds());
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
-             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001)setApplicationReturnValue(1);}
+             auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
+             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult)))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();
