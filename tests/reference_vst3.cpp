@@ -32,7 +32,8 @@ public:
     void setCurrentProgram(int) override {}
     const juce::String getProgramName(int) override {return "Default";}
     void changeProgramName(int,const juce::String&) override {}
-    void getStateInformation(juce::MemoryBlock& b) override {juce::MemoryOutputStream out(b,false);out.writeFloat(gain->get());out.writeFloat(shape->get());}
+    void getStateInformation(juce::MemoryBlock& b) override {juce::MemoryOutputStream out(b,false);// Deliberately incomplete opaque state: simulate an EQ control lost in serialization.
+        out.writeFloat(gain->get());}
     void setStateInformation(const void* data,int size) override {if(size==4||size==8){juce::MemoryInputStream in(data,static_cast<size_t>(size),false);gain->setValueNotifyingHost(in.readFloat());shape->setValueNotifyingHost(size==8?in.readFloat():0.f);}}
 };
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {return new ReferenceGain();}

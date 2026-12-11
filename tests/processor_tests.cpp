@@ -23,6 +23,14 @@ public:
     void process(std::span<double> b)override{for(auto& x:b){z=0.25*x+0.75*z;x=z;}}
     std::size_t latency()const override{return 0;}
 };
+class SettlingEQ final:public opa::Processor {
+    int count=0;double z=0;
+public:
+    void prepare(opa::ProcessSpec)override{}
+    void reset()override{count=0;z=0;}
+    void process(std::span<double> b)override{for(auto& x:b){if(std::abs(x)>1e-5)++count;else if(count<64)count=0;double y=x;if(count>=64)y=x+.8*z;z=x;x=y;}}
+    std::size_t latency()const override{return 0;}
+};
 class Cubic final:public opa::Processor {
 public:
     void prepare(opa::ProcessSpec)override{}
@@ -57,6 +65,14 @@ int main() {
             near(lowpass.points[k].db,20*std::log10(0.25/std::hypot(1-0.75*std::cos(w),0.75*std::sin(w))),1e-8);
             near(lowpass.points[k].phaseDegrees,-std::atan2(0.75*std::sin(w),1-0.75*std::cos(w))*180/std::numbers::pi,1e-8);
         }
+        SettlingEQ settling;
+        auto impulse=opa::measureResponse(settling,{48000,512},.1,4096);
+        near(impulse.points[100].db,0,1e-7);
+        auto steady=opa::measureSteadyResponse(settling,{48000,512},.1);
+        if(steady.points.size()<150)throw std::runtime_error("Insufficient stepped sine points");
+        for(auto& q:steady.points){auto w=2*std::numbers::pi*q.hz/48000;near(q.db,20*std::log10(std::hypot(1+.8*std::cos(w),.8*std::sin(w))),1e-6);}
+        auto delayed=opa::measureSteadyResponse(d,{48000,127},.1);
+        for(auto& q:delayed.points){near(q.db,0,1e-7);near(q.unwrappedDegrees,-360*q.hz*17/48000,1e-6);}
         Cubic cubic;auto h=opa::measureHarmonics(cubic,{48000,127},1000,0.5,4096);
         near(h.tone.thdRatio,1.0/3,1e-9);near(h.thdnRatio,1.0/3,1e-9);
         near(h.residualRatio,0,1e-9);near(h.dc,0.02,1e-10);

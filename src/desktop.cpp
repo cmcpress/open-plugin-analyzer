@@ -312,7 +312,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     std::set<String> failedLibraryStates;
     std::map<String,std::map<String,String>> overrides;
     File stateDirectory=File::getSpecialLocation(File::tempDirectory).getChildFile("opa-"+Uuid().toString());
-    ComboBox types,analysis,rate,block,fftSize,level,phaseView,toneFrequency,toneView,dynamicsView,stepHigh,stepDuration;
+    ComboBox linearMethod,types,analysis,rate,block,fftSize,level,phaseView,toneFrequency,toneView,dynamicsView,stepHigh,stepDuration;
     TextButton hold{"Hold trace"},clearHold{"Clear hold"},zoom{"Zoom"};
     ResponsePlot plot;
     TonePlot tonePlot;
@@ -328,7 +328,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.7 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.9 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -571,7 +571,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto& stages=chains[index];if(stages.empty())return;
         bool isClap=stages.front().path.endsWithIgnoreCase(".clap");
         String name=index==0?"Chain A":"Chain B";
-        StringArray args{isClap?"--chain-clap":"--chain-vst3"};args.addArray(settings());
+        StringArray args{linearMethod.getSelectedId()==1?(isClap?"--steady-chain-clap":"--steady-chain-vst3"):(isClap?"--chain-clap":"--chain-vst3")};args.addArray(settings());
         String description;
         for(auto& stage:stages){
             args.addArray(StringArray{"--stage",stage.path,String(stage.index),stageStatePath(stage),stage.bypass?"1":"0"});
@@ -619,6 +619,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(chainsOpen&&linear()&&!sessionRunning){measure.setButtonText("Measure chains");measure.setEnabled(!b&&(!chains[0].empty()||!chains[1].empty()));}
         else measure.setButtonText(analysis.getSelectedId()==8?"Null test":"Measure plugin");
         if(analysis.getSelectedId()==8){measure.setEnabled(!b&&(!chains[0].empty()||!chains[1].empty()));reference.setEnabled(false);}
+        linearMethod.setEnabled(!b||(libraryEditorReady()&&!sessionPending));
         nullSignal.setEnabled(!b);nullDuration.setEnabled(!b);nullImport.setEnabled(!b);nullAlign.setEnabled(!b);nullMatch.setEnabled(!b);nullRepeat.setEnabled(!b);nullExport.setEnabled(!b&&nullResult.has_value()&&valid);
     }
     void rebuildLibrary(){
@@ -716,7 +717,12 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         latency=field(r.output,"latency_samples")+" samples";frequency=formatHz(field(r.output,"sample_rate").getDoubleValue());
         auto it=std::min_element(points.begin(),points.end(),[](auto& a,auto& b){return std::abs(a.hz-1000)<std::abs(b.hz-1000);});
         gain=String(it->db,3)+" dB";thd=thdn="N/A";valid=true;
-        plot.setData(std::move(points));recordResult(r.output);status.setText(editorFailure.isEmpty()?"Linear response complete":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
+        auto span=std::minmax_element(points.begin(),points.end(),[](const auto& a,const auto& b){return a.db<b.db;});
+        auto spanDb=span.second->db-span.first->db;
+        auto method=field(r.output,"response_method");
+        measurementMeta["response_method"]=method.toStdString();
+        diagnostic("LINEAR RESULT",String(method)+" | plotted span="+String(spanDb,3)+" dB | gain near 100 Hz="+field(r.output,"response_gain_near_100_db")+" | 1 kHz="+field(r.output,"response_gain_near_1000_db")+" | 10 kHz="+field(r.output,"response_gain_near_10000_db"));
+        plot.setData(std::move(points));recordResult(r.output);status.setText(editorFailure.isEmpty()?(method=="stepped_sine"?"Stepped sine":"Impulse")+String(" complete | span ")+String(spanDb,2)+" dB":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
     }
     void updateView(){
         bool nullMode=analysis.getSelectedId()==8;
@@ -727,7 +733,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         dynamicsTab.setToggleState(dyn,dontSendNotification);aliasTab.setToggleState(alias,dontSendNotification);sweepTab.setToggleState(sweep,dontSendNotification);
         hammerTab.setToggleState(hammer,dontSendNotification);perfTab.setToggleState(perf,dontSendNotification);nullTab.setToggleState(nullMode,dontSendNotification);
         for(auto* c:std::initializer_list<Component*>{&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport})c->setVisible(nullMode);
-        plot.setVisible(lin);tonePlot.setVisible(!lin);phaseView.setVisible(lin);
+        plot.setVisible(lin);tonePlot.setVisible(!lin);phaseView.setVisible(lin);linearMethod.setVisible(lin);
         analysis.setVisible(false);types.setVisible(types.getNumItems()>1);
         for(auto* c:std::initializer_list<Component*>{&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage})c->setVisible(chainsOpen);
         inspect.setVisible(advancedOpen);reference.setVisible(advancedOpen);
@@ -842,6 +848,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!sessionRunning||sessionPending||sessionClosing||!sessionDir.getChildFile("ready").existsAsFile())return;
         StringArray args=settings();
         auto mode=analysis.getSelectedId();
+        if(mode==2&&linearMethod.getSelectedId()==1)args.add("steady");
         if(mode==3)args.add("sweep");
         if(mode==5)args.add("aliasing");
         if(mode==6)args.add("hammerstein");
@@ -886,7 +893,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             if(!valid){diagnostic("MEASUREMENT INVALID",currentPath+" | "+status.getText());autoRefresh.setToggleState(false,dontSendNotification);}
             setBusy(true);
         }
-        if(!stageEditing&&!workflowTest&&autoRefresh.getToggleState()&&!sessionPending&&!sessionClosing&&analysis.getSelectedId()<=2&&
+        if(!stageEditing&&!workflowTest&&(!linear()||linearMethod.getSelectedId()==2)&&autoRefresh.getToggleState()&&!sessionPending&&!sessionClosing&&analysis.getSelectedId()<=2&&
             Time::getMillisecondCounterHiRes()-lastRequest>1500)requestSession();
     }
     void closeSession(){
@@ -908,12 +915,12 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         StringArray args{isClap?"--session-clap":"--session-vst3",currentPath,String(types.getSelectedId()-1),sessionDir.getFullPathName()};
         if(isClap){appendPluginSettings(args);args.add("--save-state");args.add(file.getFullPathName());}else args.add(file.getFullPathName());
         sessionRunning=true;sessionReady=false;sessionPending=false;sessionClosing=false;lastRequest=0;editorFailure.clear();
-        autoRefresh.setToggleState(true,dontSendNotification);
+        autoRefresh.setToggleState(!linear()||linearMethod.getSelectedId()==2,dontSendNotification);
         launch("Opening native plugin editor...",supervised(tool(),args,workflowTest?20000:600000),workflowTest?25000:605000,
             [this,key,file,isClap](Result r){
                 auto wasReady=sessionReady;stopTimer();sessionRunning=false;sessionReady=false;sessionPending=false;sessionClosing=false;driveMeters.setToggleState(false,dontSendNotification);
                 autoRefresh.setToggleState(false,dontSendNotification);sessionDir.deleteRecursively();
-        bool saved=r.code==0&&file.existsAsFile()&&(!isClap||field(r.output,"state_saved")=="1");
+        bool saved=r.code==0&&file.existsAsFile()&&field(r.output,"state_saved")=="1";
                 if(saved){savedStates[key]=file;failedLibraryStates.erase(key);if(isClap)overrides.erase(key);}
                 else if(wasReady)failedLibraryStates.insert(key);
                 log.setText(r.output,false);
@@ -958,11 +965,13 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(analysis.getSelectedId()==8){if(!ref)startNull();return;}
         if(sessionRunning){if(!ref&&!stageEditing)requestSession();return;}
         if(!ref&&chainsOpen&&linear()&&(!chains[0].empty()||!chains[1].empty())){compareBoth();return;}
+        if(!ref&&(failedLibraryStates.contains(pluginKey())||(savedStates.contains(pluginKey())&&!savedStates.at(pluginKey()).existsAsFile()))){clearResult();status.setText("Plugin state unavailable - reopen editor or reset settings. See Logs.",dontSendNotification);return;}
         if(ref)editorFailure.clear();clearResult();captureMetadata(ref);bool isLinear=linear();
         StringArray args;
         if(ref)args.add(isLinear?"--linear-reference":"--reference");
         else {args.add(isLinear?(clap()?"--linear-clap":"--linear-vst3"):(clap()?"--clap":"--vst3"));args.add(currentPath);args.add(String(types.getSelectedId()-1));}
         args.addArray(settings());
+        if(isLinear&&linearMethod.getSelectedId()==1)args.add("steady");
         bool sweep=analysis.getSelectedId()==3,dyn=analysis.getSelectedId()==4;
         if(sweep)args.add("sweep");
         if(analysis.getSelectedId()==5)args.add("aliasing");
@@ -972,7 +981,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
         }
         if(!ref)appendPluginSettings(args);
-        int timeout=dyn?300000:sweep||advancedMode==6?120000:30000;
+        int timeout=dyn?300000:sweep||advancedMode==6||(isLinear&&linearMethod.getSelectedId()==1)?120000:30000;
         launch("Measuring in isolated worker...",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
             [this,isLinear,sweep,dyn,advancedMode](Result r){
                 if(isLinear)handleResponse(std::move(r));
@@ -1113,9 +1122,9 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.7  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.9  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1179,6 +1188,9 @@ public:
         fftSize.setSelectedId(65536);
         for(int v:{-60,-36,-24,-18,-12,-6,0})level.addItem(String(v)+" dBFS",101+v);
         level.setSelectedId(83);
+        linearMethod.addItem("Stepped sine",1);linearMethod.addItem("Impulse (fast)",2);linearMethod.setSelectedId(1,dontSendNotification);
+        linearMethod.setTooltip("Stepped sine tests sustained response. Impulse is faster for linear time-invariant filters.");
+        linearMethod.onChange=[this]{clearResult();plot.clearHold();status.setText("Method changed - click Measure",dontSendNotification);};
         phaseView.addItem("Magnitude",1);phaseView.addItem("Wrapped phase",2);phaseView.addItem("Unwrapped phase",3);phaseView.setSelectedId(1);
         phaseView.onChange=[this]{plot.setMode(phaseView.getSelectedId()-1);};
         for(int v:{20,50,100,200,500,1000,2000,5000,10000,15000,20000})toneFrequency.addItem(formatHz(v)+" tone",v);
@@ -1386,7 +1398,7 @@ public:
         auto display=r.removeFromTop(32);
         toneView.setBounds(display.withWidth(155).reduced(2));dynamicsView.setBounds(display.withWidth(155).reduced(2));
         stepHigh.setBounds(display.withTrimmedLeft(155).withWidth(125).reduced(2));stepDuration.setBounds(display.withTrimmedLeft(280).withWidth(100).reduced(2));
-        phaseView.setBounds(display.removeFromLeft(150).reduced(2));hold.setBounds(display.removeFromLeft(85).reduced(2));clearHold.setBounds(display.removeFromLeft(85).reduced(2));zoom.setBounds(display.removeFromLeft(70).reduced(2));
+        phaseView.setBounds(display.removeFromLeft(150).reduced(2));linearMethod.setBounds(display.removeFromLeft(136).reduced(2));hold.setBounds(display.removeFromLeft(85).reduced(2));clearHold.setBounds(display.removeFromLeft(85).reduced(2));zoom.setBounds(display.removeFromLeft(70).reduced(2));
         if(analysis.getSelectedId()==8){
             auto first=r.removeFromTop(32);nullSignal.setBounds(first.removeFromLeft(135).reduced(2));nullDuration.setBounds(first.removeFromLeft(65).reduced(2));nullImport.setBounds(first.removeFromLeft(100).reduced(2));nullExport.setBounds(first.removeFromLeft(110).reduced(2));
             auto second=r.removeFromTop(28);nullAlign.setBounds(second.removeFromLeft(125));nullMatch.setBounds(second.removeFromLeft(110));nullRepeat.setBounds(second.removeFromLeft(130));
@@ -1413,7 +1425,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.7";}
+    const String getApplicationVersion()override{return "0.1.9";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup();auto image=view.createComponentSnapshot(view.getLocalBounds());
