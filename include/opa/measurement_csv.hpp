@@ -21,6 +21,7 @@ struct CsvTable { std::string id,label,csv; };
 inline std::vector<CsvTable> measurementTables(const std::string& raw,const std::map<std::string,std::string>& metadata){
     struct Schema {std::string id,label;std::vector<std::string> columns;};
     const std::vector<Schema> schemas={
+        {"null_spectrum","Null residual spectrum",{"frequency_hz","peak_dbfs_per_bin"}},
         {"point","Frequency response",{"frequency_hz","magnitude_db","wrapped_phase_deg","unwrapped_phase_deg"}},
         {"kernel","Hammerstein orders 1-7",{"polynomial_order","frequency_hz","scaled_magnitude_db","phase_deg"}},
         {"perf_block","Performance blocks",{"block_index","elapsed_us"}},
