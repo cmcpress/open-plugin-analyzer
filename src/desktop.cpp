@@ -362,6 +362,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         bypassStage.setEnabled(!busy&&i>0);removeStage.setEnabled(!busy&&i>0);
         compareChains.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
         chainChoice.setEnabled(!busy);stageChoice.setEnabled(!busy&&!stages.empty());
+        if(analysis.getSelectedId()==8)measure.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
     }
     void addChainStage(){
         if(busy||types.getSelectedId()<=0)return;
@@ -407,7 +408,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             String plotData;for(auto& q:r.spectrum)plotData+="spectrum="+String(q.hz,8)+","+String(q.dbfs,8)+"\n";
             tonePlot.load(plotData);tonePlot.setMode(11);
             valid=true;measurementMeta["analysis"]="Null test";measurementMeta["plugin"]=nullDescription.toStdString();
-            measurementMeta["type"]="Null comparison";measurementMeta["signal"]=nullSignal.getText().toStdString();
+            measurementMeta["type"]="Null comparison";
             measurementMeta["sample_rate_hz"]=std::to_string(nullInput.rate);
             lastTables=opa::measurementTables(raw.toStdString(),measurementMeta);
             lastCsv=lastTables.empty()?String{}:String(lastTables.front().csv);
@@ -440,6 +441,10 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         clearResult();
         try{
             captureMetadata(false);nullResult.reset();
+            measurementMeta["signal"]=nullSignal.getText().toStdString();
+            measurementMeta["duration_seconds"]=std::to_string(nullDuration.getSelectedId());
+            measurementMeta["repeat_chain_a"]=nullRepeat.getToggleState()?"1":"0";
+            if(nullSignal.getSelectedId()==7){measurementMeta["input_file"]=importedWav.getFileName().toStdString();measurementMeta.erase("requested_peak_dbfs");measurementMeta.erase("duration_seconds");}
             opa::ProcessSpec spec{static_cast<double>(rate.getSelectedId()),static_cast<std::size_t>(block.getSelectedId())};
             auto peak=std::pow(10.,(level.getSelectedId()-101)/20.);
             if(nullSignal.getSelectedId()==7){
@@ -477,6 +482,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     auto write=[&](const String& name,std::span<const double> samples){opa::writeFloatWav(nativePath(dir.getChildFile(name)),rate,samples);};
                     write("input.wav",self->nullInput.samples);write("chain-A-raw.wav",self->nullA.samples);write("chain-B-raw.wav",self->nullB.samples);
                     write("chain-A-selected.wav",r.a);write("chain-B-selected-unscaled.wav",r.b);write("residual-selected.wav",r.residual);
+                    std::vector<double> scaled=r.b;if(r.matchingEnabled)for(auto& v:scaled)v*=r.gainFactor;write("chain-B-selected.wav",scaled);
                     std::vector<double> raw(self->nullInput.samples.size());for(std::size_t i=0;i<raw.size();++i)raw[i]=self->nullA.samples[i]-self->nullB.samples[i];write("residual-raw.wav",raw);
                     for(auto& table:self->lastTables)if(!dir.getChildFile(String(table.id)+".csv").replaceWithText(String::charToString(0xfeff)+String(table.csv),false,false,"\r\n"))throw std::runtime_error("CSV write failed");
                     self->status.setText("WAVs and CSV saved",dontSendNotification);dir.revealToUser();
@@ -860,7 +866,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             });
     }
     void startMeasurement(bool ref){
-        if(analysis.getSelectedId()==8){startNull();return;}
+        if(analysis.getSelectedId()==8){if(!ref)startNull();return;}
         if(sessionRunning){if(!ref)requestSession();return;}
         if(ref)editorFailure.clear();clearResult();captureMetadata(ref);bool isLinear=linear();
         StringArray args;
@@ -1128,7 +1134,7 @@ public:
         addPath(plugin);list.selectRow(paths.indexOf(plugin));
     }
     int workflowTestResult(){
-        if(Time::getMillisecondCounterHiRes()-testStarted>35000)return 1;
+        if(Time::getMillisecondCounterHiRes()-testStarted>65000)return 1;
         if(testPhase==0&&sessionReady&&valid&&!sessionPending){
             if(!plot.hasData()||frequency!="48 kHz"||!gain.startsWith("-6.021")||
                sourceLabel.getText().containsIgnoreCase("internal reference")||!measure.isEnabled())return 1;
@@ -1144,7 +1150,20 @@ public:
         }
         if(testPhase==2&&!busy){
             auto image=createComponentSnapshot(getLocalBounds());
-            return valid&&gain.startsWith("-6.021")&&sourceLabel.getText().startsWith("Chain B")&&!image.isNull()?0:1;
+            if(!valid||!gain.startsWith("-6.021")||!sourceLabel.getText().startsWith("Chain B")||image.isNull())return 1;
+            selectTab(8);nullDuration.setSelectedId(1,dontSendNotification);testPhase=3;startNull();
+        }
+        if(testPhase==3&&!busy){
+            if(!valid||!nullResult||nullResult->selected.perfect||std::abs(nullResult->selected.relativeDb)>.001||
+               std::abs(nullResult->gainFactor-.5)>.001||lastTables.size()<2)return 1;
+            nullMatch.setToggleState(true,dontSendNotification);showNullResult();
+            if(!nullResult||!nullResult->selected.perfect)return 1;
+            nullMatch.setToggleState(false,dontSendNotification);nullRepeat.setToggleState(true,dontSendNotification);
+            testPhase=4;startNull();
+        }
+        if(testPhase==4&&!busy){
+            auto image=createComponentSnapshot(getLocalBounds());
+            return valid&&nullResult&&nullResult->raw.perfect&&nullResult->selected.perfect&&!image.isNull()?0:1;
         }
         if(testPhase==0&&!busy&&!sessionRunning)return 1;
         return -1;
