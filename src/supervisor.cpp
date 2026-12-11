@@ -24,8 +24,22 @@ static int run(const std::vector<Arg>& args,unsigned ms) {
     Arg line;
     for(auto& a:args){if(!line.empty())line+=L' ';line+=quote(a);}
     STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
-    if(!CreateProcessW(args[0].c_str(),line.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi))
-        return 125;
+    // Preserve redirected standard streams when launched by the desktop UI.
+    SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};
+    auto stream=[&](DWORD id,DWORD access) {
+        HANDLE source=GetStdHandle(id),copy=nullptr;
+        if(source&&source!=INVALID_HANDLE_VALUE&&DuplicateHandle(GetCurrentProcess(),source,
+            GetCurrentProcess(),&copy,0,TRUE,DUPLICATE_SAME_ACCESS))return copy;
+        return CreateFileW(L"NUL",access,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr);
+    };
+    si.dwFlags=STARTF_USESTDHANDLES;
+    si.hStdInput=stream(STD_INPUT_HANDLE,GENERIC_READ);
+    si.hStdOutput=stream(STD_OUTPUT_HANDLE,GENERIC_WRITE);
+    si.hStdError=stream(STD_ERROR_HANDLE,GENERIC_WRITE);
+    bool valid=si.hStdInput!=INVALID_HANDLE_VALUE&&si.hStdOutput!=INVALID_HANDLE_VALUE&&si.hStdError!=INVALID_HANDLE_VALUE;
+    bool launched=valid&&CreateProcessW(args[0].c_str(),line.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi);
+    for(auto h:{si.hStdInput,si.hStdOutput,si.hStdError})if(h&&h!=INVALID_HANDLE_VALUE)CloseHandle(h);
+    if(!launched)return 125;
     CloseHandle(pi.hThread);
     auto status=WaitForSingleObject(pi.hProcess,ms);
     DWORD code=125;
