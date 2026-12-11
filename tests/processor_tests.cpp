@@ -1,8 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/processor.hpp"
 #include <cmath>
+#include <numbers>
+#include <algorithm>
+#include <utility>
+#include <vector>
 #include <iostream>
 #include <stdexcept>
+class Delay final : public opa::Processor {
+    std::vector<double> ring=std::vector<double>(17);std::size_t i=0;
+public:
+    void prepare(opa::ProcessSpec)override{}
+    void reset()override{std::fill(ring.begin(),ring.end(),0.0);i=0;}
+    void process(std::span<double> b)override{for(auto& x:b){std::swap(x,ring[i]);i=(i+1)%ring.size();}}
+    std::size_t latency()const override{return ring.size();}
+};
+class OnePole final : public opa::Processor {
+    double z=0;
+public:
+    void prepare(opa::ProcessSpec)override{}
+    void reset()override{z=0;}
+    void process(std::span<double> b)override{for(auto& x:b){z=0.25*x+0.75*z;x=z;}}
+    std::size_t latency()const override{return 0;}
+};
+static void near(double a,double b,double tol){if(!std::isfinite(a)||std::abs(a-b)>tol)throw std::runtime_error("response accuracy");}
 int main() {
     try {
         for(auto block:{1u,127u,512u,1024u}) {
@@ -15,6 +36,20 @@ int main() {
         bool rejected=false;
         try {opa::measureTone(p,{48000,0},1000,0.5);} catch(const std::invalid_argument&) {rejected=true;}
         if(!rejected) throw std::runtime_error("invalid block size accepted");
+        auto gain=opa::measureResponse(p,{48000,127},0.1,4096);
+        near(gain.points[80].db,0,1e-9);near(gain.points[80].phaseDegrees,0,1e-9);
+        Delay d;auto delay=opa::measureResponse(d,{48000,127},0.5,4096);
+        if(delay.latencySamples!=17)throw std::runtime_error("delay latency");
+        for(auto k:{1,80,1000,2047}){
+            near(delay.points[k].db,0,1e-8);
+            near(delay.points[k].unwrappedDegrees,-360.0*17*k/4096,1e-7);
+        }
+        OnePole lp;auto lowpass=opa::measureResponse(lp,{48000,512},0.1,4096);
+        for(auto k:{1,80,1000,2047}){
+            auto w=2*std::numbers::pi*k/4096;
+            near(lowpass.points[k].db,20*std::log10(0.25/std::hypot(1-0.75*std::cos(w),0.75*std::sin(w))),1e-8);
+            near(lowpass.points[k].phaseDegrees,-std::atan2(0.75*std::sin(w),1-0.75*std::cos(w))*180/std::numbers::pi,1e-8);
+        }
         std::cout<<"Processor checks passed\n";
     } catch(const std::exception& e) {std::cerr<<e.what()<<"\n";return 1;}
 }
