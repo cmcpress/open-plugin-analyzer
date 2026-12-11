@@ -125,10 +125,16 @@ execute_process(COMMAND "${PROBE}" --set-vst3-param "${PLUGIN}" 0 "${eqstate}" 1
 if(NOT "${code}" STREQUAL "0" OR NOT out MATCHES "state_saved=1" OR NOT out MATCHES "state_save_parameter=[^\n]*Shape[|]0[.]5")
   message(FATAL_ERROR "EQ snapshot failed: ${code}; ${out}; ${err}")
 endif()
+execute_process(COMMAND "${PROBE}" --linear-vst3 "${PLUGIN}" 0 48000 512 16384 -18 --state "${eqstate}" --headless
+  RESULT_VARIABLE code OUTPUT_VARIABLE headless ERROR_VARIABLE err TIMEOUT 30)
+string(REGEX MATCH "response_span_db=([0-9.]+)" match "${headless}")
+if(NOT "${code}" STREQUAL "0" OR NOT match OR CMAKE_MATCH_1 GREATER 0.01)
+  message(FATAL_ERROR "Fixture should be flat with no editor: ${code}; ${err}; ${match}")
+endif()
 execute_process(COMMAND "${PROBE}" --linear-vst3 "${PLUGIN}" 0 48000 512 16384 -18 --state "${eqstate}"
   RESULT_VARIABLE code OUTPUT_VARIABLE single ERROR_VARIABLE err TIMEOUT 30)
 string(REGEX MATCH "response_span_db=([0-9.]+)" match "${single}")
-if(NOT "${code}" STREQUAL "0" OR NOT match OR CMAKE_MATCH_1 LESS 6)
+if(NOT "${code}" STREQUAL "0" OR NOT match OR CMAKE_MATCH_1 LESS 6 OR NOT single MATCHES "editor_windows=1")
   message(FATAL_ERROR "Restored single EQ unexpectedly flat: ${code}; ${err}; ${match}")
 endif()
 execute_process(COMMAND "${PROBE}" --chain-vst3 48000 512 16384 -18 1000 --stage "${PLUGIN}" 0 "${eqstate}" 0

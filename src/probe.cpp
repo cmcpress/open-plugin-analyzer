@@ -7,12 +7,15 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <algorithm>
 #ifdef OPA_WITH_VST3
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <algorithm>
 #include <memory>
 #include <cstring>
+#include <functional>
+#include <exception>
 static juce::File stateFile(const std::string& path){
     return juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(path.c_str()));
 }
@@ -159,6 +162,56 @@ public:
         for(std::size_t i=0;i<block.size();++i) block[i]=buffer_.getSample(0,static_cast<int>(i));
     }
 };
+// Use the same native-editor and dispatched message-loop lifecycle as live measurements.
+// Keeping windows alive during rendering is intentional: some plugins initialize DSP via their view.
+class OfflineEditorRun final:private juce::Timer {
+    std::function<void()> prime_, render_;
+    std::exception_ptr error_;
+    int ticks_=0;
+    bool completed_=false;
+    void timerCallback() override {
+        try{
+            prime_();
+            if(++ticks_<8)return;
+            stopTimer();
+            render_();
+            completed_=true;
+        }catch(...){error_=std::current_exception();}
+        stopTimer();
+        juce::MessageManager::getInstance()->stopDispatchLoop();
+    }
+public:
+    OfflineEditorRun(std::function<void()> prime,std::function<void()> render)
+        :prime_(std::move(prime)),render_(std::move(render)){}
+    void run(){
+        startTimer(50);
+        juce::MessageManager::getInstance()->runDispatchLoop();
+        stopTimer();
+        if(error_)std::rethrow_exception(error_);
+        if(!completed_)throw std::runtime_error("Measurement cancelled before editor initialization completed");
+    }
+};
+static void renderWithEditors(const std::vector<Vst3Processor*>& stages,opa::ProcessSpec spec,bool headless,
+                              const std::function<void()>& render){
+    if(headless){std::cout<<"vst3_editor_compatibility=0\n";render();return;}
+    std::vector<std::unique_ptr<EditorWindow>> windows;
+    for(auto* p:stages){
+        p->prepare(spec);
+        reportParameters("editor_preopen",captureParameters(p->instance()));
+        if(p->instance().hasEditor()){
+            auto title="OPA measurement - "+p->instance().getName();
+            windows.push_back(std::make_unique<EditorWindow>(p->instance(),title));
+        }
+    }
+    std::cout<<"vst3_editor_compatibility=1\neditor_windows="<<windows.size()<<'\n';
+    // Eight callbacks let native views attach, dispatch pending controller messages,
+    // and process silent blocks before the actual measurement.
+    OfflineEditorRun job([&]{for(auto* p:stages)p->flushEditorChanges();},[&]{
+        for(auto* p:stages)reportParameters("editor_ready",captureParameters(p->instance()));
+        render();
+    });
+    job.run();
+}
 class SessionTimer final:private juce::Timer {
     opa::EditorSession& session;Vst3Processor& processor;EditorWindow& window;
     bool failed_=false;
@@ -197,6 +250,8 @@ int main(int argc,char** argv)
 #endif
         if(a.empty())throw std::invalid_argument("Missing probe mode");
         auto mode=a[0];
+        bool headless=false;
+        if(auto flag=std::find(a.begin()+1,a.end(),"--headless");flag!=a.end()){headless=true;a.erase(flag);}
         if(mode=="--reference"||mode=="--linear-reference"){
             opa::ReferenceGain gain(0.5);
             opa::emitMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())));return 0;
@@ -211,6 +266,7 @@ int main(int argc,char** argv)
             auto settings=opa::parseSettings(std::vector<std::string>(a.begin()+1,a.begin()+6));
             settings.steady=mode=="--steady-chain-vst3";
             opa::SerialChain chain;
+            std::vector<Vst3Processor*> stages;
             for(std::size_t i=first;i<a.size();i+=5){
                 if(a[i]!="--stage"||(a[i+4]!="0"&&a[i+4]!="1"))throw std::invalid_argument("Invalid chain stage");
                 if(a[i+4]=="1")continue;
@@ -222,10 +278,13 @@ int main(int argc,char** argv)
                 if(!plugin)throw std::runtime_error("Chain plugin "+a[i+1]+": "+error.toStdString());
                 juce::File file;
                 if(a[i+3]!="-"){file=stateFile(a[i+3]);if(!file.existsAsFile())throw std::runtime_error("Chain state file missing");}
-                chain.add(std::make_unique<Vst3Processor>(std::move(plugin),file));
+                auto stage=std::make_unique<Vst3Processor>(std::move(plugin),file);
+                stages.push_back(stage.get());chain.add(std::move(stage));
             }
-            if(capture){auto input=opa::readNullAudio(std::filesystem::u8path(a[6]));opa::writeNullAudio(std::filesystem::u8path(a[7]),opa::captureNull(chain,settings.spec,input));std::cout<<"capture_end=1\n";}
-            else opa::emitMeasurement(chain,true,settings);return 0;
+            renderWithEditors(stages,settings.spec,headless,[&]{
+                if(capture){auto input=opa::readNullAudio(std::filesystem::u8path(a[6]));opa::writeNullAudio(std::filesystem::u8path(a[7]),opa::captureNull(chain,settings.spec,input));std::cout<<"capture_end=1\n";}
+                else opa::emitMeasurement(chain,true,settings);
+            });return 0;
         }
         if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3"||mode=="--edit-vst3"||mode=="--edit-vst3-smoke"||mode=="--set-vst3-param"||mode=="--session-vst3")) {
             juce::ScopedJuceInitialiser_GUI gui;
@@ -296,7 +355,7 @@ int main(int argc,char** argv)
                 auto snapshot=captureParameters(p.instance());p.flushEditorChanges();
                 saveState(p.instance(),file,snapshot);std::cout<<"state_saved=1\n";return 0;
             }
-            opa::emitMeasurement(p,mode=="--linear-vst3",settings);return 0;
+            renderWithEditors({&p},settings.spec,headless,[&]{opa::emitMeasurement(p,mode=="--linear-vst3",settings);});return 0;
         }
 #endif
         throw std::invalid_argument("Usage: opa_probe --reference | --linear-reference | --scan PATH | --vst3 PATH [INDEX] | --linear-vst3 PATH [INDEX]; measurement commands accept rate block fft dBFS");

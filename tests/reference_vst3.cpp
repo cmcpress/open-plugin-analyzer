@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <atomic>
 class ReferenceGain final : public juce::AudioProcessor {
     juce::AudioParameterFloat* gain=nullptr,*shape=nullptr;
     float previous[2]={};
+    std::atomic<bool> editorAttached{false};
+    class View final:public juce::AudioProcessorEditor {
+        ReferenceGain& owner;
+    public:
+        explicit View(ReferenceGain& p):AudioProcessorEditor(p),owner(p){setSize(320,180);owner.editorAttached.store(true);}
+        ~View() override{owner.editorAttached.store(false);}
+        void paint(juce::Graphics& g) override{g.fillAll(juce::Colours::darkgrey);g.setColour(juce::Colours::white);g.drawText("Editor-dependent EQ fixture",getLocalBounds(),juce::Justification::centred);}
+    };
 public:
     ReferenceGain():AudioProcessor(BusesProperties()
         .withInput("Input",juce::AudioChannelSet::stereo(),true)
@@ -19,14 +28,14 @@ public:
         return in==out&&(in==juce::AudioChannelSet::mono()||in==juce::AudioChannelSet::stereo());
     }
     void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer&) override {
-        for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i){auto x=b.getSample(c,i);b.setSample(c,i,gain->get()*(x+shape->get()*previous[c]));previous[c]=x;}
+        for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i){auto x=b.getSample(c,i);b.setSample(c,i,gain->get()*(x+(editorAttached.load()?shape->get():0.f)*previous[c]));previous[c]=x;}
     }
     bool acceptsMidi() const override {return false;}
     bool producesMidi() const override {return false;}
     bool isMidiEffect() const override {return false;}
     double getTailLengthSeconds() const override {return 0;}
-    bool hasEditor() const override {return false;}
-    juce::AudioProcessorEditor* createEditor() override {return nullptr;}
+    bool hasEditor() const override {return true;}
+    juce::AudioProcessorEditor* createEditor() override {return new View(*this);}
     int getNumPrograms() override {return 1;}
     int getCurrentProgram() override {return 0;}
     void setCurrentProgram(int) override {}
