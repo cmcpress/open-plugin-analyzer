@@ -2,10 +2,20 @@
 #include "opa/measurement_csv.hpp"
 #include <iostream>
 int main(){
-    auto csv=opa::measurementCsv("gain_db=-6.02\npoint=1000,-6.02,0,0\nwave=1,0.2,0.1\npoint=bad,0,0,0\n",{{"plugin","=danger\"name"}});
-    if(csv.find("\"magnitude_db\",-6.02")==std::string::npos||
-       csv.find("\"time_ms\",1")==std::string::npos||
-       csv.find("\"'=danger\"\"name\"")==std::string::npos||
-       csv.find("bad")!=std::string::npos)return 1;
-    std::cout<<"CSV schema and escaping passed\n";
+    auto tables=opa::measurementTables("gain_db=-6.02\npoint=1000,-6.02,0,0\nwave=1,0.2,0.1\npoint=bad,0,0,0\n",{{"plugin","=danger\"name"},{"requested_peak_dbfs","-18"}});
+    if(tables.size()!=3||tables[0].id!="point"||tables[0].csv!="frequency_hz,magnitude_db,wrapped_phase_deg,unwrapped_phase_deg\r\n1000,-6.02,0,0\r\n"||
+       tables[1].csv!="time_ms,input_amplitude,output_amplitude\r\n1,0.2,0.1\r\n"||
+       tables[2].csv.find("\"'=danger\"\"name\"")==std::string::npos||
+       tables[2].csv.find("\"requested_peak_dbfs\",-18")==std::string::npos)return 1;
+    auto h=opa::measurementTables("kernel=2,100,-80,42\nkernel=1,20,1.23456789,-3\nkernel=1,100,2.25,-4\nkernel=7,20,-100,15\n", {});
+    if(h.size()!=1||h[0].id!="kernel")return 1;
+    std::istringstream lines(h[0].csv);std::string line;int count=0;
+    while(std::getline(lines,line)){
+        if(std::count(line.begin(),line.end(),',')!=14)return 1;
+        if(count==1&&(line.rfind("20,1.23456789",0)!=0||line.find("-100")==std::string::npos))return 1;
+        if(count==2&&line.rfind("100,2.25,-80",0)!=0)return 1;
+        ++count;
+    }
+    if(count!=3)return 1;
+    std::cout<<"Rectangular CSV tables and Hammerstein pivot passed\n";
 }

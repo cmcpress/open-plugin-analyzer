@@ -5,6 +5,7 @@
 #include <vector>
 #include <map>
 #include <cmath>
+#include <algorithm>
 namespace opa {
 inline std::string csvCell(std::string s){
     // Untrusted plugin labels must not become spreadsheet formulas.
@@ -16,46 +17,85 @@ inline bool csvNumber(const std::string& s){
     if(s.empty()||s.find_first_not_of("0123456789.eE+-")!=std::string::npos)return false;
     try{std::size_t used=0;auto n=std::stod(s,&used);return used==s.size()&&std::isfinite(n);}catch(...){return false;}
 }
-inline std::string measurementCsv(const std::string& raw,const std::map<std::string,std::string>& metadata){
-    std::ostringstream out;
-    out<<"series,x_name,x_value,y_name,y_value,z_name,z_value,w_name,w_value\r\n";
-    auto row=[&](const std::string& series,const std::vector<std::string>& names,const std::vector<std::string>& values,bool numeric){
-        out<<csvCell(series);
-        for(std::size_t i=0;i<4;++i){
-            if(i>=names.size()){out<<",,";continue;}
-            out<<','<<csvCell(names[i])<<',';
-            if(numeric&&csvNumber(values[i]))out<<values[i];else out<<csvCell(values[i]);
-        }out<<"\r\n";
+struct CsvTable { std::string id,label,csv; };
+inline std::vector<CsvTable> measurementTables(const std::string& raw,const std::map<std::string,std::string>& metadata){
+    struct Schema {std::string id,label;std::vector<std::string> columns;};
+    const std::vector<Schema> schemas={
+        {"point","Frequency response",{"frequency_hz","magnitude_db","wrapped_phase_deg","unwrapped_phase_deg"}},
+        {"kernel","Hammerstein orders 1-7",{"polynomial_order","frequency_hz","scaled_magnitude_db","phase_deg"}},
+        {"perf_block","Performance blocks",{"block_index","elapsed_us"}},
+        {"alias","Alias candidates",{"harmonic_order","unfolded_frequency_hz","folded_frequency_hz","relative_dbc"}},
+        {"sweep","Distortion sweep",{"input_peak_dbfs","thd_ratio","thdn_ratio","gain_db"}},
+        {"curve","Dynamics curve",{"input_peak_dbfs","output_fundamental_dbfs","gain_db"}},
+        {"envelope","Dynamics envelope",{"time_ms","input_peak_dbfs","output_fundamental_dbfs","gain_db"}},
+        {"spectrum","Spectrum",{"frequency_hz","peak_dbfs_per_bin"}},
+        {"harmonic","Harmonics",{"order","frequency_hz","peak_dbfs","relative_dbc"}},
+        {"wave","Waveform / transfer",{"time_ms","input_amplitude","output_amplitude"}}
     };
-    for(auto& [key,value]:metadata)row("metadata",{key},{value},false);
-    const std::map<std::string,std::vector<std::string>> fields={
-        {"kernel",{"polynomial_order","frequency_hz","scaled_magnitude_db","phase_deg"}},
-        {"perf_block",{"block_index","elapsed_us"}},
-        {"alias",{"harmonic_order","unfolded_frequency_hz","folded_frequency_hz","relative_dbc"}},
-        {"point",{"frequency_hz","magnitude_db","wrapped_phase_deg","unwrapped_phase_deg"}},
-        {"spectrum",{"frequency_hz","peak_dbfs_per_bin"}},
-        {"harmonic",{"order","frequency_hz","peak_dbfs","relative_dbc"}},
-        {"wave",{"time_ms","input_amplitude","output_amplitude"}},
-        {"sweep",{"input_peak_dbfs","thd_ratio","thdn_ratio","gain_db"}},
-        {"curve",{"input_peak_dbfs","output_fundamental_dbfs","gain_db"}},
-        {"envelope",{"time_ms","input_peak_dbfs","output_fundamental_dbfs","gain_db"}}
-    };
+    using Row=std::vector<std::string>;
+    std::map<std::string,std::vector<Row>> data;
+    std::map<std::string,std::string> summary;
     std::istringstream in(raw);std::string line;
     while(std::getline(in,line)){
         if(!line.empty()&&line.back()=='\r')line.pop_back();
         auto eq=line.find('=');if(eq==std::string::npos)continue;
         auto key=line.substr(0,eq),value=line.substr(eq+1);
-        auto it=fields.find(key);
-        if(it==fields.end()){
-            if(csvNumber(value))row("summary",{key},{value},true);
+        auto schema=std::find_if(schemas.begin(),schemas.end(),[&](const Schema& x){return x.id==key;});
+        if(schema==schemas.end()){
+            if(csvNumber(value))summary[key]=value;
             continue;
         }
-        std::vector<std::string> values;std::istringstream vs(value);std::string v;
+        Row values;std::istringstream vs(value);std::string v;
         while(std::getline(vs,v,','))values.push_back(v);
-        if(values.size()!=it->second.size())continue;
-        bool ok=true;for(auto& x:values)ok=ok&&csvNumber(x);
-        if(ok)row(key,it->second,values,true);
+        if(values.size()!=schema->columns.size()||!std::all_of(values.begin(),values.end(),csvNumber))continue;
+        data[key].push_back(std::move(values));
     }
-    return out.str();
+    auto writeRow=[](std::ostream& out,const Row& row,bool numeric){
+        for(std::size_t i=0;i<row.size();++i){
+            if(i)out<<',';
+            if(numeric){if(!row[i].empty())out<<row[i];}
+            else out<<row[i]; // internal fixed ASCII headers
+        }out<<"\r\n";
+    };
+    std::vector<CsvTable> tables;
+    for(auto& schema:schemas){
+        auto it=data.find(schema.id);if(it==data.end()||it->second.empty())continue;
+        std::ostringstream out;
+        if(schema.id=="kernel"){
+            // Pivot by actual frequency, not row index. Retain blank cells if an order is missing.
+            struct FrequencyRow {std::string hz;Row values=Row(14);};
+            std::map<double,FrequencyRow> grid;
+            for(auto& row:it->second){
+                auto order=std::stod(row[0]),frequency=std::stod(row[1]);
+                if(order<1||order>7||order!=std::floor(order)||frequency<=0)continue;
+                auto& cell=grid[frequency];cell.hz=row[1];auto j=static_cast<std::size_t>(order)-1;
+                cell.values[j]=row[2];cell.values[j+7]=row[3];
+            }
+            Row columns={"frequency_hz"};
+            for(int i=1;i<=7;++i)columns.push_back("order_"+std::to_string(i)+"_magnitude_db");
+            for(int i=1;i<=7;++i)columns.push_back("order_"+std::to_string(i)+"_phase_deg");
+            writeRow(out,columns,false);
+            for(auto& [f,cell]:grid){Row row={cell.hz};row.insert(row.end(),cell.values.begin(),cell.values.end());writeRow(out,row,true);}
+            if(grid.empty())continue;
+        }else{
+            writeRow(out,schema.columns,false);
+            for(auto& row:it->second)writeRow(out,row,true);
+        }
+        tables.push_back({schema.id,schema.label,out.str()});
+    }
+    if(!metadata.empty()||!summary.empty()){
+        std::ostringstream out;out<<"field,value\r\n";
+        auto put=[&](const std::string& key,const std::string& value){
+            out<<csvCell(key)<<','<<(csvNumber(value)?value:csvCell(value))<<"\r\n";
+        };
+        for(auto& [key,value]:metadata)put(key,value);
+        for(auto& [key,value]:summary)put(key,value);
+        tables.push_back({"settings","Test settings and summary",out.str()});
+    }
+    return tables;
+}
+inline std::string measurementCsv(const std::string& raw,const std::map<std::string,std::string>& metadata){
+    auto tables=measurementTables(raw,metadata);
+    return tables.empty()?std::string{}:tables.front().csv;
 }
 }
