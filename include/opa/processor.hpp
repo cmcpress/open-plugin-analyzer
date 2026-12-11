@@ -29,6 +29,18 @@ struct HarmonicResult {
 };
 HarmonicResult measureHarmonics(Processor&, ProcessSpec, double requestedHz, double inputPeak,
                                 std::size_t fftSize=65536, std::size_t harmonics=10);
+struct DynamicsPoint { double inputDb, outputDb, gainDb; };
+struct EnvelopePoint { double ms, inputDb, outputDb, gainDb; };
+struct DynamicsResult {
+    double actualHz=0, attackMs=-1, releaseMs=-1, baselineGainDb=0, highGainDb=0, recoveredGainDb=0;
+    std::size_t latencySamples=0;
+    std::vector<DynamicsPoint> curve;
+    std::vector<EnvelopePoint> envelope;
+};
+// Independent steady-state sine levels and a continuous low/high/low stepped tone.
+// Timing is first 63.2% crossing in measured dB gain, or -1 when not observable.
+DynamicsResult measureDynamics(Processor&,ProcessSpec,double requestedHz,
+    double lowDb=-36,double highDb=-6,double settleSeconds=1.0,double holdSeconds=1.0,double releaseSeconds=2.0);
 struct ResponsePoint { double hz, db, phaseDegrees, unwrappedDegrees; };
 struct ResponseResult { std::size_t latencySamples; std::vector<ResponsePoint> points; };
 // Difference of positive and negative impulses, after equal silence warmup.
