@@ -281,6 +281,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     std::unique_ptr<FileChooser> exportChooser;
     std::map<std::string,std::string> measurementMeta;
     String lastCsv;
+    std::vector<opa::CsvTable> lastTables;
     File sessionDir;
     bool sessionRunning=false,sessionPending=false,sessionClosing=false;
     int sessionMode=0;
@@ -308,7 +309,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.3 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.4 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -452,7 +453,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             else if(types.getSelectedId()>0)startMeasurement(false);
         }else status.setText("Click Measure to run this analysis",dontSendNotification);
     }
-    void clearResult(){setSource("No measurement yet");lastCsv.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
+    void clearResult(){setSource("No measurement yet");lastCsv.clear();lastTables.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
     bool linear()const{return analysis.getSelectedId()==2;}
     StringArray settings()const{return {String(rate.getSelectedId()),String(block.getSelectedId()),String(fftSize.getSelectedId()),String(level.getSelectedId()-101),String(toneFrequency.getSelectedId())};}
     void captureMetadata(bool ref){
@@ -472,20 +473,34 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void recordResult(const String& output){
         auto type=measurementMeta.find("type");if(type!=measurementMeta.end())setSource(type->second=="Reference"?"INTERNAL REFERENCE - not the selected plugin":String(type->second)+"  |  "+(measurementMeta.contains("format")?String(measurementMeta["format"]):String(clap()?"CLAP":"VST3")));
-        lastCsv=String::fromUTF8(opa::measurementCsv(output.toStdString(),measurementMeta).c_str());
+        lastTables=opa::measurementTables(output.toStdString(),measurementMeta);
+        lastCsv=lastTables.empty()?String{}:String::fromUTF8(lastTables.front().csv.c_str());
         exportCsv.setEnabled(lastCsv.isNotEmpty());
     }
-    void exportMeasurement(){
-        if(lastCsv.isEmpty())return;
-        auto snapshot=lastCsv;
-        exportChooser=std::make_unique<FileChooser>("Export measured data",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("measurement.csv"),"*.csv");
+    void saveCsvTable(const opa::CsvTable& table){
+        auto snapshot=String::fromUTF8(table.csv.c_str());
+        auto filename="measurement-"+String(table.id)+".csv";
+        exportChooser=std::make_unique<FileChooser>("Export "+String(table.label),File::getSpecialLocation(File::userDocumentsDirectory).getChildFile(filename),"*.csv");
         exportChooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
             [safe=Component::SafePointer<MainView>(this),snapshot](const FileChooser& fc){
                 if(auto* self=safe.getComponent()){
                     auto file=fc.getResult();if(file==File{})return;
                     if(!file.hasFileExtension("csv"))file=file.withFileExtension("csv");
-                    self->status.setText(file.replaceWithText(snapshot)?"CSV saved":"CSV export failed",dontSendNotification);
+                    // UTF-8 BOM helps Windows spreadsheet software choose the right encoding.
+                    self->status.setText(file.replaceWithText(String::charToString(0xfeff)+snapshot,false,false,"\r\n")?"CSV saved":"CSV export failed",dontSendNotification);
                 }
+            });
+    }
+    void exportMeasurement(){
+        if(lastTables.empty())return;
+        PopupMenu menu;
+        // Capture the exact measurement when the menu opens: auto-refresh may update later.
+        auto tables=lastTables;
+        for(std::size_t i=0;i<tables.size();++i)menu.addItem(static_cast<int>(i+1),String(tables[i].label));
+        menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&exportCsv),
+            [safe=Component::SafePointer<MainView>(this),tables=std::move(tables)](int result){
+                if(auto* self=safe.getComponent();self&&result>0&&result<=static_cast<int>(tables.size()))
+                    self->saveCsvTable(tables[static_cast<std::size_t>(result)-1]);
             });
     }
     void handleResponse(Result r){
@@ -891,7 +906,7 @@ public:
         setLookAndFeel(&theme);
         for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.3  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.4  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1134,7 +1149,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.3";}
+    const String getApplicationVersion()override{return "0.1.4";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup();auto image=view.createComponentSnapshot(view.getLocalBounds());
