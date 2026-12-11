@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "opa/editor_session.hpp"
+#include <iostream>
+#include <iterator>
+struct MutableGain final:opa::Processor{
+    double gain=.5;
+    void prepare(opa::ProcessSpec)override{}
+    void reset()override{}
+    void process(std::span<double> b)override{for(auto& x:b)x*=gain;}
+    std::size_t latency()const override{return 0;}
+};
+int main(int argc,char** argv){
+    try{
+        if(argc!=2)return 2;
+        auto dir=opa::fs::path(argv[1]);opa::fs::remove_all(dir);opa::fs::create_directories(dir);
+        opa::EditorSession session(dir);MutableGain p;session.ready();
+        for(double gain:{.5,.25}){
+            p.gain=gain;opa::publish(dir/"request","tone 48000 512 4096 -18 1000\n");
+            if(!session.tick(p))return 1;
+            std::ifstream f(dir/"response");
+            std::string s((std::istreambuf_iterator<char>(f)),{});f.close();
+            if(!s.starts_with("ok\n")||s.find(gain==.5?"gain_db=-6.02059991":"gain_db=-12.04119983")==std::string::npos)
+                throw std::runtime_error("Edited gain not reflected in session");
+            opa::fs::remove(dir/"response");
+        }
+        opa::publish(dir/"request","invalid\n");session.tick(p);
+        std::ifstream f(dir/"response");std::string s;std::getline(f,s);f.close();if(s!="error")return 1;
+        opa::publish(dir/"close","close");if(session.tick(p))return 1;
+        opa::fs::remove_all(dir);std::cout<<"Persistent session protocol passed\n";
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

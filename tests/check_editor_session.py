@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+
+probe, mode, plugin = sys.argv[1:]
+with tempfile.TemporaryDirectory(prefix="opa-editor-") as tmp:
+    root = pathlib.Path(tmp)
+    args = [probe, mode, plugin, "0", str(root)]
+    if mode == "--session-vst3":
+        args.append(str(root / "plugin.state"))
+    else:
+        args.extend(["--param", "7", "0.25"])
+    with (root / "worker.log").open("wb") as log:
+        process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
+        def await_file(name):
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    raise RuntimeError("Worker exited before " + name)
+                p = root / name
+                if p.exists():
+                    return p
+                time.sleep(.05)
+            raise RuntimeError("Timeout waiting for " + name)
+        try:
+            await_file("ready")
+            for mode_request in ("tone", "linear", "tone"):
+                request = root / "request.tmp"
+                request.write_text(mode_request + " 48000 512 16384 -18 1000\n")
+                request.rename(root / "request")
+                response = await_file("response")
+                data = response.read_text()
+                response.unlink()
+                assert data.startswith("ok\n"), data[:200]
+                if mode_request == "tone":
+                    gain = float(next(line.split("=")[1] for line in data.splitlines() if line.startswith("gain_db=")))
+                    expected = -6.02059991 if mode == "--session-vst3" else -12.04119983
+                    assert abs(gain - expected) < .001, gain
+                else:
+                    assert "response_end=1" in data
+            (root / "close").touch()
+            assert process.wait(timeout=15) == 0
+        except Exception:
+            process.kill()
+            process.wait()
+            log.flush()
+            print((root / "worker.log").read_text(errors="replace"))
+            raise
