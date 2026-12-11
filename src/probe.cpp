@@ -304,14 +304,14 @@ int main(int argc,char** argv)
             opa::emitMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())));return 0;
         }
 #ifdef OPA_WITH_VST3
-        if(mode=="--chain-vst3"||mode=="--steady-chain-vst3"||mode=="--capture-vst3"){
+        if(mode=="--chain-vst3"||mode=="--steady-chain-vst3"||mode=="--broadband-chain-vst3"||mode=="--capture-vst3"){
             bool capture=mode=="--capture-vst3";std::size_t first=capture?8:6;
             if(a.size()<first||(a.size()-first)%5!=0||(a.size()-first)/5>6)throw std::invalid_argument("Expected rate block fft dBFS frequency followed by --stage path index state|- bypass");
             juce::ScopedJuceInitialiser_GUI gui;
             juce::AudioPluginFormatManager manager;
             auto* format=new juce::VST3PluginFormat();manager.addFormat(format);
             auto settings=opa::parseSettings(std::vector<std::string>(a.begin()+1,a.begin()+6));
-            settings.steady=mode=="--steady-chain-vst3";
+            settings.steady=mode=="--steady-chain-vst3";settings.broadband=mode=="--broadband-chain-vst3";
             opa::SerialChain chain;
             std::vector<Vst3Processor*> stages;
             for(std::size_t i=first;i<a.size();i+=5){

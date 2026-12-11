@@ -9,7 +9,7 @@ int main() {
     auto signal=opa::sine(n,bin,0.5);
     for(auto& x:signal) x=std::tanh(3.0*x);
     auto spectrum=opa::fft(signal);
-    std::cout<<"OpenPluginAnalyzer 0.1.11 - built-in soft clipping demonstration\n"
+    std::cout<<"OpenPluginAnalyzer 0.1.12 - built-in soft clipping demonstration\n"
              <<"No external plugin loaded.\n"<<std::fixed<<std::setprecision(6)
              <<"Frequency: "<<rate*bin/n<<" Hz\n"
              <<"THD (harmonics 2-10): "<<100*opa::thd(spectrum,bin,10)<<"%\n";

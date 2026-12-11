@@ -23,6 +23,15 @@ int main(int argc,char** argv){
                 throw std::runtime_error("Edited gain not reflected in session");
             opa::fs::remove(dir/"response");
         }
+        for(double gain:{.5,.25}){
+            p.gain=gain;opa::publish(dir/"request","linear 48000 512 4096 -18 1000 broadband\n");
+            int ticks=0;while(!opa::fs::exists(dir/"response")&&ticks++<100)if(!session.tick(p))return 1;
+            if(ticks<2||ticks>=100)return 1;
+            std::ifstream f(dir/"response");std::string data((std::istreambuf_iterator<char>(f)),{});f.close();
+            if(!data.starts_with("ok\n")||data.find("response_method=broadband")==std::string::npos||
+                data.find(gain==.5?",-6.02059991,":",-12.04119983,")==std::string::npos)return 1;
+            opa::fs::remove(dir/"response");
+        }
         auto before=p.processed;
         auto now=std::chrono::steady_clock::now();
         opa::publish(dir/"meter","on");

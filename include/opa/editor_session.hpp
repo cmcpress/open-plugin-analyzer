@@ -7,6 +7,7 @@
 #include <chrono>
 #include <numbers>
 #include <algorithm>
+#include <optional>
 namespace opa {
 namespace fs=std::filesystem;
 inline void publish(const fs::path& dest,const std::string& text){
@@ -22,6 +23,9 @@ class EditorSession {
     Clock::time_point last_{};
     double credit_=0,phase_=0;
     std::vector<double> idleBlock_;
+    std::optional<BroadbandResponse> broadband_;
+    ProbeSettings broadbandSettings_;
+    bool broadbandReady_=false;
     void pump(Processor& p,Clock::time_point now){
         auto flag=dir_/"meter";
         if(!fs::exists(flag)){idleReady_=false;return;}
@@ -54,7 +58,16 @@ public:
     bool tick(Processor& p,Clock::time_point now=Clock::now()){
         if(fs::exists(dir_/"close"))return false;
         auto request=dir_/"request",response=dir_/"response";
-        if(!fs::exists(request)||fs::exists(response)){pump(p,now);return true;}
+        if(broadband_){
+            try{
+                if(broadband_->advance(p)){
+                    std::ostringstream out;emitResponse(broadband_->result(),broadbandSettings_,out);
+                    publish(response,"ok\n"+out.str());broadband_.reset();
+                }
+            }catch(const std::exception& e){broadband_.reset();broadbandReady_=false;publish(response,std::string("error\n")+e.what());}
+            return true;
+        }
+        if(!fs::exists(request)||fs::exists(response)){if(!broadbandReady_||fs::exists(dir_/"meter")){broadbandReady_=false;pump(p,now);}return true;}
         std::string mode;
         std::vector<std::string> options;
         {
@@ -67,9 +80,14 @@ public:
             if(mode!="linear"&&mode!="tone")throw std::invalid_argument("Unknown session mode");
             idleReady_=false;
             auto settings=parseSettings(options);idleSpec_=settings.spec;
+            if(mode=="linear"&&settings.broadband){
+                bool initialize=!broadbandReady_||settings.spec.sampleRate!=broadbandSettings_.spec.sampleRate||settings.spec.blockSize!=broadbandSettings_.spec.blockSize;
+                broadbandSettings_=settings;broadband_.emplace(p,settings.spec,settings.peak,initialize);broadbandReady_=true;return true;
+            }
+            broadbandReady_=false;
             emitMeasurement(p,mode=="linear",settings,out);
             publish(response,"ok\n"+out.str());
-        }catch(const std::exception& e){publish(response,std::string("error\n")+e.what());}
+        }catch(const std::exception& e){broadband_.reset();broadbandReady_=false;publish(response,std::string("error\n")+e.what());}
         return true;
     }
 };

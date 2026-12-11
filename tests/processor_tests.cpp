@@ -73,6 +73,10 @@ int main() {
         for(auto& q:steady.points){auto w=2*std::numbers::pi*q.hz/48000;near(q.db,20*std::log10(std::hypot(1+.8*std::cos(w),.8*std::sin(w))),1e-6);}
         auto delayed=opa::measureSteadyResponse(d,{48000,127},.1);
         for(auto& q:delayed.points){near(q.db,0,1e-7);near(q.unwrappedDegrees,-360*q.hz*17/48000,1e-6);}
+        auto broad=opa::measureBroadbandResponse(lp,{48000,127},.1);
+        for(auto& q:broad.points){auto w=2*std::numbers::pi*q.hz/48000;near(q.db,20*std::log10(.25/std::hypot(1-.75*std::cos(w),.75*std::sin(w))),1e-7);}
+        auto broadDelay=opa::measureBroadbandResponse(d,{48000,127},.1);
+        for(auto& q:broadDelay.points){near(q.db,0,1e-7);near(q.unwrappedDegrees,-360*q.hz*17/48000,1e-6);}
         Cubic cubic;auto h=opa::measureHarmonics(cubic,{48000,127},1000,0.5,4096);
         near(h.tone.thdRatio,1.0/3,1e-9);near(h.thdnRatio,1.0/3,1e-9);
         near(h.residualRatio,0,1e-9);near(h.dc,0.02,1e-10);
