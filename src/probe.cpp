@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/processor.hpp"
+#include "opa/probe_measurement.hpp"
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -49,44 +50,57 @@ public:
     }
 };
 #endif
-static void print(const opa::ToneResult& r) {
-    std::cout<<std::fixed<<std::setprecision(8)<<"frequency_hz="<<r.frequencyHz
-             <<"\ngain_db="<<r.gainDb<<"\nthd_ratio="<<r.thdRatio
-             <<"\nlatency_samples="<<r.latencySamples<<"\n";
+#if defined(_WIN32)
+#include <windows.h>
+static std::string utf8(const wchar_t* value) {
+    int size=WideCharToMultiByte(CP_UTF8,0,value,-1,nullptr,0,nullptr,nullptr);
+    if(size<=0)throw std::runtime_error("Invalid UTF-16 argument");
+    std::string s(static_cast<std::size_t>(size),'\0');
+    WideCharToMultiByte(CP_UTF8,0,value,-1,s.data(),size,nullptr,nullptr);s.pop_back();return s;
 }
-int main(int argc,char** argv) {
+int wmain(int argc,wchar_t** argv)
+#else
+int main(int argc,char** argv)
+#endif
+{
     try {
-        if(argc==2 && std::string(argv[1])=="--reference") {
+        std::vector<std::string> a;
+        for(int i=1;i<argc;++i)
+#ifdef _WIN32
+            a.push_back(utf8(argv[i]));
+#else
+            a.emplace_back(argv[i]);
+#endif
+        if(a.empty())throw std::invalid_argument("Missing probe mode");
+        auto mode=a[0];
+        if(mode=="--reference"||mode=="--linear-reference"){
             opa::ReferenceGain gain(0.5);
-            print(opa::measureTone(gain,{},1000,0.5));return 0;
+            opa::emitMeasurement(gain,mode=="--linear-reference",opa::parseSettings({a.begin()+1,a.end()}));return 0;
         }
 #ifdef OPA_WITH_VST3
-        if(argc>=3 && (std::string(argv[1])=="--scan"||std::string(argv[1])=="--vst3")) {
+        if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3")) {
             juce::ScopedJuceInitialiser_GUI gui;
             juce::AudioPluginFormatManager manager;
             auto* format=new juce::VST3PluginFormat();
             manager.addFormat(format);
             juce::OwnedArray<juce::PluginDescription> types;
-            auto path=juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(argv[2]));
+            auto path=juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(a[1].c_str()));
             format->findAllTypesForFile(types,path.getFullPathName());
-            if(types.isEmpty()) throw std::runtime_error("No VST3 types found");
-            if(std::string(argv[1])=="--scan") {
-                for(int i=0;i<types.size();++i) std::cout<<i<<"\t"<<types[i]->name<<"\n";
+            if(types.isEmpty())throw std::runtime_error("No VST3 types found");
+            if(mode=="--scan"){
+                for(int i=0;i<types.size();++i)std::cout<<i<<"\t"<<types[i]->name<<"\n";
                 return 0;
             }
-            int index=argc>=4?std::stoi(argv[3]):0;
-            if(index<0||index>=types.size()) throw std::runtime_error("Plugin index out of range");
+            int index=a.size()>=3?std::stoi(a[2]):0;
+            if(index<0||index>=types.size())throw std::runtime_error("Plugin index out of range");
+            auto settings=opa::parseSettings(a.size()>3?std::vector<std::string>(a.begin()+3,a.end()):std::vector<std::string>{});
             juce::String error;
-            auto instance=manager.createPluginInstance(*types[index],48000,512,error);
-            if(!instance) throw std::runtime_error(error.toStdString());
+            auto instance=manager.createPluginInstance(*types[index],settings.spec.sampleRate,static_cast<int>(settings.spec.blockSize),error);
+            if(!instance)throw std::runtime_error(error.toStdString());
             Vst3Processor p(std::move(instance));
-            print(opa::measureTone(p,{},1000,0.5));return 0;
+            opa::emitMeasurement(p,mode=="--linear-vst3",settings);return 0;
         }
 #endif
-        std::cerr<<"Usage: opa_probe --reference";
-#ifdef OPA_WITH_VST3
-        std::cerr<<" | --scan PATH | --vst3 PATH [INDEX]";
-#endif
-        std::cerr<<"\n";return 2;
-    } catch(const std::exception& e) {std::cerr<<e.what()<<"\n";return 1;}
+        throw std::invalid_argument("Usage: opa_probe --reference | --linear-reference | --scan PATH | --vst3 PATH [INDEX] | --linear-vst3 PATH [INDEX]; measurement commands accept rate block fft dBFS");
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
