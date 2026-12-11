@@ -178,7 +178,7 @@ int main(int argc,char** argv)
 #endif
 {
     try{
-        if(argc<3||(argc!=3&&argc!=4&&argc!=8)){std::cerr<<"Usage: opa_clap_probe --scan PATH | --clap PATH [INDEX]\n";return 2;}
+        if(argc<3||(argc!=3&&argc!=4&&argc!=8&&argc!=9&&argc!=10)){std::cerr<<"Usage: opa_clap_probe --scan PATH | --clap PATH [INDEX]\n";return 2;}
         auto mode=utf8(fs::path(argv[1]));
         if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap")throw std::invalid_argument("Unknown mode");
         Module m{fs::path(argv[2])};
