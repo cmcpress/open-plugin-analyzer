@@ -14,6 +14,7 @@
 #include <thread>
 using namespace juce;
 namespace {
+const String noValue=String::charToString(0x2014);
 const Colour bg(0xff14171c), panel(0xff20252d), ink(0xffe0e5eb), muted(0xffa3aebc), accent(0xff55d6b7);
 String executable(const String& name) {
     auto dir=File::getSpecialLocation(File::currentExecutableFile).getParentDirectory();
@@ -28,18 +29,19 @@ Result runWorker(StringArray args, int timeoutMs) {
     ChildProcess process;
     if(!process.start(args,ChildProcess::wantStdOut|ChildProcess::wantStdErr))
         return {-1,"Could not launch worker. Keep the supplied executables together."};
-    // Supervisor owns the deadline; drain output while it runs to avoid pipe deadlock.
-    String output;
+    // Decode once after draining bytes, so UTF-8 sequences spanning reads survive.
+    std::string bytes;
     char buffer[4096];
     for(;;) {
         int n=process.readProcessOutput(buffer,sizeof buffer);
         if(n<=0)break;
-        if(output.getNumBytesAsUTF8()<1024*1024) output+=String::fromUTF8(buffer,n);
+        constexpr std::size_t limit=1024*1024;
+        if(bytes.size()<limit)bytes.append(buffer,std::min<std::size_t>(static_cast<std::size_t>(n),limit-bytes.size()));
     }
     if(!process.waitForProcessToFinish(timeoutMs)) {
         process.kill();return {124,"Worker wait timed out."};
     }
-    return {static_cast<int>(process.getExitCode()),output};
+    return {static_cast<int>(process.getExitCode()),String::fromUTF8(bytes.data(),static_cast<int>(bytes.size()))};
 }
 StringArray supervised(const String& tool,const StringArray& args,int ms) {
     StringArray cmd{executable("opa_supervise"),String(ms),executable(tool)};
@@ -51,8 +53,11 @@ String field(const String& s,const String& key) {
     return {};
 }
 String formatHz(double hz){
-    if(hz>=1000){auto k=hz/1000.;return String(k,std::abs(k-std::round(k))<1e-7?0:std::abs(k*10-std::round(k*10))<1e-7?1:2)+" kHz";}
-    return String(hz,std::abs(hz-std::round(hz))<1e-7?0:1)+" Hz";
+    if(!std::isfinite(hz)||hz<=0)return noValue;
+    const bool kilo=hz>=1000;
+    auto value=String(kilo?hz/1000.:hz,kilo?2:1);
+    value=value.trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+    return value+(kilo?" kHz":" Hz");
 }
 struct PlotPoint {double hz,db,phase,unwrapped;};
 class ResponsePlot final:public Component {
@@ -262,7 +267,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     std::thread worker;
     bool busy=false;
     String currentPath;
-    String gain="—",thd="—",thdn="—",latency="—",frequency="—";
+    String gain=noValue,thd=noValue,thdn=noValue,latency=noValue,frequency=noValue;
     bool valid=false;
     void setBusy(bool b) {
         busy=b; discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
@@ -293,7 +298,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         list.updateContent();auto row=paths.indexOf(currentPath);
         if(row>=0)list.selectRow(row);else list.deselectAllRows();
         list.repaint();filtering=false;
-        heading.setText("PLUGIN LIBRARY  •  "+String(paths.size()),dontSendNotification);
+        heading.setText("PLUGIN LIBRARY ("+String(paths.size())+")",dontSendNotification);
     }
     void addPath(String p) {
         if(p.isEmpty()||allPaths.contains(p))return;
@@ -312,11 +317,11 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             else if(types.getSelectedId()>0)startMeasurement(false);
         }else status.setText("Click Measure to run this analysis",dontSendNotification);
     }
-    void clearResult(){setSource("No measurement yet");lastCsv.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency="—";plot.clear();tonePlot.clear();repaint();}
+    void clearResult(){setSource("No measurement yet");lastCsv.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
     bool linear()const{return analysis.getSelectedId()==2;}
     StringArray settings()const{return {String(rate.getSelectedId()),String(block.getSelectedId()),String(fftSize.getSelectedId()),String(level.getSelectedId()-101),String(toneFrequency.getSelectedId())};}
     void captureMetadata(bool ref){
-        setSource(ref?"INTERNAL REFERENCE — not the selected plugin":types.getText()+"  •  "+(clap()?"CLAP":"VST3"));
+        setSource(ref?"INTERNAL REFERENCE - not the selected plugin":types.getText()+"  |  "+(clap()?"CLAP":"VST3"));
         measurementMeta={{"plugin",ref?"Internal reference gain":currentPath.toStdString()},
             {"type",ref?"Reference":types.getText().toStdString()},
             {"analysis",analysis.getText().toStdString()},
@@ -331,7 +336,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }
     }
     void recordResult(const String& output){
-        auto type=measurementMeta.find("type");if(type!=measurementMeta.end())setSource(type->second=="Reference"?"INTERNAL REFERENCE — not the selected plugin":String(type->second)+"  •  "+(clap()?"CLAP":"VST3"));
+        auto type=measurementMeta.find("type");if(type!=measurementMeta.end())setSource(type->second=="Reference"?"INTERNAL REFERENCE - not the selected plugin":String(type->second)+"  |  "+(clap()?"CLAP":"VST3"));
         lastCsv=String::fromUTF8(opa::measurementCsv(output.toStdString(),measurementMeta).c_str());
         exportCsv.setEnabled(lastCsv.isNotEmpty());
     }
@@ -364,7 +369,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         latency=field(r.output,"latency_samples")+" samples";frequency=formatHz(field(r.output,"sample_rate").getDoubleValue());
         auto it=std::min_element(points.begin(),points.end(),[](auto& a,auto& b){return std::abs(a.hz-1000)<std::abs(b.hz-1000);});
         gain=String(it->db,3)+" dB";thd=thdn="N/A";valid=true;
-        plot.setData(std::move(points));recordResult(r.output);status.setText(editorFailure.isEmpty()?"Linear response complete":"Measured without editor — "+editorFailure,dontSendNotification);repaint();
+        plot.setData(std::move(points));recordResult(r.output);status.setText(editorFailure.isEmpty()?"Linear response complete":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
     }
     void updateView(){
         bool lin=linear(), sweep=analysis.getSelectedId()==3, dyn=analysis.getSelectedId()==4, alias=analysis.getSelectedId()==5;
@@ -467,7 +472,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     void readParams(){
         clearParams();
         StringArray args{"--params",currentPath,String(types.getSelectedId()-1)};appendPluginSettings(args);
-        launch("Reading CLAP parameters…",supervised(tool(),args,30000),35000,[this](Result r){
+        launch("Reading CLAP parameters...",supervised(tool(),args,30000),35000,[this](Result r){
             if(r.code!=0||field(r.output,"params_end")!="1"){log.setText(r.output,false);status.setText("Parameter discovery failed",dontSendNotification);return;}
             for(auto& line:StringArray::fromLines(r.output)){
                 if(!line.startsWith("param="))continue;
@@ -475,7 +480,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(cols.size()!=5)continue;
                 Param p{cols[0],cols[4],cols[1].getDoubleValue(),cols[2].getDoubleValue(),cols[3].getDoubleValue()};
                 if(!std::isfinite(p.min)||!std::isfinite(p.max)||!std::isfinite(p.value)||p.min>p.max)continue;
-                parameters.push_back(p);paramChoice.addItem(p.name+" ["+String(p.min)+"…"+String(p.max)+"]",static_cast<int>(parameters.size()));
+                parameters.push_back(p);paramChoice.addItem(p.name+" ["+String(p.min)+"..."+String(p.max)+"]",static_cast<int>(parameters.size()));
             }
             if(!parameters.empty())paramChoice.setSelectedId(1,sendNotificationSync);
             status.setText(parameters.empty()?"No editable CLAP parameters":"Choose a CLAP parameter, enter its native value, then Apply",dontSendNotification);
@@ -496,14 +501,14 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             status.setText("Cannot write editor request",dontSendNotification);return;
         }
         captureMetadata(false);sessionMode=mode;sessionPending=true;lastRequest=Time::getMillisecondCounterHiRes();
-        setBusy(true);status.setText("Measuring the open plugin…",dontSendNotification);
+        setBusy(true);status.setText("Measuring the open plugin...",dontSendNotification);
     }
     void timerCallback()override{
         if(!sessionRunning)return;
         auto meterError=sessionDir.getChildFile("meter_error");
         if(meterError.existsAsFile()){log.setText("Meter processing stopped: "+meterError.loadFileAsString(),false);meterError.deleteFile();driveMeters.setToggleState(false,dontSendNotification);}
         if(!sessionReady&&sessionDir.getChildFile("ready").existsAsFile()){
-            sessionReady=true;setBusy(true);status.setText("Plugin open — measuring…",dontSendNotification);
+            sessionReady=true;setBusy(true);status.setText("Plugin open - measuring...",dontSendNotification);
             requestSession();
         }
         auto response=sessionDir.getChildFile("response");
@@ -531,7 +536,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!sessionRunning)return;
         if(sessionDir.getChildFile("close").replaceWithText("close\n")){
             sessionClosing=true;autoRefresh.setToggleState(false,dontSendNotification);
-            status.setText("Closing editor after current measurement…",dontSendNotification);setBusy(true);
+            status.setText("Closing editor after current measurement...",dontSendNotification);setBusy(true);
         }
     }
     void editSelected(){
@@ -547,7 +552,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(isClap){appendPluginSettings(args);args.add("--save-state");args.add(file.getFullPathName());}else args.add(file.getFullPathName());
         sessionRunning=true;sessionReady=false;sessionPending=false;sessionClosing=false;lastRequest=0;editorFailure.clear();
         autoRefresh.setToggleState(true,dontSendNotification);
-        launch("Opening native plugin editor…",supervised(tool(),args,workflowTest?20000:600000),workflowTest?25000:605000,
+        launch("Opening native plugin editor...",supervised(tool(),args,workflowTest?20000:600000),workflowTest?25000:605000,
             [this,key,file,isClap](Result r){
                 auto wasReady=sessionReady;stopTimer();sessionRunning=false;sessionReady=false;sessionPending=false;sessionClosing=false;driveMeters.setToggleState(false,dontSendNotification);
                 autoRefresh.setToggleState(false,dontSendNotification);sessionDir.deleteRecursively();
@@ -560,7 +565,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     editorFailure=lines.isEmpty()?"editor exited with status "+String(r.code):lines[lines.size()-1].substring(0,180);
                     status.setText("Editor failed: "+editorFailure,dontSendNotification);
                     if(!wasReady&&!workflowTest){startMeasurement(false);return;}
-                }else status.setText(saved?"Plugin UI closed — settings retained":"Plugin UI closed — no state saved",dontSendNotification);
+                }else status.setText(saved?"Plugin UI closed - settings retained":"Plugin UI closed - no state saved",dontSendNotification);
                 refreshLayout();
             });
         startTimer(100);
@@ -577,7 +582,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         StringArray args{"--params",currentPath,String(types.getSelectedId()-1)};
         auto state=savedStates.find(key);if(state!=savedStates.end()&&state->second.existsAsFile()){args.add("--state");args.add(state->second.getFullPathName());}
         for(auto& [id,v]:proposed){args.add("--param");args.add(id);args.add(v);}
-        launch("Checking parameter change…",supervised(tool(),args,30000),35000,
+        launch("Checking parameter change...",supervised(tool(),args,30000),35000,
             [this,key,proposed=std::move(proposed),i,value](Result r){
                 if(r.code==0&&field(r.output,"params_end")=="1"){
                     overrides[key]=proposed;parameters[static_cast<std::size_t>(i)].value=value;clearResult();
@@ -601,7 +606,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }
         if(!ref)appendPluginSettings(args);
         int timeout=dyn?300000:sweep?120000:30000;
-        launch("Measuring in isolated worker…",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
+        launch("Measuring in isolated worker...",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
             [this,isLinear,sweep,dyn](Result r){
                 if(isLinear)handleResponse(std::move(r));
                 else if(dyn)handleDynamics(std::move(r));
@@ -641,9 +646,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto ratio=field(r.output,"alias_ratio").getDoubleValue();
             auto ambiguous=field(r.output,"alias_ambiguous");
             thd=String(ratio*100,6)+" %";tonePlot.setMode(8);
-            log.setText("Folded orders 2–20: candidate energy relative to fundamental. "+ambiguous+" ambiguous orders excluded. Labels show folded kHz. Not a pure alias/noise separation.",false);
+            log.setText("Folded orders 2-20: candidate energy relative to fundamental. "+ambiguous+" ambiguous orders excluded. Labels show folded kHz. Not a pure alias/noise separation.",false);
         }
-        status.setText(editorFailure.isEmpty()?"Measurement complete":"Measured without editor — "+editorFailure,dontSendNotification);repaint();
+        status.setText(editorFailure.isEmpty()?"Measurement complete":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
     }
     void launch(String label,StringArray args,int timeout,std::function<void(Result)> done) {
         if(busy)return;
@@ -662,7 +667,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     void scanTypes() {
         if(currentPath.isEmpty()||busy)return;
         types.clear(dontSendNotification);clearParams();clearResult();editorFailure.clear();
-        launch("Inspecting plugin in worker…",supervised(tool(),{"--scan",currentPath},30000),35000,
+        launch("Inspecting plugin in worker...",supervised(tool(),{"--scan",currentPath},30000),35000,
             [this](Result r){
                 log.setText(r.output,false);
                 if(r.code==0) {
@@ -693,7 +698,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void activatePath(const String& path){
         currentPath=path;types.clear(dontSendNotification);clearParams();clearResult();editorFailure.clear();
-        details.setText(File(currentPath).getFileNameWithoutExtension()+"  •  "+(clap()?"CLAP":"VST3"),dontSendNotification);
+        details.setText(File(currentPath).getFileNameWithoutExtension()+"  |  "+(clap()?"CLAP":"VST3"),dontSendNotification);
         details.setTooltip(currentPath);refreshLayout();setBusy(busy);scanTypes();
     }
     void selectedRowsChanged(int row)override{
@@ -723,11 +728,11 @@ public:
         setLookAndFeel(&theme);
         for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&advanced})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.1  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
-        heading.setText("PLUGIN LIBRARY",dontSendNotification);heading.setColour(Label::textColourId,accent);
+        sub.setText("0.1.2  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
-        search.setTextToShowWhenEmpty("Search plugins…",muted);search.onTextChange=[this]{rebuildLibrary();};
+        search.setTextToShowWhenEmpty("Search plugins...",muted);search.onTextChange=[this]{rebuildLibrary();};
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab})tab->setColour(TextButton::buttonOnColourId,Colour(0xff2c6960));
         linearTab.onClick=[this]{selectTab(2);};harmonicTab.onClick=[this]{selectTab(1);};scopeTab.onClick=[this]{selectTab(1,true);};
         dynamicsTab.onClick=[this]{selectTab(4);};aliasTab.onClick=[this]{selectTab(5);};sweepTab.onClick=[this]{selectTab(3);};
@@ -789,10 +794,10 @@ public:
         clearHold.onClick=[this]{plot.clearHold();};
         zoom.setClickingTogglesState(true);zoom.onClick=[this]{plot.setZoom(zoom.getToggleState());};
         discover.onClick=[this]{
-            launch("Discovering plugin files…",supervised("opa_discover",{},15000),20000,[this](Result r){
+            launch("Discovering plugin files...",supervised("opa_discover",{},15000),20000,[this](Result r){
                 if(r.code==0)for(auto& p:StringArray::fromLines(r.output))
                     if((p.endsWithIgnoreCase(".vst3")||p.endsWithIgnoreCase(".clap"))&&!allPaths.contains(p))allPaths.add(p);
-                rebuildLibrary();log.setText(r.output,false);status.setText(r.code==0?"Found "+String(allPaths.size())+" plugins — click one to open its interface":"Discovery failed (status "+String(r.code)+")",dontSendNotification);
+                rebuildLibrary();log.setText(r.output,false);status.setText(r.code==0?"Found "+String(allPaths.size())+" plugins - click one to open its interface":"Discovery failed (status "+String(r.code)+")",dontSendNotification);
             });
         };
         browse.onClick=[this]{
@@ -832,6 +837,12 @@ public:
         return -1;
     }
     bool canClose(){if(!busy)return true;status.setText("Close the plugin editor or let the active measurement finish first",dontSendNotification);return false;}
+    bool smokeStartup()const{
+        return gain==noValue&&thd==noValue&&thdn==noValue&&latency==noValue&&frequency==noValue&&
+            noValue.length()==1&&noValue[0]==0x2014&&heading.getText()=="PLUGIN LIBRARY (0)"&&
+            formatHz(48000)=="48 kHz"&&formatHz(44100)=="44.1 kHz"&&
+            formatHz(9999.76)=="10 kHz"&&formatHz(10000.24)=="10 kHz"&&formatHz(12345)=="12.35 kHz";
+    }
     bool smokeAlias(Result r){
         analysis.setSelectedId(5,dontSendNotification);updateView();
         auto done=field(r.output,"alias_end")=="1";handleMeasurement(std::move(r));
@@ -916,7 +927,7 @@ class Window final:public DocumentWindow{
 public:
     Window():DocumentWindow("OpenPluginAnalyzer",bg,DocumentWindow::allButtons){
         setUsingNativeTitleBar(true);setContentOwned(new MainView(),true);
-        setResizable(true,true);setResizeLimits(1000,640,2400,1600);centreWithSize(1200,760);setVisible(true);
+        setResizable(true,true);setResizeLimits(1000,640,32768,32768);centreWithSize(1200,760);setVisible(true);setFullScreen(true);
     }
     void closeButtonPressed()override{if(auto* view=dynamic_cast<MainView*>(getContentComponent());view&&view->canClose())JUCEApplication::getInstance()->systemRequestedQuit();}
 };
@@ -925,18 +936,18 @@ class App final:public JUCEApplication,private Timer{
     void timerCallback()override{
         auto* view=window?dynamic_cast<MainView*>(window->getContentComponent()):nullptr;
         int result=view?view->workflowTestResult():1;
-        if(result<0)return;stopTimer();setApplicationReturnValue(result);quit();
+        if(result<0)return;stopTimer();setApplicationReturnValue(result==0&&window&&window->isFullScreen()?0:1);quit();
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.1";}
+    const String getApplicationVersion()override{return "0.1.2";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
-            {MainView view;view.setSize(1200,800);auto image=view.createComponentSnapshot(view.getLocalBounds());
+            {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup();auto image=view.createComponentSnapshot(view.getLocalBounds());
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
-             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000)))setApplicationReturnValue(1);}
+             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000)))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();
