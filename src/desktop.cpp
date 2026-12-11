@@ -81,6 +81,8 @@ public:
     void setData(std::vector<PlotPoint> p){data=std::move(p);cursorHz=0;repaint();}
     void clear(){data.clear();cursorHz=0;repaint();}
     bool hasData()const{return !data.empty();}
+    double magnitudeSpan()const{if(data.empty())return 0;auto limits=std::minmax_element(data.begin(),data.end(),[](auto& a,auto& b){return a.db<b.db;});return limits.second->db-limits.first->db;}
+    double heldMagnitudeSpan()const{if(overlays.empty()||overlays.front().points.empty())return 0;auto& points=overlays.front().points;auto limits=std::minmax_element(points.begin(),points.end(),[](auto& a,auto& b){return a.db<b.db;});return limits.second->db-limits.first->db;}
     void setMode(int m){mode=m;repaint();}
     void setZoom(bool z){if(z)range(2,4);else range(std::log10(20.),std::log10(20000.));}
     void hold(String name){if(data.empty())return;if(overlays.size()==5)overlays.erase(overlays.begin());overlays.push_back({std::move(name),data});repaint();}
@@ -380,7 +382,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         editStage.setButtonText(stageEditing?"Show stage UI":"Edit selected stage");
         compareChains.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
         chainChoice.setEnabled(!busy);stageChoice.setEnabled(!busy&&!stages.empty());
-        if(analysis.getSelectedId()==8)measure.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
+        if(analysis.getSelectedId()==8||(chainsOpen&&linear()&&!sessionRunning))measure.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
     }
     void addChainStage(){
         if(busy||types.getSelectedId()<=0)return;
@@ -432,7 +434,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         autoRefresh.setToggleState(false,dontSendNotification);invalidateChainResult();
         launch("Opening "+stageEditorTitle+"...",supervised(isClap?"opa_clap_probe":"opa_probe",args,workflowTest?20000:600000),workflowTest?25000:605000,
             [this,chain,index,file](Result r){
-                auto wasReady=sessionReady;
+                auto wasReady=sessionReady||sessionDir.getChildFile("ready").existsAsFile();
                 stopTimer();sessionRunning=false;sessionReady=false;sessionPending=false;sessionClosing=false;stageEditing=false;
                 driveMeters.setToggleState(false,dontSendNotification);autoRefresh.setToggleState(false,dontSendNotification);sessionDir.deleteRecursively();
                 auto& target=chains[chain][index];
@@ -598,7 +600,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!sessionPending);
         }
         refreshChain();
-        if(stageEditing){measure.setEnabled(false);autoRefresh.setEnabled(false);editPlugin.setEnabled(false);}
+        if(stageEditing){measure.setEnabled(false);autoRefresh.setEnabled(false);editPlugin.setEnabled(false);for(auto* c:{&rate,&block,&fftSize,&level,&toneFrequency})c->setEnabled(false);}
         if(chainsOpen&&linear()&&!sessionRunning){measure.setButtonText("Measure chains");measure.setEnabled(!b&&(!chains[0].empty()||!chains[1].empty()));}
         else measure.setButtonText(analysis.getSelectedId()==8?"Null test":"Measure plugin");
         if(analysis.getSelectedId()==8){measure.setEnabled(!b&&(!chains[0].empty()||!chains[1].empty()));reference.setEnabled(false);}
@@ -1202,7 +1204,7 @@ public:
         addPath(plugin);list.selectRow(paths.indexOf(plugin));
     }
     int workflowTestResult(){
-        if(Time::getMillisecondCounterHiRes()-testStarted>65000)return 1;
+        if(Time::getMillisecondCounterHiRes()-testStarted>95000)return 1;
         if(testPhase==0&&sessionReady&&valid&&!sessionPending){
             if(!plot.hasData()||frequency!="48 kHz"||!gain.startsWith("-6.021")||
                sourceLabel.getText().containsIgnoreCase("internal reference")||!measure.isEnabled())return 1;
@@ -1231,7 +1233,29 @@ public:
         }
         if(testPhase==4&&!busy){
             auto image=createComponentSnapshot(getLocalBounds());
-            return valid&&nullResult&&nullResult->raw.perfect&&nullResult->selected.perfect&&!image.isNull()?0:1;
+            if(!valid||!nullResult||!nullResult->raw.perfect||!nullResult->selected.perfect||image.isNull())return 1;
+            // Configure B's first reference stage through its actual worker state API.
+            auto& stage=chains[1][0];auto original=chains[0][0].state.loadFileAsString();
+            bool isClap=stage.path.endsWithIgnoreCase(".clap");
+            StringArray args=isClap?StringArray{"--save-clap-state",stage.path,String(stage.index),"--state",stage.state.getFullPathName(),"--param","8","0.5","--save-state",stage.state.getFullPathName()}:
+                StringArray{"--set-vst3-param",stage.path,String(stage.index),stage.state.getFullPathName(),"1","0.5"};
+            auto result=runWorker(supervised(isClap?"opa_clap_probe":"opa_probe",args,15000),20000);
+            if(result.code!=0||chains[0][0].state==stage.state||chains[0][0].state.loadFileAsString()!=original)return 1;
+            nullRepeat.setToggleState(false,dontSendNotification);chainChoice.setSelectedId(2,dontSendNotification);refreshChain();stageChoice.setSelectedId(1,dontSendNotification);
+            testPhase=5;editChainStage();
+        }
+        if(testPhase==5&&stageEditing&&sessionReady){testPhase=6;closeSession();}
+        if(testPhase==5&&!busy)return 1;
+        if(testPhase==6&&!busy){
+            if(chains[1][0].stateFailed||chains[1][0].revision!=2||chains[0][0].revision!=1)return 1;
+            testPhase=7;compareBoth();
+        }
+        if(testPhase==7&&!busy){
+            if(!valid||plot.magnitudeSpan()<3.||plot.heldMagnitudeSpan()>.01)return 1;
+            selectTab(8);testPhase=8;startNull();
+        }
+        if(testPhase==8&&!busy){
+            return valid&&nullResult&&!nullResult->raw.perfect&&!nullResult->aligned.perfect?0:1;
         }
         if(testPhase==0&&!busy&&!sessionRunning)return 1;
         return -1;
