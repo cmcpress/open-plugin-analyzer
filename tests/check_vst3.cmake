@@ -105,3 +105,14 @@ execute_process(COMMAND "${PROBE}" --chain-vst3 48000 127 4096 -18 1000 --stage 
 if(NOT "${code}" STREQUAL "0" OR NOT out MATCHES "response_end=1" OR NOT out MATCHES "point=[0-9.]+,-12[.]041[0-9]+,")
   message(FATAL_ERROR "Serial chain gain mismatch: ${code}; ${err}")
 endif()
+
+execute_process(COMMAND "${PROBE}" --vst3 "${PLUGIN}" 0 48000 127 4096 -6 1000 hammerstein
+  RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
+if(NOT "${code}" STREQUAL "0" OR NOT out MATCHES "hammerstein_end=1" OR NOT out MATCHES "kernel=1,[0-9.]+,-6[.]020")
+  message(FATAL_ERROR "Hammerstein reference failed: ${code}; ${err}")
+endif()
+execute_process(COMMAND "${PROBE}" --vst3 "${PLUGIN}" 0 48000 512 4096 -18 1000 performance
+  RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
+if(NOT "${code}" STREQUAL "0" OR NOT out MATCHES "performance_end=1" OR NOT out MATCHES "perf_block=1,")
+  message(FATAL_ERROR "Performance reference failed: ${code}; ${err}")
+endif()
