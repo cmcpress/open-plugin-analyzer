@@ -9,10 +9,10 @@
 #include <string>
 #include <vector>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
-    if(args.size()!=4)throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs");
+    if(args.size()<4||args.size()>6)throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep]");
     auto number=[](const std::string& s){
         std::size_t used=0;auto v=std::stod(s,&used);
         if(used!=s.size()||!std::isfinite(v))throw std::invalid_argument("Invalid numeric argument");
@@ -25,14 +25,31 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     };
     auto rate=number(args[0]),db=number(args[3]);
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
-    return {{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20)};
+    auto hz=args.size()>=5?number(args[4]):1000;
+    if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
+    if(args.size()==6&&args[5]!="sweep")throw std::invalid_argument("Unknown measurement option");
+    return {{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz,args.size()==6};
 }
 inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s) {
     std::cout<<std::fixed<<std::setprecision(8);
     if(!linear){
-        auto r=measureTone(p,s.spec,1000,s.peak,s.fftSize);
-        std::cout<<"frequency_hz="<<r.frequencyHz<<"\ngain_db="<<r.gainDb
-                 <<"\nthd_ratio="<<r.thdRatio<<"\nlatency_samples="<<r.latencySamples<<"\n";
+        if(s.sweep){
+            std::cout<<"sweep_version=1\n";
+            for(int db=-60;db<=0;db+=5){
+                auto r=measureHarmonics(p,s.spec,s.frequency,std::pow(10.0,db/20.0),s.fftSize);
+                std::cout<<"sweep="<<db<<','<<r.tone.thdRatio<<','<<r.thdnRatio<<','<<r.tone.gainDb<<'\n';
+            }
+            std::cout<<"sweep_end=1\n";return;
+        }
+        auto r=measureHarmonics(p,s.spec,s.frequency,s.peak,s.fftSize);
+        std::cout<<"frequency_hz="<<r.tone.frequencyHz<<"\ngain_db="<<r.tone.gainDb
+                 <<"\nthd_ratio="<<r.tone.thdRatio<<"\nthdn_ratio="<<r.thdnRatio
+                 <<"\nresidual_ratio="<<r.residualRatio<<"\ndc="<<r.dc
+                 <<"\nlatency_samples="<<r.tone.latencySamples<<"\ntone_version=1\n";
+        for(auto& h:r.harmonics)std::cout<<"harmonic="<<h.order<<','<<h.hz<<','<<h.dbfs<<','<<h.dbc<<'\n';
+        for(auto& q:r.spectrum)std::cout<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
+        for(auto& q:r.waveform)std::cout<<"wave="<<q.milliseconds<<','<<q.input<<','<<q.output<<'\n';
+        std::cout<<"tone_end=1\n";
         return;
     }
     auto r=measureResponse(p,s.spec,s.peak,s.fftSize);
