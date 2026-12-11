@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/processor.hpp"
 #include "opa/probe_measurement.hpp"
+#include "opa/editor_session.hpp"
+#ifdef OPA_CLAP_GUI
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <clap/ext/gui.h>
+#include <clap/ext/timer-support.h>
+#include <map>
+#include <chrono>
+#include <functional>
+#endif
 #include <clap/clap.h>
 #include <clap/ext/audio-ports.h>
 #include <clap/ext/latency.h>
@@ -91,8 +100,34 @@ class ClapProcessor final : public opa::Processor {
     static bool CLAP_ABI isAudio(const clap_host_t* h) {
         auto& s=self(h);return std::this_thread::get_id()==s.main_&&s.audio_;
     }
+#ifdef OPA_CLAP_GUI
+    std::atomic_bool guiClosed_{false};
+    std::atomic<uint64_t> resize_{0};
+    struct TimerInfo { uint32_t period; std::chrono::steady_clock::time_point next; };
+    std::map<clap_id,TimerInfo> timers_;
+    clap_id nextTimer_=1;
+    static bool CLAP_ABI registerTimer(const clap_host_t* h,uint32_t ms,clap_id* id){
+        if(!id||!ms||!isMain(h))return false;
+        auto& s=self(h);if(s.timers_.size()>=128)return false;
+        *id=s.nextTimer_++;s.timers_[*id]={ms,std::chrono::steady_clock::now()+std::chrono::milliseconds(ms)};return true;
+    }
+    static bool CLAP_ABI unregisterTimer(const clap_host_t* h,clap_id id){return isMain(h)&&self(h).timers_.erase(id)>0;}
+    static void CLAP_ABI hintsChanged(const clap_host_t*){}
+    static bool CLAP_ABI resizeGui(const clap_host_t* h,uint32_t w,uint32_t height){
+        if(!w||!height||w>4096||height>4096)return false;
+        self(h).resize_.store((static_cast<uint64_t>(w)<<32)|height);return true;
+    }
+    static bool CLAP_ABI showHide(const clap_host_t*){return false;}
+    static void CLAP_ABI closedGui(const clap_host_t* h,bool){self(h).guiClosed_.store(true);}
+#endif
     static const void* CLAP_ABI extension(const clap_host_t*,const char* id) {
         static const clap_host_thread_check_t tc{isMain,isAudio};
+#ifdef OPA_CLAP_GUI
+        static const clap_host_gui_t gui{hintsChanged,resizeGui,showHide,showHide,closedGui};
+        static const clap_host_timer_support_t timers{registerTimer,unregisterTimer};
+        if(std::strcmp(id,CLAP_EXT_GUI)==0)return &gui;
+        if(std::strcmp(id,CLAP_EXT_TIMER_SUPPORT)==0)return &timers;
+#endif
         return std::strcmp(id,CLAP_EXT_THREAD_CHECK)==0?&tc:nullptr;
     }
     static void CLAP_ABI requestRestart(const clap_host_t* h){self(h).restart_.store(true);}
@@ -124,6 +159,20 @@ public:
         }catch(...){destroy();throw;}
     }
     ~ClapProcessor() override{destroy();}
+#ifdef OPA_CLAP_GUI
+    const clap_plugin_t* native()const{return plugin_;}
+    bool guiClosed()const{return guiClosed_.load();}
+    uint64_t takeResize(){return resize_.exchange(0);}
+    void pumpGui(){
+        // Service callbacks and timers on the GUI/main thread.
+        service();
+        auto* ext=static_cast<const clap_plugin_timer_support_t*>(plugin_->get_extension(plugin_,CLAP_EXT_TIMER_SUPPORT));
+        if(!ext)return;
+        auto now=std::chrono::steady_clock::now();std::vector<clap_id> due;
+        for(auto& [id,t]:timers_)if(t.next<=now){t.next=now+std::chrono::milliseconds(t.period);due.push_back(id);}
+        for(auto id:due)if(timers_.contains(id))ext->on_timer(plugin_,id);
+    }
+#endif
     const clap_plugin_params_t* params()const{
         return static_cast<const clap_plugin_params_t*>(plugin_->get_extension(plugin_,CLAP_EXT_PARAMS));
     }
@@ -215,6 +264,67 @@ public:
         steady_+=static_cast<int64_t>(block.size());service();
     }
 };
+#ifdef OPA_CLAP_GUI
+class ClapWindow final:public juce::DocumentWindow {
+public:
+    bool closed=false;
+    explicit ClapWindow(const juce::String& name):DocumentWindow(name,juce::Colour(0xff20252d),closeButton){
+        setUsingNativeTitleBar(true);setContentOwned(new juce::Component(),true);setResizable(false,false);
+    }
+    void closeButtonPressed()override{closed=true;}
+};
+class ClapGuiSession final:private juce::Timer {
+    ClapProcessor& p_;opa::EditorSession& session_;
+    const clap_plugin_gui_t* gui_;
+    std::unique_ptr<ClapWindow> window_;
+    bool created_=false;
+    bool failed_=false;
+    void timerCallback()override{
+        try{
+            p_.pumpGui();
+            if(window_){auto size=p_.takeResize();if(size)window_->setContentComponentSize(static_cast<int>(size>>32),static_cast<int>(size&0xffffffff));}
+            if(!p_.guiClosed()&&(!window_||!window_->closed)&&session_.tick(p_))return;
+        }catch(const std::exception& e){failed_=true;std::cerr<<e.what()<<'\n';}
+        stopTimer();juce::MessageManager::getInstance()->stopDispatchLoop();
+    }
+public:
+    ClapGuiSession(ClapProcessor& p,opa::EditorSession& session):p_(p),session_(session),
+        gui_(static_cast<const clap_plugin_gui_t*>(p.native()->get_extension(p.native(),CLAP_EXT_GUI))){
+        if(!gui_)throw std::runtime_error("Plugin has no native CLAP GUI; use parameter controls");
+#if JUCE_WINDOWS
+        const char* api=CLAP_WINDOW_API_WIN32;
+#else
+        const char* api=CLAP_WINDOW_API_X11;
+#endif
+        auto* plugin=p_.native();
+        bool floating=!gui_->is_api_supported(plugin,api,false);
+        if(floating&&!gui_->is_api_supported(plugin,api,true))throw std::runtime_error("Native window API unsupported");
+        if(!gui_->create(plugin,api,floating))throw std::runtime_error("CLAP GUI creation failed");
+        created_=true;
+        try{
+            if(floating)gui_->suggest_title(plugin,plugin->desc->name);
+            else{
+                uint32_t w=0,h=0;
+                if(!gui_->get_size(plugin,&w,&h)||!w||!h||w>4096||h>4096)throw std::runtime_error("Invalid native editor size");
+                window_=std::make_unique<ClapWindow>(juce::String::fromUTF8(plugin->desc->name));
+                window_->setContentComponentSize(static_cast<int>(w),static_cast<int>(h));
+                window_->centreWithSize(window_->getWidth(),window_->getHeight());window_->setVisible(true);
+                clap_window_t parent{};parent.api=api;
+#if JUCE_WINDOWS
+                parent.win32=window_->getWindowHandle();
+#else
+                parent.x11=static_cast<clap_xwnd>(reinterpret_cast<std::uintptr_t>(window_->getWindowHandle()));
+#endif
+                if(!gui_->set_parent(plugin,&parent))throw std::runtime_error("CLAP GUI parent rejected");
+            }
+            if(!gui_->show(plugin))throw std::runtime_error("CLAP GUI show failed");
+            session_.ready();startTimer(20);
+        }catch(...){gui_->destroy(plugin);created_=false;throw;}
+    }
+    ~ClapGuiSession()override{stopTimer();if(created_){if(!p_.guiClosed())gui_->hide(p_.native());gui_->destroy(p_.native());}}
+    bool failed()const{return failed_;}
+};
+#endif
 #ifdef _WIN32
 int wmain(int argc,wchar_t** argv)
 #else
@@ -224,7 +334,11 @@ int main(int argc,char** argv)
     try{
         if(argc<3){std::cerr<<"Usage: opa_clap_probe --scan PATH | --clap PATH [INDEX]\n";return 2;}
         auto mode=utf8(fs::path(argv[1]));
-        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params")throw std::invalid_argument("Unknown mode");
+        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params"&&mode!="--session-clap")throw std::invalid_argument("Unknown mode");
+#ifdef OPA_CLAP_GUI
+        std::unique_ptr<juce::ScopedJuceInitialiser_GUI> guiInit;
+        if(mode=="--session-clap")guiInit=std::make_unique<juce::ScopedJuceInitialiser_GUI>();
+#endif
         Module m{fs::path(argv[2])};
         auto count=m.factory->get_plugin_count(m.factory);
         if(mode=="--scan"){
@@ -239,7 +353,9 @@ int main(int argc,char** argv)
         if(!desc||!desc->id||!clap_version_is_compatible(desc->clap_version))throw std::runtime_error("Invalid descriptor");
         ClapProcessor p(m,desc->id);
         std::vector<std::string> options;
-        for(int i=4;i<argc;++i){
+        int firstOption=4;
+        if(mode=="--session-clap"){if(argc<5)throw std::invalid_argument("Missing session directory");firstOption=5;}
+        for(int i=firstOption;i<argc;++i){
             auto arg=utf8(fs::path(argv[i]));
             if(arg=="--param"){
                 if(i+2>=argc)throw std::invalid_argument("Expected parameter ID and value");
@@ -251,6 +367,15 @@ int main(int argc,char** argv)
             }else options.push_back(arg);
         }
         if(mode=="--params"){p.listParams();return 0;}
+        if(mode=="--session-clap"){
+#ifdef OPA_CLAP_GUI
+            opa::EditorSession session{fs::path(argv[4])};
+            ClapGuiSession window(p,session);
+            juce::MessageManager::getInstance()->runDispatchLoop();return window.failed()?1:0;
+#else
+            throw std::runtime_error("CLAP GUI requires desktop build");
+#endif
+        }
         opa::emitMeasurement(p,mode=="--linear-clap",opa::parseSettings(options));
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
