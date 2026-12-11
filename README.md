@@ -129,3 +129,6 @@ AU requires macOS; a future macOS host or remote macOS worker is needed.
 
 ## License
 AGPL-3.0-only. See LICENSE. CLAP SDK is MIT-licensed; see CLAP-LICENSE.txt. JUCE uses its own license; see JUCE-LICENSE.md in JUCE-enabled build artifacts. 
+
+### Linear measurement methods
+The desktop defaults to Stepped sine: up to 181 log-spaced, coherent fundamental measurements, with sustained settling at each frequency and a fixed input peak. Use Impulse (fast) for the original signed-impulse response and auto-refresh. Stepped sine is manual after the initial measurement because an offline sweep can take longer and block the native editor. It measures level-dependent fundamental response, not a guaranteed small-signal linear transfer for nonlinear or time-varying devices. Sparse unwrapped phase uses reported latency and can still be ambiguous for steep residual phase changes. Diagnostic logs record the method, plotted dB span and gain near 100 Hz, 1 kHz and 10 kHz. Test settings export identifies the method. CLI single-plugin linear commands accept the optional steady argument; chain commands --steady-chain-vst3 and --steady-chain-clap use the same technique.

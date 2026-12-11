@@ -43,11 +43,13 @@ class Vst3Processor final : public opa::Processor {
     std::unique_ptr<juce::AudioPluginInstance> instance_;
     juce::AudioBuffer<float> buffer_;
     bool prepared_=false;
+    opa::ProcessSpec preparedSpec_{};
 public:
     explicit Vst3Processor(std::unique_ptr<juce::AudioPluginInstance> instance):instance_(std::move(instance)){}
     ~Vst3Processor() override { if(prepared_) instance_->releaseResources(); }
     void prepare(opa::ProcessSpec spec) override {
-        if(prepared_) {instance_->releaseResources();prepared_=false;}
+        if(prepared_&&spec.sampleRate==preparedSpec_.sampleRate&&spec.blockSize==preparedSpec_.blockSize)return;
+        if(prepared_) {flushEditorChanges();instance_->releaseResources();prepared_=false;}
         auto layout=instance_->getBusesLayout();
         if(layout.inputBuses.isEmpty()||layout.outputBuses.isEmpty())
             throw std::runtime_error("Audio effect with input and output required");
@@ -64,11 +66,11 @@ public:
         instance_->setNonRealtime(true);
         instance_->setProcessingPrecision(juce::AudioProcessor::singlePrecision);
         buffer_.setSize(std::max(instance_->getTotalNumInputChannels(),instance_->getTotalNumOutputChannels()),static_cast<int>(spec.blockSize));
-        instance_->prepareToPlay(spec.sampleRate,static_cast<int>(spec.blockSize));prepared_=true;
+        instance_->prepareToPlay(spec.sampleRate,static_cast<int>(spec.blockSize));prepared_=true;preparedSpec_=spec;
     }
     juce::AudioPluginInstance& instance(){return *instance_;}
     void flushEditorChanges(){if(prepared_){std::vector<double> silence(static_cast<std::size_t>(std::max(1,buffer_.getNumSamples())));process(silence);}}
-    void reset() override {instance_->reset();}
+    void reset() override {flushEditorChanges();instance_->reset();}
     std::size_t latency() const override {return static_cast<std::size_t>(std::max(0,instance_->getLatencySamples()));}
     void process(std::span<double> block) override {
         buffer_.setSize(buffer_.getNumChannels(),static_cast<int>(block.size()),false,false,true);
@@ -123,13 +125,14 @@ int main(int argc,char** argv)
             opa::emitMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())));return 0;
         }
 #ifdef OPA_WITH_VST3
-        if(mode=="--chain-vst3"||mode=="--capture-vst3"){
+        if(mode=="--chain-vst3"||mode=="--steady-chain-vst3"||mode=="--capture-vst3"){
             bool capture=mode=="--capture-vst3";std::size_t first=capture?8:6;
             if(a.size()<first||(a.size()-first)%5!=0||(a.size()-first)/5>6)throw std::invalid_argument("Expected rate block fft dBFS frequency followed by --stage path index state|- bypass");
             juce::ScopedJuceInitialiser_GUI gui;
             juce::AudioPluginFormatManager manager;
             auto* format=new juce::VST3PluginFormat();manager.addFormat(format);
             auto settings=opa::parseSettings(std::vector<std::string>(a.begin()+1,a.begin()+6));
+            settings.steady=mode=="--steady-chain-vst3";
             opa::SerialChain chain;
             for(std::size_t i=first;i<a.size();i+=5){
                 if(a[i]!="--stage"||(a[i+4]!="0"&&a[i+4]!="1"))throw std::invalid_argument("Invalid chain stage");

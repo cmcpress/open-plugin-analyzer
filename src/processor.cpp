@@ -157,4 +157,55 @@ ResponseResult measureResponse(Processor& p,ProcessSpec spec,double inputPeak,st
     }
     return r;
 }
+
+ResponseResult measureSteadyResponse(Processor& p,ProcessSpec spec,double peak){
+    if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||
+       spec.blockSize==0||spec.blockSize>65536||!std::isfinite(peak)||peak<=0||peak>1)
+        throw std::invalid_argument("Invalid steady response settings");
+    p.prepare(spec);p.reset();
+    auto latency=p.latency();
+    if(latency>static_cast<std::size_t>(spec.sampleRate*10))throw std::runtime_error("Excessive latency");
+    ResponseResult result{latency,{}};
+    const double upper=std::min(20000.,.48*spec.sampleRate);
+    std::vector<double> block(spec.blockSize);
+    auto rounded=[&](double samples){return static_cast<std::size_t>(std::ceil(samples/spec.blockSize))*spec.blockSize;};
+    double prev=0,unwrapped=0,lastHz=0;
+    for(int i=0;i<=180;++i){
+        double target=20*std::pow(upper/20.,i/180.);
+        // Coherent integer-cycle capture with >=12 cycles and >=100 ms.
+        auto n=rounded(std::max(.1,12/target)*spec.sampleRate);
+        auto cycles=static_cast<std::size_t>(std::llround(target*n/spec.sampleRate));
+        auto hz=spec.sampleRate*cycles/n;
+        if(hz<=lastHz||hz>=spec.sampleRate/2)continue;
+        auto w=2*std::numbers::pi*cycles/n;
+        auto settle=rounded((std::max(i==0?1.:.25,12/hz))*spec.sampleRate+latency);
+        // Maintain a steady tone through settling and capture. Do not reinitialize between tones.
+        double re=0,im=0;
+        for(std::size_t offset=0;offset<settle+n;offset+=spec.blockSize){
+            for(std::size_t j=0;j<spec.blockSize;++j){
+                double theta=w*static_cast<double>((offset+j)%n);
+                block[j]=peak*std::sin(theta);
+            }
+            p.process(block);
+            for(std::size_t j=0;j<spec.blockSize;++j){
+                if(!std::isfinite(block[j]))throw std::runtime_error("Non-finite stepped-sine output");
+                if(offset+j>=settle){
+                    double theta=w*static_cast<double>((offset+j)%n);
+                    re+=block[j]*std::sin(theta);im+=block[j]*std::cos(theta);
+                }
+            }
+        }
+        if(p.latency()!=latency)throw std::runtime_error("Latency changed during stepped-sine response");
+        double db=20*std::log10(std::max(1e-12,2*std::hypot(re,im)/(peak*n)));
+        double phase=std::atan2(im,re)*180/std::numbers::pi;
+        // Remove known integer delay before sparse phase unwrapping, then restore it.
+        double delayPhase=360*hz*latency/spec.sampleRate;
+        double compensated=std::remainder(phase+delayPhase,360.);
+        if(result.points.empty())unwrapped=compensated;
+        else unwrapped+=std::remainder(compensated-prev,360.);
+        prev=compensated;lastHz=hz;
+        result.points.push_back({hz,db,phase,unwrapped-delayPhase});
+    }
+    return result;
+}
 }

@@ -57,6 +57,8 @@ struct ResponseResult { std::size_t latencySamples; std::vector<ResponsePoint> p
 // Difference of positive and negative impulses, after equal silence warmup.
 // Raw phase includes reported latency; response is exact for time-invariant linear effects.
 ResponseResult measureResponse(Processor&, ProcessSpec, double inputPeak, std::size_t fftSize=65536);
+// Stepped coherent tones with continuous settling; measures fundamental response at the chosen peak.
+ResponseResult measureSteadyResponse(Processor&,ProcessSpec,double inputPeak);
 struct PerformanceResult {
     double prepareMs=0,meanUs=0,p95Us=0,maxUs=0,deadlinePercent=0,realtimeFactor=0;
     std::size_t latencySamples=0;
