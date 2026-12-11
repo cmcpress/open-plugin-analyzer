@@ -10,6 +10,33 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <algorithm>
 #include <memory>
+static juce::File stateFile(const std::string& path){
+    return juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(path.c_str()));
+}
+static void loadState(juce::AudioPluginInstance& plugin,const juce::File& file){
+    if(!file.existsAsFile())return;
+    juce::MemoryBlock bytes;
+    if(file.getSize()>64*1024*1024||!file.loadFileAsData(bytes))throw std::runtime_error("Cannot read plugin state");
+    if(bytes.getSize())plugin.setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+}
+static void saveState(juce::AudioPluginInstance& plugin,const juce::File& file){
+    juce::MemoryBlock bytes;plugin.getStateInformation(bytes);
+    if(bytes.getSize()==0||bytes.getSize()>64*1024*1024||!file.replaceWithData(bytes.getData(),bytes.getSize()))
+        throw std::runtime_error("Cannot save plugin state");
+}
+class EditorWindow final : public juce::DocumentWindow {
+public:
+    explicit EditorWindow(juce::AudioPluginInstance& plugin)
+        :DocumentWindow(plugin.getName(),juce::Colour(0xff20252d),juce::DocumentWindow::closeButton){
+        auto* editor=plugin.createEditorIfNeeded();
+        if(!editor)editor=new juce::GenericAudioProcessorEditor(plugin);
+        setUsingNativeTitleBar(true);setContentOwned(editor,true);
+        setResizable(editor->isResizable(),false);
+        centreWithSize(juce::jmax(320,editor->getWidth()),juce::jmax(160,editor->getHeight()));
+        setVisible(true);
+    }
+    void closeButtonPressed()override{setVisible(false);juce::MessageManager::getInstance()->stopDispatchLoop();}
+};
 class Vst3Processor final : public opa::Processor {
     std::unique_ptr<juce::AudioPluginInstance> instance_;
     juce::AudioBuffer<float> buffer_;
@@ -81,7 +108,7 @@ int main(int argc,char** argv)
             opa::emitMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())));return 0;
         }
 #ifdef OPA_WITH_VST3
-        if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3")) {
+        if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3"||mode=="--edit-vst3"||mode=="--edit-vst3-smoke"||mode=="--set-vst3-param")) {
             juce::ScopedJuceInitialiser_GUI gui;
             juce::AudioPluginFormatManager manager;
             auto* format=new juce::VST3PluginFormat();
@@ -96,10 +123,48 @@ int main(int argc,char** argv)
             }
             int index=a.size()>=3?std::stoi(a[2]):0;
             if(index<0||index>=types.size())throw std::runtime_error("Plugin index out of range");
-            auto settings=opa::parseSettings(a.size()>3?std::vector<std::string>(a.begin()+3,a.end()):std::vector<std::string>{});
+            bool editing=mode=="--edit-vst3"||mode=="--edit-vst3-smoke",setting=mode=="--set-vst3-param";
+            std::vector<std::string> options;
+            std::string state;
+            if(editing||setting){
+                if(a.size()!=(editing?4:6))throw std::invalid_argument("Expected plugin, index, state path and optionally parameter index/value");
+                state=a[3];
+            }else{
+                for(std::size_t i=3;i<a.size();++i){
+                    if(a[i]=="--state"){
+                        if(++i>=a.size()||!state.empty())throw std::invalid_argument("Invalid state option");
+                        state=a[i];
+                    }else options.push_back(a[i]);
+                }
+            }
+            auto settings=opa::parseSettings(options);
             juce::String error;
             auto instance=manager.createPluginInstance(*types[index],settings.spec.sampleRate,static_cast<int>(settings.spec.blockSize),error);
             if(!instance)throw std::runtime_error(error.toStdString());
+            if(!state.empty()){
+                if(!editing&&!setting&&!stateFile(state).existsAsFile())throw std::runtime_error("Requested plugin state missing");
+                loadState(*instance,stateFile(state));
+            }
+            if(editing){
+                {EditorWindow window(*instance);
+                 if(mode=="--edit-vst3-smoke")juce::Timer::callAfterDelay(150,[]{juce::MessageManager::getInstance()->stopDispatchLoop();});
+                 juce::MessageManager::getInstance()->runDispatchLoop();}
+                saveState(*instance,stateFile(state));std::cout<<"state_saved=1\n";return 0;
+            }
+            if(setting){
+                auto idx=std::stoi(a[4]);auto v=std::stod(a[5]);
+                auto& parameters=instance->getParameters();
+                if(idx<0||idx>=parameters.size()||!std::isfinite(v)||v<0||v>1)
+                    throw std::invalid_argument("Invalid normalized VST3 parameter");
+                auto* parameter=parameters[idx];parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost(static_cast<float>(v));parameter->endChangeGesture();
+                // VST3 parameter changes can be queued until the next processing block.
+                instance->setRateAndBufferSizeDetails(48000,512);
+                instance->prepareToPlay(48000,512);
+                juce::AudioBuffer<float> silence(juce::jmax(instance->getTotalNumInputChannels(),instance->getTotalNumOutputChannels()),512);
+                silence.clear();juce::MidiBuffer midi;instance->processBlock(silence,midi);instance->releaseResources();
+                saveState(*instance,stateFile(state));std::cout<<"state_saved=1\n";return 0;
+            }
             Vst3Processor p(std::move(instance));
             opa::emitMeasurement(p,mode=="--linear-vst3",settings);return 0;
         }

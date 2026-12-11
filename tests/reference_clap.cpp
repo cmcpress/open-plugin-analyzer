@@ -2,12 +2,15 @@
 #include <clap/clap.h>
 #include <clap/ext/audio-ports.h>
 #include <clap/ext/thread-check.h>
+#include <clap/ext/params.h>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 static const char* const features[]={CLAP_PLUGIN_FEATURE_AUDIO_EFFECT,CLAP_PLUGIN_FEATURE_STEREO,nullptr};
 static const clap_plugin_descriptor_t desc={CLAP_VERSION,"org.openpluginanalyzer.gain","OPA Reference CLAP Gain",
     "OpenPluginAnalyzer","https://github.com/cmcpress/open-plugin-analyzer","","","0.0.4","Fixed half-amplitude reference",features};
-struct State{clap_plugin_t plugin{};const clap_host_t* host=nullptr;const clap_host_thread_check_t* threads=nullptr;};
+struct State{clap_plugin_t plugin{};const clap_host_t* host=nullptr;const clap_host_thread_check_t* threads=nullptr;double gain=0.5;};
 static State& s(const clap_plugin_t* p){return *static_cast<State*>(p->plugin_data);}
 static bool CLAP_ABI init(const clap_plugin_t* p){
     auto& st=s(p);st.threads=static_cast<const clap_host_thread_check_t*>(st.host->get_extension(st.host,CLAP_EXT_THREAD_CHECK));
@@ -20,7 +23,7 @@ static bool CLAP_ABI start(const clap_plugin_t* p){return s(p).threads->is_audio
 static clap_process_status CLAP_ABI process(const clap_plugin_t* p,const clap_process_t* data){
     if(!s(p).threads->is_audio_thread(s(p).host)||data->audio_inputs_count!=1||data->audio_outputs_count!=1)return CLAP_PROCESS_ERROR;
     for(uint32_t c=0;c<2;++c)for(uint32_t i=0;i<data->frames_count;++i)
-        data->audio_outputs[0].data32[c][i]=data->audio_inputs[0].data32[c][i]*0.5f;
+        data->audio_outputs[0].data32[c][i]=data->audio_inputs[0].data32[c][i]*static_cast<float>(s(p).gain);
     return CLAP_PROCESS_CONTINUE;
 }
 static uint32_t CLAP_ABI portsCount(const clap_plugin_t*,bool){return 1;}
@@ -30,8 +33,28 @@ static bool CLAP_ABI portsGet(const clap_plugin_t*,uint32_t i,bool input,clap_au
     info->flags=CLAP_AUDIO_PORT_IS_MAIN;info->channel_count=2;info->port_type=CLAP_PORT_STEREO;
     info->in_place_pair=input?1:0;return true;
 }
+static uint32_t CLAP_ABI paramCount(const clap_plugin_t*){return 1;}
+static bool CLAP_ABI paramInfo(const clap_plugin_t*,uint32_t i,clap_param_info_t* info){
+    if(i)return false;
+    *info={};info->id=7;info->flags=CLAP_PARAM_IS_AUTOMATABLE;
+    std::strcpy(info->name,"Gain");info->min_value=0;info->max_value=1;info->default_value=.5;return true;
+}
+static bool CLAP_ABI paramValue(const clap_plugin_t* p,clap_id id,double* value){if(id!=7)return false;*value=s(p).gain;return true;}
+static bool CLAP_ABI toText(const clap_plugin_t*,clap_id id,double v,char* out,uint32_t size){return id==7&&size&&std::snprintf(out,size,"%.6f",v)>=0;}
+static bool CLAP_ABI fromText(const clap_plugin_t*,clap_id id,const char* text,double* v){if(id!=7)return false;char* end=nullptr;*v=std::strtod(text,&end);return end!=text&&*end==0;}
+static void CLAP_ABI flush(const clap_plugin_t* p,const clap_input_events_t* in,const clap_output_events_t*){
+    for(uint32_t i=0;i<in->size(in);++i){
+        auto* h=in->get(in,i);
+        if(h&&h->space_id==CLAP_CORE_EVENT_SPACE_ID&&h->type==CLAP_EVENT_PARAM_VALUE&&h->size>=sizeof(clap_event_param_value_t)){
+            auto* e=reinterpret_cast<const clap_event_param_value_t*>(h);
+            if(e->param_id==7&&e->value>=0&&e->value<=1)s(p).gain=e->value;
+        }
+    }
+}
 static const void* CLAP_ABI extension(const clap_plugin_t*,const char* id){
     static const clap_plugin_audio_ports_t ports{portsCount,portsGet};
+    static const clap_plugin_params_t params{paramCount,paramInfo,paramValue,toText,fromText,flush};
+    if(std::strcmp(id,CLAP_EXT_PARAMS)==0)return &params;
     return std::strcmp(id,CLAP_EXT_AUDIO_PORTS)==0?&ports:nullptr;
 }
 static uint32_t CLAP_ABI count(const clap_plugin_factory_t*){return 1;}

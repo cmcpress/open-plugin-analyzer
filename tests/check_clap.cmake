@@ -70,3 +70,21 @@ foreach(point IN LISTS points)
   endif()
 endforeach()
 message(STATUS "Reference dynamics verified")
+
+execute_process(COMMAND "${PROBE}" --params "${PLUGIN}" 0 --param 7 0.25
+  RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
+if(NOT "${code}" STREQUAL "0" OR NOT out MATCHES "params_end=1" OR NOT out MATCHES "0[.]25")
+  message(FATAL_ERROR "CLAP parameter edit failed: ${code}; ${out}; ${err}")
+endif()
+execute_process(COMMAND "${PROBE}" --clap "${PLUGIN}" 0 --param 7 0.25
+  RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
+string(REGEX MATCH "gain_db=(-?[0-9]+[.][0-9]+)" match "${out}")
+set(gain "${CMAKE_MATCH_1}")
+if(NOT "${code}" STREQUAL "0" OR NOT match OR gain LESS -12.0413 OR gain GREATER -12.0411)
+  message(FATAL_ERROR "CLAP changed parameter not applied: ${code}; ${gain}; ${err}")
+endif()
+execute_process(COMMAND "${PROBE}" --params "${PLUGIN}" 0 --param 7 2
+  RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
+if("${code}" STREQUAL "0")
+  message(FATAL_ERROR "Invalid CLAP parameter was accepted")
+endif()
