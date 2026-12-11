@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/processor.hpp"
+#include "opa/probe_measurement.hpp"
 #include <clap/clap.h>
 #include <clap/ext/audio-ports.h>
 #include <clap/ext/latency.h>
@@ -177,9 +178,9 @@ int main(int argc,char** argv)
 #endif
 {
     try{
-        if(argc<3||argc>4){std::cerr<<"Usage: opa_clap_probe --scan PATH | --clap PATH [INDEX]\n";return 2;}
+        if(argc<3||(argc!=3&&argc!=4&&argc!=8)){std::cerr<<"Usage: opa_clap_probe --scan PATH | --clap PATH [INDEX]\n";return 2;}
         auto mode=utf8(fs::path(argv[1]));
-        if(mode!="--scan"&&mode!="--clap")throw std::invalid_argument("Unknown mode");
+        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap")throw std::invalid_argument("Unknown mode");
         Module m{fs::path(argv[2])};
         auto count=m.factory->get_plugin_count(m.factory);
         if(mode=="--scan"){
@@ -188,13 +189,13 @@ int main(int argc,char** argv)
             return count?0:1;
         }
         std::size_t consumed=0;
-        auto index=argc==4?std::stoul(utf8(fs::path(argv[3])),&consumed):0;
-        if(index>=count||(argc==4&&consumed!=utf8(fs::path(argv[3])).size()))throw std::invalid_argument("Invalid plugin index");
+        auto index=argc>=4?std::stoul(utf8(fs::path(argv[3])),&consumed):0;
+        if(index>=count||(argc>=4&&consumed!=utf8(fs::path(argv[3])).size()))throw std::invalid_argument("Invalid plugin index");
         auto* desc=m.factory->get_plugin_descriptor(m.factory,static_cast<uint32_t>(index));
         if(!desc||!desc->id||!clap_version_is_compatible(desc->clap_version))throw std::runtime_error("Invalid descriptor");
         ClapProcessor p(m,desc->id);
-        auto r=opa::measureTone(p,{},1000,0.5);
-        std::cout<<std::fixed<<std::setprecision(8)<<"frequency_hz="<<r.frequencyHz
-            <<"\ngain_db="<<r.gainDb<<"\nthd_ratio="<<r.thdRatio<<"\nlatency_samples="<<r.latencySamples<<'\n';
+        std::vector<std::string> options;
+        for(int i=4;i<argc;++i)options.push_back(utf8(fs::path(argv[i])));
+        opa::emitMeasurement(p,mode=="--linear-clap",opa::parseSettings(options));
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
