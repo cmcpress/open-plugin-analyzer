@@ -2,6 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <span>
+#include <vector>
 namespace opa {
 struct ProcessSpec { double sampleRate=48000; std::size_t blockSize=512; };
 class Processor {
@@ -16,6 +17,11 @@ public:
 struct ToneResult { double frequencyHz; double gainDb; double thdRatio; std::size_t latencySamples; };
 ToneResult measureTone(Processor&, ProcessSpec, double requestedHz, double inputPeak,
                        std::size_t fftSize=65536, std::size_t harmonics=10);
+struct ResponsePoint { double hz, db, phaseDegrees, unwrappedDegrees; };
+struct ResponseResult { std::size_t latencySamples; std::vector<ResponsePoint> points; };
+// Difference of positive and negative impulses, after equal silence warmup.
+// Raw phase includes reported latency; response is exact for time-invariant linear effects.
+ResponseResult measureResponse(Processor&, ProcessSpec, double inputPeak, std::size_t fftSize=65536);
 class ReferenceGain final : public Processor {
     double gain_;
 public:
