@@ -1,12 +1,13 @@
 # OpenPluginAnalyzer (working name)
 
-Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, targeting C++20 and JUCE. This is a pre-alpha DSP and CI foundation (0.0.1), not the desktop plugin host yet.
+Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, written in C++20. This is a pre-alpha command-line project (0.0.2), not a desktop application yet.
 
 ## What exists
-- Dependency-free radix-2 FFT in double precision, coherent sine generation, calibrated peak amplitude and band-limited harmonic THD.
-- Command-line demonstration using a built-in soft clipper. No VST3, CLAP, AU, GUI, crash isolation or external plugin loading is implemented yet.
-- Accuracy tests against analytic sine, cubic and impulse results, DC/Nyquist normalization and invalid FFT length.
-- CI workflow builds on Ubuntu 22.04 and Windows Server 2022 and uploads staged command-line programs after tests pass. Windows 10 and Linux desktop compatibility remain to be verified.
+- Double-precision radix-2 FFT, coherent sine generation, calibrated peak amplitude and band-limited harmonic THD.
+- Framework-independent processor interface and continuous-tone measurements of gain, harmonic distortion and reported latency, using configurable sample rate, block size and FFT size internally.
+- Separate command-line probe process with a built-in reference gain processor. An optional JUCE 8.0.8 adapter scans an explicitly supplied VST3 binary or bundle and attempts to load and process the selected effect offline. VST3 compatibility is experimental until exercised with real plugins.
+- Tests for DSP accuracy, block-size independence and reference probe output.
+- GitHub Actions builds Windows and Linux binaries and runs tests.
 
 ## Build locally (optional)
 ```
@@ -15,15 +16,28 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 cmake --install build --config Release --prefix dist
 ```
-Run `dist/bin/opa` on Linux or `dist/bin/opa.exe` on Windows. In GitHub, visit Actions > Build and test > successful run > Artifacts to obtain the build output. This workflow does not automatically publish GitHub Releases.
+Set `-DOPA_WITH_VST3=ON` when configuring to fetch JUCE and enable VST3. This needs internet at build time and JUCE system dependencies, not at measurement time. See https://github.com/juce-framework/JUCE/tree/8.0.8.
+
+## Probe
+```
+opa_probe --reference
+opa_probe --scan /path/to/effect.vst3
+opa_probe --vst3 /path/to/effect.vst3 0
+```
+On Windows use opa_probe.exe. VST3 commands require the JUCE-enabled build. Quote paths containing spaces. The probe measures the left output from a mono tone duplicated across main input channels. It tries stereo then mono; sidechains, instruments, plugin editors and parameter control are not supported. The VST3 adapter currently processes float32, with float64 measurement math. The fixed 1 kHz request is adjusted to an exact FFT bin; the probe reports the actual frequency. One second of settling plus reported latency is discarded. Slow dynamics or modulation may require a future measurement mode. THD excludes noise and is not THD+N.
+
+The separate probe can be launched as a child process by a future GUI. Supervision, timeout, crash recovery, IPC and sandboxing are not implemented yet. Only load trusted plugin binaries; a separate process is not a security sandbox.
+
+## Downloads
+Visit Actions > Build and test > successful run > Artifacts. These are command-line builds, not installers. Windows Server build success does not establish Windows 10 desktop compatibility.
 
 ## Roadmap
-1. Introduce plugin worker IPC and crash-aware lifecycle with a reference test plugin.
-2. Integrate pinned JUCE dependency and VST3 hosting, then native CLAP adapter; implement scanning and editor windows.
-3. Add offline linear/phase response, harmonic and oscilloscope views; account for plugin latency, settling, block size and level.
-4. Add dynamics, aliasing and export; validate with real plugins and package desktop builds.
+1. Verify VST3 build and test with a bundled reference VST3; add supervised worker lifecycle and filesystem discovery.
+2. Native CLAP adapter; add scanning, parameters and editor windows.
+3. Desktop linear/phase response, harmonic and oscilloscope views.
+4. Dynamics, aliasing, export and packaging.
 
-AU requires macOS; a future macOS host or remote macOS worker is needed. Native Windows and Linux plugin binaries must match the target OS and architecture.
+AU requires macOS; a future macOS host or remote macOS worker is needed.
 
 ## License
-AGPL-3.0-only. See LICENSE. Third-party dependencies will have their own notices.
+AGPL-3.0-only. See LICENSE. JUCE uses its own license; see JUCE-LICENSE.md in JUCE-enabled build artifacts. 
