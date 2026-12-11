@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+foreach(mode IN ITEMS "argument with spaces" "crash" "hang")
+  if(mode STREQUAL "hang")
+    set(ms 200)
+    set(expected 124)
+  elseif(mode STREQUAL "crash")
+    set(ms 5000)
+    set(expected 37)
+  else()
+    set(ms 5000)
+    set(expected 0)
+  endif()
+  execute_process(COMMAND "${SUPERVISOR}" "${ms}" "${FIXTURE}" "${mode}"
+    RESULT_VARIABLE code TIMEOUT 12)
+  if(NOT "${code}" STREQUAL "${expected}")
+    message(FATAL_ERROR "Worker ${mode}: expected ${expected}, got ${code}")
+  endif()
+endforeach()
