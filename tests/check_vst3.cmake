@@ -116,3 +116,38 @@ execute_process(COMMAND "${PROBE}" --vst3 "${PLUGIN}" 0 48000 512 4096 -18 1000 
 if(NOT "${code}" STREQUAL "0" OR NOT out MATCHES "performance_end=1" OR NOT out MATCHES "perf_block=1,")
   message(FATAL_ERROR "Performance reference failed: ${code}; ${err}")
 endif()
+
+# The fixture deliberately omits Shape from opaque state. The host envelope must preserve it.
+set(eqstate "${CMAKE_CURRENT_BINARY_DIR}/opa-vst3-eq-roundtrip.state")
+file(REMOVE "${eqstate}")
+execute_process(COMMAND "${PROBE}" --set-vst3-param "${PLUGIN}" 0 "${eqstate}" 1 0.5
+  RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
+if(NOT "${code}" STREQUAL "0" OR NOT out MATCHES "state_saved=1" OR NOT out MATCHES "state_save_parameter=[^\n]*Shape[|]0[.]5")
+  message(FATAL_ERROR "EQ snapshot failed: ${code}; ${out}; ${err}")
+endif()
+execute_process(COMMAND "${PROBE}" --linear-vst3 "${PLUGIN}" 0 48000 512 16384 -18 --state "${eqstate}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE single ERROR_VARIABLE err TIMEOUT 30)
+string(REGEX MATCH "response_span_db=([0-9.]+)" match "${single}")
+if(NOT "${code}" STREQUAL "0" OR NOT match OR CMAKE_MATCH_1 LESS 6)
+  message(FATAL_ERROR "Restored single EQ unexpectedly flat: ${code}; ${err}; ${match}")
+endif()
+execute_process(COMMAND "${PROBE}" --chain-vst3 48000 512 16384 -18 1000 --stage "${PLUGIN}" 0 "${eqstate}" 0
+  RESULT_VARIABLE code OUTPUT_VARIABLE chain ERROR_VARIABLE err TIMEOUT 30)
+string(REGEX MATCHALL "point=[^\r\n]+" singlePoints "${single}")
+string(REGEX MATCHALL "point=[^\r\n]+" chainPoints "${chain}")
+if(NOT "${code}" STREQUAL "0" OR NOT singlePoints STREQUAL chainPoints)
+  message(FATAL_ERROR "Single and chain EQ response differ after state restore: ${code}; ${err}")
+endif()
+execute_process(COMMAND "${PROBE}" --edit-vst3-smoke "${PLUGIN}" 0 "${eqstate}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
+if(NOT "${code}" STREQUAL "0" OR NOT out MATCHES "state_saved=1")
+  message(FATAL_ERROR "Reopened EQ save failed: ${code}; ${err}")
+endif()
+execute_process(COMMAND "${PROBE}" --linear-vst3 "${PLUGIN}" 0 48000 512 16384 -18 --state "${eqstate}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE reopened ERROR_VARIABLE err TIMEOUT 30)
+string(REGEX MATCHALL "point=[^\r\n]+" reopenedPoints "${reopened}")
+if(NOT "${code}" STREQUAL "0" OR NOT singlePoints STREQUAL reopenedPoints)
+  message(FATAL_ERROR "EQ response changed after editor reopen/close: ${code}; ${err}")
+endif()
+file(REMOVE "${eqstate}")
+message(STATUS "VST3 incomplete opaque state, independent chain and editor round-trip verified")
