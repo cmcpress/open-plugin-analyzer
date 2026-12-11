@@ -111,35 +111,112 @@ public:
         }
     }
 };
+struct TonePlotPoint { double x,y,z=0,w=0; };
+class TonePlot final:public Component {
+    std::vector<TonePlotPoint> spectrum,harmonics,wave,sweep;
+    int mode=0;
+public:
+    void clear(){spectrum.clear();harmonics.clear();wave.clear();sweep.clear();repaint();}
+    void setMode(int m){mode=m;repaint();}
+    bool hasData()const{return !spectrum.empty()||!sweep.empty();}
+    void load(const String& output){
+        clear();
+        for(auto& line:StringArray::fromLines(output)){
+            auto key=line.upToFirstOccurrenceOf("=",false,false);
+            auto parts=StringArray::fromTokens(line.fromFirstOccurrenceOf("=",false,false),",","");
+            auto v=[&](int i){return parts[i].getDoubleValue();};
+            if(key=="spectrum"&&parts.size()==2&&v(0)>0)spectrum.push_back({v(0),v(1)});
+            else if(key=="harmonic"&&parts.size()==4)harmonics.push_back({v(0),v(3),v(1),v(2)});
+            else if(key=="wave"&&parts.size()==3)wave.push_back({v(0),v(1),v(2)});
+            else if(key=="sweep"&&parts.size()==4)sweep.push_back({v(0),v(1),v(2),v(3)});
+        }
+        repaint();
+    }
+    void paint(Graphics& g)override{
+        g.fillAll(panel);
+        auto r=getLocalBounds().toFloat().reduced(8).withTrimmedLeft(48).withTrimmedTop(22).withTrimmedBottom(26);
+        if(r.getWidth()<20||r.getHeight()<20)return;
+        bool isSpec=mode==0,isHarm=mode==1,isWave=mode==2,isTransfer=mode==3,isSweep=mode==4;
+        auto& points=isSpec?spectrum:isHarm?harmonics:isSweep?sweep:wave;
+        String heading=isSpec?"OUTPUT SPECTRUM (dBFS peak/bin)":isHarm?"HARMONICS (dBc)":isWave?"INPUT / OUTPUT WAVEFORM":isTransfer?"INPUT / OUTPUT TRANSFER (XY)":"DISTORTION VS INPUT LEVEL";
+        g.setColour(muted);g.setFont(12.0f);g.drawText(heading,10,0,getWidth()-20,20,Justification::centredLeft);
+        if(points.empty()){g.drawText("Run a matching analysis to display measured data",r.toNearestInt(),Justification::centred);return;}
+        double xl=isSpec?std::max(1.0,points.front().x):isHarm?0.5:isWave?0:isTransfer?-1:-60;
+        double xh=isSpec?points.back().x:isHarm?points.back().x+0.5:isWave?points.back().x:isTransfer?1:0;
+        double yl=isSpec?-150:isHarm?-150:isSweep?-150:-1;
+        double yh=isSpec?12:isHarm?6:isSweep?12:1;
+        if(isWave||isTransfer){
+            double max=1;for(auto& p:wave)max=std::max({max,std::abs(p.y),std::abs(p.z)});
+            yl=-max;yh=max;if(isTransfer){xl=-max;xh=max;}
+        }
+        auto x=[&](double v){return r.getX()+r.getWidth()*static_cast<float>(isSpec?std::log(v/xl)/std::log(xh/xl):(v-xl)/(xh-xl));};
+        auto y=[&](double v){return r.getBottom()-r.getHeight()*static_cast<float>((v-yl)/(yh-yl));};
+        auto db=[](double a){return 20*std::log10(std::max(1e-15,a));};
+        g.setFont(10.0f);
+        for(int i=0;i<=4;++i){
+            auto v=yl+(yh-yl)*i/4;auto py=y(v);
+            g.setColour(Colour(0xff37404a));g.drawHorizontalLine(static_cast<int>(py),r.getX(),r.getRight());
+            g.setColour(muted);g.drawText(String(v,isWave||isTransfer?2:0),0,static_cast<int>(py)-7,54,14,Justification::centredRight);
+        }
+        auto tick=[&](double f){
+            auto px=x(f);g.setColour(Colour(0xff37404a));g.drawVerticalLine(static_cast<int>(px),r.getY(),r.getBottom());
+            g.setColour(muted);String label=isSpec&&f>=1000?String(f/1000,0)+"k":String(f,isWave||isTransfer?2:0);
+            g.drawText(label,static_cast<int>(px)-25,static_cast<int>(r.getBottom())+1,50,15,Justification::centred);
+        };
+        if(isSpec){for(double f:{10.,20.,50.,100.,200.,500.,1000.,2000.,5000.,10000.,20000.,50000.,100000.})if(f>=xl&&f<=xh)tick(f);}
+        else if(isHarm){for(auto& p:points)tick(p.x);}
+        else for(int i=0;i<=4;++i)tick(xl+(xh-xl)*i/4);
+        {
+            Graphics::ScopedSaveState clip(g);g.reduceClipRegion(r.toNearestInt());
+            auto draw=[&](bool second,Colour c){
+                Path path;bool start=true;
+                for(auto& p:points){
+                    double xv=isTransfer?p.y:p.x;
+                    double v=isTransfer?p.z:isSweep?db(second?p.z:p.y):second?p.z:p.y;
+                    auto px=x(xv),py=y(std::clamp(v,yl,yh));
+                    if(start){path.startNewSubPath(px,py);start=false;}else path.lineTo(px,py);
+                }
+                g.setColour(c);g.strokePath(path,PathStrokeType(1.6f));
+            };
+            if(isHarm){for(auto& p:points){
+                g.setColour(p.x==1?accent:Colour(0xffe9ad65));
+                auto py=y(std::clamp(p.y,yl,yh));g.fillRect(x(p.x)-5,py,10.0f,r.getBottom()-py);
+            }}
+            else {draw(false,accent);if(isWave||isSweep)draw(true,Colour(0xffe9ad65));}
+        }
+        g.setColour(muted);g.drawText(isSpec?"Hz":isHarm?"Harmonic order":isWave?"ms  |  green: input  /  orange: output":isTransfer?"Input amplitude (linear)":"Input dBFS  |  green: THD  /  orange: THD+N",r.withY(r.getBottom()+14).withHeight(12).toNearestInt(),Justification::centred);
+    }
+};
 class MainView final : public Component, private ListBoxModel {
     LookAndFeel_V4 theme;
     Label title,sub,heading,status,details;
     TextButton discover{"Discover"},browse{"Add plugin"},reference{"Reference test"},measure{"Measure"},inspect{"Inspect types"};
     ListBox list{"Plugins",this};
-    ComboBox types,analysis,rate,block,fftSize,level,phaseView;
+    ComboBox types,analysis,rate,block,fftSize,level,phaseView,toneFrequency,toneView;
     TextButton hold{"Hold trace"},clearHold{"Clear hold"},zoom{"Zoom"};
     ResponsePlot plot;
+    TonePlot tonePlot;
     TextEditor log;
     StringArray paths;
     std::unique_ptr<FileChooser> chooser;
     std::thread worker;
     bool busy=false;
     String currentPath;
-    String gain="—",thd="—",latency="—",frequency="—";
+    String gain="—",thd="—",thdn="—",latency="—",frequency="—";
     bool valid=false;
     void setBusy(bool b) {
         busy=b; discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b);types.setEnabled(!b);
-        for(auto* c:{&analysis,&rate,&block,&fftSize,&level})c->setEnabled(!b);
+        for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency})c->setEnabled(!b);
         inspect.setEnabled(!b&&currentPath.isNotEmpty());measure.setEnabled(!b&&types.getSelectedId()>0);
     }
     void addPath(String p) {
         if(p.isEmpty()||paths.contains(p))return;
         paths.add(p);list.updateContent();list.repaint();
     }
-    void clearResult(){valid=false;gain=thd=latency=frequency="—";plot.clear();repaint();}
+    void clearResult(){valid=false;gain=thd=thdn=latency=frequency="—";plot.clear();tonePlot.clear();repaint();}
     bool linear()const{return analysis.getSelectedId()==2;}
-    StringArray settings()const{return {String(rate.getSelectedId()),String(block.getSelectedId()),String(fftSize.getSelectedId()),String(level.getSelectedId()-101)};}
+    StringArray settings()const{return {String(rate.getSelectedId()),String(block.getSelectedId()),String(fftSize.getSelectedId()),String(level.getSelectedId()-101),String(toneFrequency.getSelectedId())};}
     void handleResponse(Result r){
         log.setText(r.code==0?"Linear response measured. Green: current. Orange: held trace. Raw phase includes plugin latency.":r.output,false);
         std::vector<PlotPoint> points;
@@ -155,8 +232,15 @@ class MainView final : public Component, private ListBoxModel {
         if(points.size()<2){clearResult();log.setText(r.output,false);status.setText("Response measurement failed (status "+String(r.code)+")",dontSendNotification);return;}
         latency=field(r.output,"latency_samples")+" samples";frequency=field(r.output,"sample_rate")+" Hz SR";
         auto it=std::min_element(points.begin(),points.end(),[](auto& a,auto& b){return std::abs(a.hz-1000)<std::abs(b.hz-1000);});
-        gain=String(it->db,3)+" dB @ "+String(it->hz,0)+" Hz";thd="N/A";valid=true;
+        gain=String(it->db,3)+" dB @ "+String(it->hz,0)+" Hz";thd=thdn="N/A";valid=true;
         plot.setData(std::move(points));status.setText("Linear response complete",dontSendNotification);repaint();
+    }
+    void updateView(){
+        bool lin=linear(), sweep=analysis.getSelectedId()==3;
+        plot.setVisible(lin);tonePlot.setVisible(!lin);phaseView.setVisible(lin);
+        hold.setVisible(lin);clearHold.setVisible(lin);zoom.setVisible(lin);
+        toneView.setVisible(!lin&&!sweep);
+        tonePlot.setMode(sweep?4:toneView.getSelectedId()-1);
     }
     void startMeasurement(bool ref){
         clearResult();bool isLinear=linear();
@@ -164,17 +248,31 @@ class MainView final : public Component, private ListBoxModel {
         if(ref)args.add(isLinear?"--linear-reference":"--reference");
         else {args.add(isLinear?(clap()?"--linear-clap":"--linear-vst3"):(clap()?"--clap":"--vst3"));args.add(currentPath);args.add(String(types.getSelectedId()-1));}
         args.addArray(settings());
-        launch("Measuring in isolated worker…",supervised(ref?"opa_probe":tool(),args,30000),35000,
-            [this,isLinear](Result r){if(isLinear)handleResponse(std::move(r));else handleMeasurement(std::move(r));});
+        bool sweep=analysis.getSelectedId()==3;
+        if(sweep)args.add("sweep");
+        int timeout=sweep?120000:30000;
+        launch("Measuring in isolated worker…",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
+            [this,isLinear,sweep](Result r){
+                if(isLinear)handleResponse(std::move(r));
+                else if(sweep){
+                    if(r.code==0&&field(r.output,"sweep_end")=="1"){
+                        tonePlot.load(r.output);tonePlot.setMode(4);valid=tonePlot.hasData();
+                        log.setText("Level sweep complete. THD and THD+N measured independently at 13 input levels.",false);
+                        status.setText("Distortion sweep complete",dontSendNotification);
+                    }else{log.setText(r.output,false);status.setText("Sweep failed (status "+String(r.code)+")",dontSendNotification);}
+                }else handleMeasurement(std::move(r));
+            });
     }
     void handleMeasurement(Result r) {
-        log.setText(r.output,false);
+        log.setText(r.code==0?"Measured spectrum and waveform. THD+N excludes DC and fundamental; residual includes noise and non-harmonic spurs.":r.output,false);
         auto g=field(r.output,"gain_db"),t=field(r.output,"thd_ratio"),l=field(r.output,"latency_samples"),f=field(r.output,"frequency_hz");
-        if(r.code!=0||g.isEmpty()||t.isEmpty()||l.isEmpty()||f.isEmpty()){
+        if(r.code!=0||g.isEmpty()||t.isEmpty()||l.isEmpty()||f.isEmpty()||field(r.output,"tone_end")!="1"){
             clearResult();status.setText("Measurement failed (status "+String(r.code)+")",dontSendNotification);return;
         }
         gain=String(g.getDoubleValue(),3)+" dB";
         thd=String(t.getDoubleValue()*100,6)+" %";
+        thdn=String(field(r.output,"thdn_ratio").getDoubleValue()*100,6)+" %";
+        tonePlot.load(r.output);
         latency=l+" samples";frequency=String(f.getDoubleValue(),2)+" Hz";valid=true;
         status.setText("Measurement complete",dontSendNotification);repaint();
     }
@@ -234,16 +332,16 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(26.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("PRE-ALPHA 0.0.6  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("PRE-ALPHA 0.0.7  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Select a plugin candidate",dontSendNotification);details.setColour(Label::textColourId,muted);
         status.setText("Ready — discover plugins or run a reference test",dontSendNotification);status.setColour(Label::textColourId,accent);
         log.setMultiLine(true);log.setReadOnly(true);log.setScrollbarsShown(true);
         list.setRowHeight(30);types.setTextWhenNothingSelected("Inspect types first");
         types.onChange=[this]{setBusy(busy);};
-        analysis.addItem("Tone / THD",1);analysis.addItem("Linear response",2);analysis.setSelectedId(2);
+        analysis.addItem("Harmonic analysis",1);analysis.addItem("Linear response",2);analysis.addItem("Distortion sweep",3);analysis.setSelectedId(2);
         for(int v:{44100,48000,88200,96000,192000})rate.addItem(String(v)+" Hz",v);
         rate.setSelectedId(48000);
         for(int v:{64,128,256,512,1024,2048})block.addItem(String(v)+" samples",v);
@@ -254,6 +352,13 @@ public:
         level.setSelectedId(83);
         phaseView.addItem("Magnitude",1);phaseView.addItem("Wrapped phase",2);phaseView.addItem("Unwrapped phase",3);phaseView.setSelectedId(1);
         phaseView.onChange=[this]{plot.setMode(phaseView.getSelectedId()-1);};
+        for(int v:{20,50,100,200,500,1000,2000,5000,10000,15000,20000})toneFrequency.addItem(String(v)+" Hz tone",v);
+        toneFrequency.setSelectedId(1000);
+        toneView.addItem("Spectrum",1);toneView.addItem("Harmonics",2);toneView.addItem("Oscilloscope",3);toneView.addItem("Transfer XY",4);
+        toneView.setSelectedId(1);
+        toneView.onChange=[this]{tonePlot.setMode(toneView.getSelectedId()-1);};
+        analysis.onChange=[this]{clearResult();updateView();};
+        updateView();
         hold.onClick=[this]{if(plot.hasData())plot.hold();};
         clearHold.onClick=[this]{plot.clearHold();};
         zoom.setClickingTogglesState(true);zoom.onClick=[this]{plot.setZoom(zoom.getToggleState());};
@@ -281,6 +386,12 @@ public:
         setBusy(false);
         setSize(1200,800);
     }
+    bool smokeTone(Result r) {
+        analysis.setSelectedId(1,dontSendNotification);updateView();
+        handleMeasurement(std::move(r));
+        auto image=createComponentSnapshot(getLocalBounds());
+        return valid&&tonePlot.hasData()&&!image.isNull()&&gain.startsWith("-6.021");
+    }
     bool smokeResponse(Result r) {
         handleResponse(std::move(r));
         auto image=createComponentSnapshot(getLocalBounds());
@@ -296,10 +407,10 @@ public:
         auto area=getLocalBounds().reduced(20);
         area.removeFromTop(76);area.removeFromLeft(300);
         auto cards=area.removeFromTop(86).reduced(0,8);
-        String labels[]={"GAIN","THD","LATENCY","FREQ / RATE"};
-        String values[]={gain,thd,latency,frequency};
-        for(int i=0;i<4;++i){
-            auto r=cards.removeFromLeft(cards.getWidth()/(4-i)).reduced(4);
+        String labels[]={"GAIN","THD","THD+N","LATENCY","FREQ / RATE"};
+        String values[]={gain,thd,thdn,latency,frequency};
+        for(int i=0;i<5;++i){
+            auto r=cards.removeFromLeft(cards.getWidth()/(5-i)).reduced(4);
             g.setColour(panel);g.fillRoundedRectangle(r.toFloat(),8);
             g.setColour(muted);g.setFont(13.0f);g.drawText(labels[i],r.reduced(12).removeFromTop(24),Justification::centredLeft);
             g.setColour(valid?accent:ink);g.setFont(17.0f);g.drawFittedText(values[i],r.reduced(12).withTrimmedTop(26),Justification::centredLeft,1);
@@ -321,8 +432,9 @@ public:
         auto config=r.removeFromTop(34);
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level})c->setBounds(config.removeFromLeft(config.getWidth()/(c==&analysis?5:c==&rate?4:c==&block?3:c==&fftSize?2:1)).reduced(2));
         auto display=r.removeFromTop(32);
+        toneView.setBounds(display.withWidth(155).reduced(2));
         phaseView.setBounds(display.removeFromLeft(155).reduced(2));hold.setBounds(display.removeFromLeft(95).reduced(2));clearHold.setBounds(display.removeFromLeft(95).reduced(2));zoom.setBounds(display.removeFromLeft(80).reduced(2));
-        log.setBounds(r.removeFromBottom(80).reduced(0,3));plot.setBounds(r.reduced(0,3));
+        log.setBounds(r.removeFromBottom(80).reduced(0,3));plot.setBounds(r.reduced(0,3));tonePlot.setBounds(plot.getBounds());
     }
 };
 class Window final:public DocumentWindow{
@@ -337,14 +449,14 @@ class App final:public JUCEApplication{
     std::unique_ptr<Window> window;
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.0.6";}
+    const String getApplicationVersion()override{return "0.0.7";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto image=view.createComponentSnapshot(view.getLocalBounds());
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
-             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult)))setApplicationReturnValue(1);}
+             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result)))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();
