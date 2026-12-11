@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/processor.hpp"
 #include "opa/probe_measurement.hpp"
+#include "opa/editor_session.hpp"
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -64,6 +65,7 @@ public:
         buffer_.setSize(std::max(instance_->getTotalNumInputChannels(),instance_->getTotalNumOutputChannels()),static_cast<int>(spec.blockSize));
         instance_->prepareToPlay(spec.sampleRate,static_cast<int>(spec.blockSize));prepared_=true;
     }
+    juce::AudioPluginInstance& instance(){return *instance_;}
     void reset() override {instance_->reset();}
     std::size_t latency() const override {return static_cast<std::size_t>(std::max(0,instance_->getLatencySamples()));}
     void process(std::span<double> block) override {
@@ -75,6 +77,15 @@ public:
         instance_->processBlock(buffer_,midi);
         for(std::size_t i=0;i<block.size();++i) block[i]=buffer_.getSample(0,static_cast<int>(i));
     }
+};
+class SessionTimer final:private juce::Timer {
+    opa::EditorSession& session;Vst3Processor& processor;
+    void timerCallback()override{
+        try{if(session.tick(processor))return;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
+        stopTimer();juce::MessageManager::getInstance()->stopDispatchLoop();
+    }
+public:
+    SessionTimer(opa::EditorSession& s,Vst3Processor& p):session(s),processor(p){startTimer(100);}
 };
 #endif
 #if defined(_WIN32)
@@ -108,7 +119,7 @@ int main(int argc,char** argv)
             opa::emitMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())));return 0;
         }
 #ifdef OPA_WITH_VST3
-        if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3"||mode=="--edit-vst3"||mode=="--edit-vst3-smoke"||mode=="--set-vst3-param")) {
+        if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3"||mode=="--edit-vst3"||mode=="--edit-vst3-smoke"||mode=="--set-vst3-param"||mode=="--session-vst3")) {
             juce::ScopedJuceInitialiser_GUI gui;
             juce::AudioPluginFormatManager manager;
             auto* format=new juce::VST3PluginFormat();
@@ -123,10 +134,13 @@ int main(int argc,char** argv)
             }
             int index=a.size()>=3?std::stoi(a[2]):0;
             if(index<0||index>=types.size())throw std::runtime_error("Plugin index out of range");
+            bool sessionMode=mode=="--session-vst3";
             bool editing=mode=="--edit-vst3"||mode=="--edit-vst3-smoke",setting=mode=="--set-vst3-param";
             std::vector<std::string> options;
             std::string state;
-            if(editing||setting){
+            if(sessionMode){
+                if(a.size()!=5)throw std::invalid_argument("Expected session directory and state path");state=a[4];
+            }else if(editing||setting){
                 if(a.size()!=(editing?4:6))throw std::invalid_argument("Expected plugin, index, state path and optionally parameter index/value");
                 state=a[3];
             }else{
@@ -142,8 +156,16 @@ int main(int argc,char** argv)
             auto instance=manager.createPluginInstance(*types[index],settings.spec.sampleRate,static_cast<int>(settings.spec.blockSize),error);
             if(!instance)throw std::runtime_error(error.toStdString());
             if(!state.empty()){
-                if(!editing&&!setting&&!stateFile(state).existsAsFile())throw std::runtime_error("Requested plugin state missing");
+                if(!editing&&!setting&&!sessionMode&&!stateFile(state).existsAsFile())throw std::runtime_error("Requested plugin state missing");
                 loadState(*instance,stateFile(state));
+            }
+            if(sessionMode){
+                Vst3Processor p(std::move(instance));
+                p.prepare(settings.spec);
+                opa::EditorSession session(std::filesystem::u8path(a[3]));
+                {EditorWindow window(p.instance());SessionTimer timer(session,p);session.ready();
+                 juce::MessageManager::getInstance()->runDispatchLoop();}
+                saveState(p.instance(),stateFile(state));return 0;
             }
             if(editing){
                 {EditorWindow window(*instance);
