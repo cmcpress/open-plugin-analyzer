@@ -50,6 +50,7 @@ public:
         if(!fs::is_directory(dir_))throw std::runtime_error("Missing editor session directory");
     }
     void ready(){publish(dir_/"ready","ready\n");}
+    bool takeRaise(){std::error_code ec;return fs::remove(dir_/"raise",ec);}
     bool tick(Processor& p,Clock::time_point now=Clock::now()){
         if(fs::exists(dir_/"close"))return false;
         auto request=dir_/"request",response=dir_/"response";

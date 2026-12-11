@@ -52,11 +52,11 @@ jobs:
               xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id" && break
               sleep 0.1
             done
-            cmake -DDIST=dist -P tests/check_desktop.cmake
+            cmake -DDIST=dist -DBUILD_DIR=build -P tests/check_desktop.cmake
           '
       - name: Desktop smoke test (Windows)
         if: runner.os == 'Windows' && matrix.vst3 == 'ON'
-        run: cmake -DDIST=dist -P tests/check_desktop.cmake
+        run: cmake -DDIST=dist -DBUILD_DIR=build -P tests/check_desktop.cmake
       - name: Create Windows packages
         if: runner.os == 'Windows' && matrix.vst3 == 'ON'
         shell: pwsh

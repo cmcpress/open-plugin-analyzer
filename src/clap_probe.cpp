@@ -335,6 +335,7 @@ class ClapGuiSession final:private juce::Timer {
     void timerCallback()override{
         try{
             p_.pumpGui();
+            if(session_.takeRaise()){if(window_)window_->toFront(true);else gui_->show(p_.native());}
             if(window_){auto size=p_.takeResize();if(size)window_->setContentComponentSize(static_cast<int>(size>>32),static_cast<int>(size&0xffffffff));}
             if(!p_.guiClosed()&&(!window_||!window_->closed)&&session_.tick(p_))return;
         }catch(const std::exception& e){failed_=true;std::cerr<<e.what()<<'\n';}
@@ -361,7 +362,7 @@ public:
                 if(!gui_->get_size(plugin,&w,&h)||!w||!h||w>4096||h>4096)throw std::runtime_error("Invalid native editor size");
                 window_=std::make_unique<ClapWindow>(juce::String::fromUTF8(plugin->desc->name));
                 window_->setContentComponentSize(static_cast<int>(w),static_cast<int>(h));
-                window_->centreWithSize(window_->getWidth(),window_->getHeight());window_->setVisible(true);
+                window_->centreWithSize(window_->getWidth(),window_->getHeight());window_->setVisible(true);window_->toFront(true);
                 clap_window_t parent{};parent.api=api;
 #if JUCE_WINDOWS
                 parent.win32=window_->getWindowHandle();
