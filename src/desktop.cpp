@@ -2,6 +2,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_core/juce_core.h>
 #include <cmath>
+#include <map>
+#include <string>
 #include <algorithm>
 #include <vector>
 #include <functional>
@@ -197,6 +199,14 @@ class MainView final : public Component, private ListBoxModel {
     Label title,sub,heading,status,details;
     TextButton discover{"Discover"},browse{"Add plugin"},reference{"Reference test"},measure{"Measure"},inspect{"Inspect types"};
     ListBox list{"Plugins",this};
+    TextButton editPlugin{"Edit plugin"},applyParam{"Apply value"},resetSettings{"Reset settings"};
+    ComboBox paramChoice;
+    TextEditor paramValue;
+    struct Param {String id,name;double min,max,value;};
+    std::vector<Param> parameters;
+    std::map<String,File> savedStates;
+    std::map<String,std::map<String,String>> overrides;
+    File stateDirectory=File::getSpecialLocation(File::tempDirectory).getChildFile("opa-"+Uuid().toString());
     ComboBox types,analysis,rate,block,fftSize,level,phaseView,toneFrequency,toneView,dynamicsView,stepHigh,stepDuration;
     TextButton hold{"Hold trace"},clearHold{"Clear hold"},zoom{"Zoom"};
     ResponsePlot plot;
@@ -214,6 +224,9 @@ class MainView final : public Component, private ListBoxModel {
         list.setEnabled(!b);types.setEnabled(!b);
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
         inspect.setEnabled(!b&&currentPath.isNotEmpty());measure.setEnabled(!b&&types.getSelectedId()>0);
+        editPlugin.setEnabled(!b&&types.getSelectedId()>0);resetSettings.setEnabled(!b&&types.getSelectedId()>0);
+        paramChoice.setEnabled(!b&&!parameters.empty());paramValue.setEnabled(!b&&!parameters.empty());
+        applyParam.setEnabled(!b&&paramChoice.getSelectedId()>0);
     }
     void addPath(String p) {
         if(p.isEmpty()||paths.contains(p))return;
@@ -248,6 +261,69 @@ class MainView final : public Component, private ListBoxModel {
         dynamicsView.setVisible(dyn);stepHigh.setVisible(dyn);stepDuration.setVisible(dyn);
         tonePlot.setMode(dyn?4+dynamicsView.getSelectedId():sweep?4:toneView.getSelectedId()-1);
     }
+    String pluginKey()const{return currentPath+"\n"+String(types.getSelectedId());}
+    void clearParams(){parameters.clear();paramChoice.clear();paramValue.clear();setBusy(busy);}
+    void appendPluginSettings(StringArray& args){
+        auto key=pluginKey();
+        if(clap()){
+            auto it=overrides.find(key);
+            if(it!=overrides.end())for(auto& [id,value]:it->second){args.add("--param");args.add(id);args.add(value);}
+        }else{
+            auto it=savedStates.find(key);
+            if(it!=savedStates.end()&&it->second.existsAsFile()){args.add("--state");args.add(it->second.getFullPathName());}
+        }
+    }
+    void readParams(){
+        clearParams();
+        StringArray args{"--params",currentPath,String(types.getSelectedId()-1)};appendPluginSettings(args);
+        launch("Reading CLAP parameters…",supervised(tool(),args,30000),35000,[this](Result r){
+            if(r.code!=0||field(r.output,"params_end")!="1"){log.setText(r.output,false);status.setText("Parameter discovery failed",dontSendNotification);return;}
+            for(auto& line:StringArray::fromLines(r.output)){
+                if(!line.startsWith("param="))continue;
+                auto cols=StringArray::fromTokens(line.substring(6),"\t","");
+                if(cols.size()!=5)continue;
+                Param p{cols[0],cols[4],cols[1].getDoubleValue(),cols[2].getDoubleValue(),cols[3].getDoubleValue()};
+                if(!std::isfinite(p.min)||!std::isfinite(p.max)||!std::isfinite(p.value)||p.min>p.max)continue;
+                parameters.push_back(p);paramChoice.addItem(p.name+" ["+String(p.min)+"…"+String(p.max)+"]",static_cast<int>(parameters.size()));
+            }
+            if(!parameters.empty())paramChoice.setSelectedId(1,sendNotificationSync);
+            status.setText(parameters.empty()?"No editable CLAP parameters":"Choose a CLAP parameter, enter its native value, then Apply",dontSendNotification);
+        });
+    }
+    void editSelected(){
+        if(types.getSelectedId()<=0)return;
+        if(clap()){readParams();return;}
+        auto key=pluginKey();
+        if(!stateDirectory.createDirectory()){status.setText("Cannot create session state directory",dontSendNotification);return;}
+        auto it=savedStates.find(key);
+        auto file=it==savedStates.end()?stateDirectory.getChildFile(Uuid().toString()+".state"):it->second;
+        launch("VST3 editor open — close it to save settings",supervised("opa_probe",{"--edit-vst3",currentPath,String(types.getSelectedId()-1),file.getFullPathName()},600000),605000,
+            [this,key,file](Result r){
+                log.setText(r.output,false);
+                if(r.code==0&&field(r.output,"state_saved")=="1"&&file.existsAsFile()){
+                    savedStates[key]=file;clearResult();status.setText("Plugin state saved for this session; measure to apply",dontSendNotification);
+                }else status.setText("Editor closed without saving (status "+String(r.code)+")",dontSendNotification);
+            });
+    }
+    void applySelectedParam(){
+        auto i=paramChoice.getSelectedId()-1;if(i<0||i>=static_cast<int>(parameters.size()))return;
+        auto p=parameters[static_cast<std::size_t>(i)];
+        auto raw=paramValue.getText().trim().toStdString();std::size_t used=0;double value;
+        try{value=std::stod(raw,&used);}catch(...){status.setText("Enter a valid numeric parameter value",dontSendNotification);return;}
+        if(used!=raw.size()||!std::isfinite(value)||value<p.min||value>p.max){
+            status.setText("Value outside parameter range",dontSendNotification);return;
+        }
+        auto key=pluginKey();auto proposed=overrides[key];proposed[p.id]=String(raw);
+        StringArray args{"--params",currentPath,String(types.getSelectedId()-1)};
+        for(auto& [id,v]:proposed){args.add("--param");args.add(id);args.add(v);}
+        launch("Checking parameter change…",supervised(tool(),args,30000),35000,
+            [this,key,proposed=std::move(proposed),i,value](Result r){
+                if(r.code==0&&field(r.output,"params_end")=="1"){
+                    overrides[key]=proposed;parameters[static_cast<std::size_t>(i)].value=value;clearResult();
+                    status.setText("Parameter saved for this session; measure to apply",dontSendNotification);
+                }else{log.setText(r.output,false);status.setText("Plugin rejected parameter change",dontSendNotification);}
+            });
+    }
     void startMeasurement(bool ref){
         clearResult();bool isLinear=linear();
         StringArray args;
@@ -260,6 +336,7 @@ class MainView final : public Component, private ListBoxModel {
             args.add("dynamics");args.add("-36");args.add(String(stepHigh.getSelectedId()-101));
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
         }
+        if(!ref)appendPluginSettings(args);
         int timeout=dyn?300000:sweep?120000:30000;
         launch("Measuring in isolated worker…",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
             [this,isLinear,sweep,dyn](Result r){
@@ -315,7 +392,7 @@ class MainView final : public Component, private ListBoxModel {
     String tool()const{return clap()?"opa_clap_probe":"opa_probe";}
     void scanTypes() {
         if(currentPath.isEmpty())return;
-        types.clear();clearResult();
+        types.clear();clearParams();clearResult();
         launch("Inspecting plugin in worker…",supervised(tool(),{"--scan",currentPath},30000),35000,
             [this](Result r){
                 log.setText(r.output,false);
@@ -340,7 +417,7 @@ class MainView final : public Component, private ListBoxModel {
         g.drawFittedText(p.getFileName(),10,2,w-20,h-4,Justification::centredLeft,1);
     }
     void selectedRowsChanged(int row)override{
-        currentPath=paths[row];types.clear();clearResult();
+        currentPath=paths[row];types.clear();clearParams();clearResult();
         details.setText(currentPath.isEmpty()?"Select a plugin candidate":currentPath,dontSendNotification);
         setBusy(busy);
     }
@@ -355,15 +432,29 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(26.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("PRE-ALPHA 0.0.8  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("PRE-ALPHA 0.0.9  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Select a plugin candidate",dontSendNotification);details.setColour(Label::textColourId,muted);
         status.setText("Ready — discover plugins or run a reference test",dontSendNotification);status.setColour(Label::textColourId,accent);
         log.setMultiLine(true);log.setReadOnly(true);log.setScrollbarsShown(true);
         list.setRowHeight(30);types.setTextWhenNothingSelected("Inspect types first");
-        types.onChange=[this]{setBusy(busy);};
+        types.onChange=[this]{clearParams();clearResult();setBusy(busy);};
+        paramChoice.setTextWhenNothingSelected("CLAP parameter");
+        paramValue.setTextToShowWhenEmpty("Native value",muted);
+        paramChoice.onChange=[this]{
+            auto i=paramChoice.getSelectedId()-1;
+            if(i>=0&&i<static_cast<int>(parameters.size()))paramValue.setText(String(parameters[static_cast<std::size_t>(i)].value,10),false);
+            setBusy(busy);
+        };
+        editPlugin.onClick=[this]{editSelected();};
+        applyParam.onClick=[this]{applySelectedParam();};
+        resetSettings.onClick=[this]{
+            auto key=pluginKey();auto it=savedStates.find(key);
+            if(it!=savedStates.end()){it->second.deleteFile();savedStates.erase(it);}
+            overrides.erase(key);clearParams();clearResult();status.setText("Plugin settings reset to defaults",dontSendNotification);
+        };
         analysis.addItem("Harmonic analysis",1);analysis.addItem("Linear response",2);analysis.addItem("Distortion sweep",3);analysis.addItem("Dynamics",4);analysis.setSelectedId(2);
         for(int v:{44100,48000,88200,96000,192000})rate.addItem(String(v)+" Hz",v);
         rate.setSelectedId(48000);
@@ -415,6 +506,7 @@ public:
         setBusy(false);
         setSize(1200,800);
     }
+    bool canClose(){if(!busy)return true;status.setText("Close the plugin editor or let the active measurement finish first",dontSendNotification);return false;}
     bool smokeDynamics(Result r) {
         analysis.setSelectedId(4,dontSendNotification);updateView();handleDynamics(std::move(r));
         auto image=createComponentSnapshot(getLocalBounds());
@@ -434,6 +526,7 @@ public:
     ~MainView() override {
         chooser.reset();
         if(worker.joinable())worker.join();
+        stateDirectory.deleteRecursively();
         setLookAndFeel(nullptr);
     }
     void paint(Graphics& g) override{
@@ -457,7 +550,10 @@ public:
         auto left=r.removeFromLeft(280);r.removeFromLeft(20);
         heading.setBounds(left.removeFromTop(30));
         auto buttons=left.removeFromTop(34);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
-        left.removeFromTop(8);list.setBounds(left);
+        left.removeFromTop(8);
+        auto settingsRow=left.removeFromBottom(34);editPlugin.setBounds(settingsRow.removeFromLeft(settingsRow.getWidth()/2).reduced(2));resetSettings.setBounds(settingsRow.reduced(2));
+        auto valueRow=left.removeFromBottom(34);paramValue.setBounds(valueRow.removeFromLeft(valueRow.getWidth()/2).reduced(2));applyParam.setBounds(valueRow.reduced(2));
+        paramChoice.setBounds(left.removeFromBottom(34).reduced(2));list.setBounds(left.reduced(0,3));
         r.removeFromTop(88);
         details.setBounds(r.removeFromTop(32));
         auto controls=r.removeFromTop(38);
@@ -479,13 +575,13 @@ public:
         setUsingNativeTitleBar(true);setContentOwned(new MainView(),true);
         setResizable(true,true);setResizeLimits(1000,690,2400,1600);centreWithSize(1200,800);setVisible(true);
     }
-    void closeButtonPressed()override{JUCEApplication::getInstance()->systemRequestedQuit();}
+    void closeButtonPressed()override{if(auto* view=dynamic_cast<MainView*>(getContentComponent());view&&view->canClose())JUCEApplication::getInstance()->systemRequestedQuit();}
 };
 class App final:public JUCEApplication{
     std::unique_ptr<Window> window;
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.0.8";}
+    const String getApplicationVersion()override{return "0.0.9";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto image=view.createComponentSnapshot(view.getLocalBounds());
