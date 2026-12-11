@@ -134,7 +134,7 @@ endif()
 execute_process(COMMAND "${PROBE}" --linear-vst3 "${PLUGIN}" 0 48000 512 16384 -18 --state "${eqstate}"
   RESULT_VARIABLE code OUTPUT_VARIABLE single ERROR_VARIABLE err TIMEOUT 30)
 string(REGEX MATCH "response_span_db=([0-9.]+)" match "${single}")
-if(NOT "${code}" STREQUAL "0" OR NOT match OR CMAKE_MATCH_1 LESS 6 OR NOT single MATCHES "editor_windows=1")
+if(NOT "${code}" STREQUAL "0" OR NOT match OR CMAKE_MATCH_1 LESS 6 OR NOT single MATCHES "editor_windows=1" OR NOT single MATCHES "measurement_windows_background=1")
   message(FATAL_ERROR "Restored single EQ unexpectedly flat: ${code}; ${err}; ${match}")
 endif()
 execute_process(COMMAND "${PROBE}" --chain-vst3 48000 512 16384 -18 1000 --stage "${PLUGIN}" 0 "${eqstate}" 0
@@ -154,6 +154,12 @@ execute_process(COMMAND "${PROBE}" --linear-vst3 "${PLUGIN}" 0 48000 512 16384 -
 string(REGEX MATCHALL "point=[^\r\n]+" reopenedPoints "${reopened}")
 if(NOT "${code}" STREQUAL "0" OR NOT singlePoints STREQUAL reopenedPoints)
   message(FATAL_ERROR "EQ response changed after editor reopen/close: ${code}; ${err}")
+endif()
+execute_process(COMMAND "${PROBE}" --linear-vst3 "${PLUGIN}" 0 48000 512 16384 -18 --state "${eqstate}" --show-measurement-editors
+  RESULT_VARIABLE code OUTPUT_VARIABLE visible ERROR_VARIABLE err TIMEOUT 30)
+string(REGEX MATCHALL "point=[^\r\n]+" visiblePoints "${visible}")
+if(NOT "${code}" STREQUAL "0" OR NOT singlePoints STREQUAL visiblePoints OR NOT visible MATCHES "measurement_windows_background=0")
+  message(FATAL_ERROR "Visible compatibility fallback differs from background response: ${code}; ${err}")
 endif()
 file(REMOVE "${eqstate}")
 message(STATUS "VST3 incomplete opaque state, independent chain and editor round-trip verified")

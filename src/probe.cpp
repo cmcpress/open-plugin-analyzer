@@ -16,6 +16,12 @@
 #include <cstring>
 #include <functional>
 #include <exception>
+#if JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 static juce::File stateFile(const std::string& path){
     return juce::File::getCurrentWorkingDirectory().getChildFile(juce::String::fromUTF8(path.c_str()));
 }
@@ -85,15 +91,53 @@ static void saveState(juce::AudioPluginInstance& plugin,const juce::File& file,c
     std::cout<<"state_save_bytes="<<bytes.getSize()<<'\n';reportParameters("state_save",snapshot);
 }
 class EditorWindow final : public juce::DocumentWindow {
+    bool background_;
+    void configureBackground(){
+        if(!background_)return;
+        setWantsKeyboardFocus(false);
+        setBroughtToFrontOnMouseClick(false);
+        setAlwaysOnTop(false);
+#if JUCE_WINDOWS
+        auto hwnd=static_cast<HWND>(getWindowHandle());
+        if(!hwnd)throw std::runtime_error("Missing native measurement window");
+        auto style=GetWindowLongPtrW(hwnd,GWL_EXSTYLE);
+        SetLastError(0);
+        if(!SetWindowLongPtrW(hwnd,GWL_EXSTYLE,(style|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW)&~static_cast<LONG_PTR>(WS_EX_APPWINDOW))&&GetLastError()!=0)
+            throw std::runtime_error("Cannot set background measurement window style");
+        if(!SetWindowPos(hwnd,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_FRAMECHANGED))
+            throw std::runtime_error("Cannot lower measurement window");
+#endif
+    }
 public:
-    explicit EditorWindow(juce::AudioPluginInstance& plugin,juce::String title={})
-        :DocumentWindow(title.isEmpty()?plugin.getName():title,juce::Colour(0xff20252d),juce::DocumentWindow::closeButton){
+    void keepBehind(){
+        if(!background_)return;
+#if JUCE_WINDOWS
+        auto hwnd=static_cast<HWND>(getWindowHandle());
+        if(hwnd)SetWindowPos(hwnd,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+#else
+        toBack();
+#endif
+    }
+    bool backgroundStyleOK()const{
+#if JUCE_WINDOWS
+        auto hwnd=static_cast<HWND>(getWindowHandle());
+        if(!hwnd)return false;
+        auto style=GetWindowLongPtrW(hwnd,GWL_EXSTYLE);
+        return (style&WS_EX_NOACTIVATE)!=0&&(style&WS_EX_TOOLWINDOW)!=0&&(style&WS_EX_APPWINDOW)==0&&IsWindowVisible(hwnd)&&!IsIconic(hwnd);
+#else
+        return isVisible()&&isOnDesktop();
+#endif
+    }
+    explicit EditorWindow(juce::AudioPluginInstance& plugin,juce::String title={},bool background=false)
+        :DocumentWindow(title.isEmpty()?plugin.getName():title,juce::Colour(0xff20252d),juce::DocumentWindow::closeButton),background_(background){
         auto* editor=plugin.createEditorIfNeeded();
         if(!editor)editor=new juce::GenericAudioProcessorEditor(plugin);
         setUsingNativeTitleBar(true);setContentOwned(editor,true);
         setResizable(editor->isResizable(),false);
         centreWithSize(juce::jmax(320,editor->getWidth()),juce::jmax(160,editor->getHeight()));
-        setVisible(true);toFront(true);
+        configureBackground();
+        setVisible(true);
+        if(background_)keepBehind();else toFront(true);
     }
     void closeButtonPressed()override{setVisible(false);juce::MessageManager::getInstance()->stopDispatchLoop();}
 };
@@ -191,7 +235,7 @@ public:
         if(!completed_)throw std::runtime_error("Measurement cancelled before editor initialization completed");
     }
 };
-static void renderWithEditors(const std::vector<Vst3Processor*>& stages,opa::ProcessSpec spec,bool headless,
+static void renderWithEditors(const std::vector<Vst3Processor*>& stages,opa::ProcessSpec spec,bool headless,bool showEditors,
                               const std::function<void()>& render){
     if(headless){std::cout<<"vst3_editor_compatibility=0\n";render();return;}
     std::vector<std::unique_ptr<EditorWindow>> windows;
@@ -200,13 +244,15 @@ static void renderWithEditors(const std::vector<Vst3Processor*>& stages,opa::Pro
         reportParameters("editor_preopen",captureParameters(p->instance()));
         if(p->instance().hasEditor()){
             auto title="OPA measurement - "+p->instance().getName();
-            windows.push_back(std::make_unique<EditorWindow>(p->instance(),title));
+            windows.push_back(std::make_unique<EditorWindow>(p->instance(),title,!showEditors));
         }
     }
     std::cout<<"vst3_editor_compatibility=1\neditor_windows="<<windows.size()<<'\n';
     // Eight callbacks let native views attach, dispatch pending controller messages,
     // and process silent blocks before the actual measurement.
-    OfflineEditorRun job([&]{for(auto* p:stages)p->flushEditorChanges();},[&]{
+    OfflineEditorRun job([&]{for(auto& window:windows)window->keepBehind();for(auto* p:stages)p->flushEditorChanges();},[&]{
+        std::cout<<"measurement_windows_background="<<!showEditors<<'\n';
+        if(!showEditors){for(auto& window:windows){window->keepBehind();if(!window->backgroundStyleOK())throw std::runtime_error("Measurement editor is not attached as a visible background window");}}
         for(auto* p:stages)reportParameters("editor_ready",captureParameters(p->instance()));
         render();
     });
@@ -250,7 +296,8 @@ int main(int argc,char** argv)
 #endif
         if(a.empty())throw std::invalid_argument("Missing probe mode");
         auto mode=a[0];
-        bool headless=false;
+        bool headless=false,showEditors=false;
+        if(auto flag=std::find(a.begin()+1,a.end(),"--show-measurement-editors");flag!=a.end()){showEditors=true;a.erase(flag);}
         if(auto flag=std::find(a.begin()+1,a.end(),"--headless");flag!=a.end()){headless=true;a.erase(flag);}
         if(mode=="--reference"||mode=="--linear-reference"){
             opa::ReferenceGain gain(0.5);
@@ -281,7 +328,7 @@ int main(int argc,char** argv)
                 auto stage=std::make_unique<Vst3Processor>(std::move(plugin),file);
                 stages.push_back(stage.get());chain.add(std::move(stage));
             }
-            renderWithEditors(stages,settings.spec,headless,[&]{
+            renderWithEditors(stages,settings.spec,headless,showEditors,[&]{
                 if(capture){auto input=opa::readNullAudio(std::filesystem::u8path(a[6]));opa::writeNullAudio(std::filesystem::u8path(a[7]),opa::captureNull(chain,settings.spec,input));std::cout<<"capture_end=1\n";}
                 else opa::emitMeasurement(chain,true,settings);
             });return 0;
@@ -355,7 +402,7 @@ int main(int argc,char** argv)
                 auto snapshot=captureParameters(p.instance());p.flushEditorChanges();
                 saveState(p.instance(),file,snapshot);std::cout<<"state_saved=1\n";return 0;
             }
-            renderWithEditors({&p},settings.spec,headless,[&]{opa::emitMeasurement(p,mode=="--linear-vst3",settings);});return 0;
+            renderWithEditors({&p},settings.spec,headless,showEditors,[&]{opa::emitMeasurement(p,mode=="--linear-vst3",settings);});return 0;
         }
 #endif
         throw std::invalid_argument("Usage: opa_probe --reference | --linear-reference | --scan PATH | --vst3 PATH [INDEX] | --linear-vst3 PATH [INDEX]; measurement commands accept rate block fft dBFS");
