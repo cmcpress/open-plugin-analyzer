@@ -1,8 +1,9 @@
 # OpenPluginAnalyzer (working name)
 
-Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, written in C++20. This is a pre-alpha desktop and command-line project (0.0.6). The desktop is built when VST3 is enabled.
+Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, written in C++20. This is a pre-alpha desktop and command-line project (0.0.7). The desktop is built when VST3 is enabled.
 
 ## What exists
+- Harmonic spectrum, individual harmonic levels, THD and THD+N, input/output waveform, transfer XY, selectable tone frequency and 13-point distortion versus input-level sweep.
 - Actual bipolar impulse-response FFT magnitude and wrapped/unwrapped phase, adjustable test level/sample rate/block/FFT size, logarithmic plot, cursor, two zoom ranges and one held comparison trace.
 - First JUCE desktop interface: dark resizable window, discovered plugin list, manual file/bundle picker, plugin type inspection, supervised reference and plugin measurements, real gain/THD/latency/frequency cards and raw worker diagnostics.
 - Double-precision radix-2 FFT, coherent sine generation, calibrated peak amplitude and band-limited harmonic THD.
@@ -27,7 +28,15 @@ opa_probe --reference
 opa_probe --scan /path/to/effect.vst3
 opa_probe --vst3 /path/to/effect.vst3 0
 ```
-On Windows use opa_probe.exe. VST3 commands require the JUCE-enabled build. Quote paths containing spaces. The probe measures the left output from a mono tone duplicated across main input channels. It tries stereo then mono; sidechains, instruments, plugin editors and parameter control are not supported. The VST3 adapter currently processes float32, with float64 measurement math. The 1 kHz tone request is adjusted to an exact FFT bin; the probe reports the actual frequency. One second of settling plus reported latency is discarded. Slow dynamics or modulation may require a future measurement mode. THD excludes noise and is not THD+N.
+On Windows use opa_probe.exe. VST3 commands require the JUCE-enabled build. Quote paths containing spaces. The probe measures the left output from a mono tone duplicated across main input channels. It tries stereo then mono; sidechains, instruments, plugin editors and parameter control are not supported. The VST3 adapter currently processes float32, with float64 measurement math. The requested tone frequency (1 kHz by default) is adjusted to an exact FFT bin; the probe reports the actual frequency. One second of settling plus reported latency is discarded. Slow dynamics or modulation may require a future measurement mode. THD and THD+N are reported separately.
+
+## Harmonics, waveform and distortion sweep
+```
+opa_probe --vst3 /path/to/effect.vst3 0 48000 512 65536 -18 1000
+opa_clap_probe --clap /path/to/effect.clap 0 48000 512 65536 -18 1000
+opa_probe --reference 48000 512 65536 -18 1000 sweep
+```
+The optional fifth setting is requested tone frequency in Hz; append sweep to measure 13 independent input levels from -60 to 0 dBFS in 5 dB steps. A coherent tone is captured after at least one second of settling and reported latency. THD uses all integer harmonics strictly below Nyquist relative to fundamental RMS; at high tone frequencies there may be no observable harmonics. THD+N uses all non-DC, non-fundamental bins through Nyquist, relative to fundamental RMS, without weighting or bandwidth restriction. The residual excludes harmonic bins and includes noise, non-harmonic distortion, modulation and possible aliasing. It is not an isolated aliasing measurement. Spectrum values are peak dBFS per FFT bin; the plotted spectrum uses peak-preserving bin grouping, not a noise density. The harmonic plot is dBc relative to the fundamental and displays up to ten harmonics. The waveform shows up to two periods of captured samples, aligned using reported latency; the transfer XY view shows those same input/output pairs and may form a loop for processors with memory or phase shift. Sweeps reset and prepare the same instance at each level; slowly varying effects may need longer settling. These offline measurements are not a real-time audio monitor.
 
 ## Linear response
 ```
@@ -56,13 +65,13 @@ Discovery lists VST3 and CLAP file and bundle candidates without loading them, u
 ## Downloads and desktop use
 Visit Actions > Build and test > successful run > Artifacts. Download the artifact matching your OS and ending in `vst3-ON` for the desktop and both plugin formats. Extract the entire archive and run `bin/OpenPluginAnalyzer.exe` (Windows) or `bin/OpenPluginAnalyzer` (Linux). Keep the probe, discovery and supervisor executables beside the desktop. Linux needs compatible system GUI libraries and an X11/XWayland display. These are portable development builds, not installers; Windows Server build success does not establish Windows 10 desktop compatibility.
 
-Use Reference test to check the measurement path, or Discover / Add plugin, select a candidate, Inspect types, then Measure. Choose Linear response or Tone / THD and select sample rate, block size, FFT and peak level. In linear mode, select magnitude or wrapped/unwrapped phase, move over the graph for a cursor readout, toggle the fixed zoom range, or hold one comparison trace (orange) while measuring the next (green). Held traces are not saved or automatically labeled; compare settings carefully. There are no plugin editors, arbitrary pan/zoom, persistent database, or CSV export yet. The worker uses a 30-second direct-child timeout; closing the application during a measurement may wait for the worker. Descendant process cleanup is not guaranteed. Only load trusted plugins.
+Use Reference test to check the measurement path, or Discover / Add plugin, select a candidate, Inspect types, then Measure. Choose Linear response, Harmonic analysis or Distortion sweep and select sample rate, block size, FFT, peak level and tone frequency. In harmonic mode, switch among spectrum, harmonic bars, oscilloscope and transfer XY. Sweeps ignore the single-level selection and use the fixed -60 to 0 dBFS sequence. In linear mode, select magnitude or wrapped/unwrapped phase, move over the graph for a cursor readout, toggle the fixed zoom range, or hold one comparison trace (orange) while measuring the next (green). Held traces are not saved or automatically labeled; compare settings carefully. There are no plugin editors, arbitrary pan/zoom, persistent database, or CSV export yet. The worker uses a 30-second direct-child timeout (120 seconds for sweeps); closing the application during a measurement may wait for the worker. Descendant process cleanup is not guaranteed. Only load trusted plugins.
 
 ## Roadmap
-1. Verify linear response and desktop CI, broaden third-party compatibility and improve worker IPC.
-2. Add harmonic spectrum and oscilloscope views.
-3. Plugin parameters, editor windows and more graph interactions.
-4. Dynamics, aliasing, export and packaging.
+1. Verify harmonic, linear and desktop CI and broaden third-party compatibility.
+2. Dynamics (compression curves, attack and release), dedicated aliasing characterization.
+3. Plugin parameters, editor windows, improved IPC and graph interactions.
+4. Export and packaging.
 
 AU requires macOS; a future macOS host or remote macOS worker is needed.
 
