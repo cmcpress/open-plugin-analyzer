@@ -17,6 +17,18 @@ public:
 struct ToneResult { double frequencyHz; double gainDb; double thdRatio; std::size_t latencySamples; };
 ToneResult measureTone(Processor&, ProcessSpec, double requestedHz, double inputPeak,
                        std::size_t fftSize=65536, std::size_t harmonics=10);
+struct HarmonicPoint { std::size_t order; double hz, dbfs, dbc; };
+struct WavePoint { double milliseconds, input, output; };
+struct SpectrumPoint { double hz, dbfs; };
+struct HarmonicResult {
+    ToneResult tone;
+    double thdnRatio, residualRatio, dc;
+    std::vector<HarmonicPoint> harmonics;
+    std::vector<WavePoint> waveform;
+    std::vector<SpectrumPoint> spectrum;
+};
+HarmonicResult measureHarmonics(Processor&, ProcessSpec, double requestedHz, double inputPeak,
+                                std::size_t fftSize=65536, std::size_t harmonics=10);
 struct ResponsePoint { double hz, db, phaseDegrees, unwrappedDegrees; };
 struct ResponseResult { std::size_t latencySamples; std::vector<ResponsePoint> points; };
 // Difference of positive and negative impulses, after equal silence warmup.
