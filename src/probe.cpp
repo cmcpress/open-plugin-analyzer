@@ -119,6 +119,27 @@ int main(int argc,char** argv)
             opa::emitMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())));return 0;
         }
 #ifdef OPA_WITH_VST3
+        if(mode=="--chain-vst3"){
+            if(a.size()<11||(a.size()-6)%5!=0||(a.size()-6)/5>6)throw std::invalid_argument("Expected rate block fft dBFS frequency followed by --stage path index state|- bypass");
+            juce::ScopedJuceInitialiser_GUI gui;
+            juce::AudioPluginFormatManager manager;
+            auto* format=new juce::VST3PluginFormat();manager.addFormat(format);
+            auto settings=opa::parseSettings(std::vector<std::string>(a.begin()+1,a.begin()+6));
+            opa::SerialChain chain;
+            for(std::size_t i=6;i<a.size();i+=5){
+                if(a[i]!="--stage"||(a[i+4]!="0"&&a[i+4]!="1"))throw std::invalid_argument("Invalid chain stage");
+                if(a[i+4]=="1")continue;
+                juce::OwnedArray<juce::PluginDescription> types;
+                format->findAllTypesForFile(types,stateFile(a[i+1]).getFullPathName());
+                std::size_t used=0;auto index=std::stoi(a[i+2],&used);
+                if(used!=a[i+2].size()||index<0||index>=types.size())throw std::runtime_error("Invalid VST3 chain plugin index");
+                juce::String error;auto plugin=manager.createPluginInstance(*types[index],settings.spec.sampleRate,static_cast<int>(settings.spec.blockSize),error);
+                if(!plugin)throw std::runtime_error("Chain plugin "+a[i+1]+": "+error.toStdString());
+                if(a[i+3]!="-"){auto file=stateFile(a[i+3]);if(!file.existsAsFile())throw std::runtime_error("Chain state file missing");loadState(*plugin,file);}
+                chain.add(std::make_unique<Vst3Processor>(std::move(plugin)));
+            }
+            opa::emitMeasurement(chain,true,settings);return 0;
+        }
         if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3"||mode=="--edit-vst3"||mode=="--edit-vst3-smoke"||mode=="--set-vst3-param"||mode=="--session-vst3")) {
             juce::ScopedJuceInitialiser_GUI gui;
             juce::AudioPluginFormatManager manager;
