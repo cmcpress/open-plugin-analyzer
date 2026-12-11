@@ -1,0 +1,63 @@
+name: Prepare tested draft release
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful main-branch Build and test run ID
+        required: true
+        type: string
+permissions:
+  contents: write
+  actions: read
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.build_run }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Validate exact tested revision
+        id: validated
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          data="$(gh api "repos/$REPO/actions/runs/$RUN_ID")"
+          jq -e '.conclusion=="success" and .head_branch=="main" and .path==".github/workflows/build.yml" and (.event=="push" or .event=="workflow_dispatch")' <<< "$data"
+          sha="$(jq -r .head_sha <<< "$data")"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.validated.outputs.sha }}
+          persist-credentials: false
+      - name: Download and verify packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_ID" -R "$REPO" -n opa-packages-windows-2022 -D windows
+          gh run download "$RUN_ID" -R "$REPO" -n opa-packages-ubuntu-22.04 -D linux
+          (cd windows && sha256sum -c SHA256SUMS.txt)
+          (cd linux && sha256sum -c SHA256SUMS.txt)
+          mkdir release
+          cp windows/*.zip windows/*.exe linux/*.tar.gz linux/*.AppImage release/
+          (cd release && sha256sum *.zip *.exe *.tar.gz *.AppImage > SHA256SUMS.txt)
+      - name: Create draft prerelease
+        shell: bash
+        env:
+          TESTED_SHA: ${{ steps.validated.outputs.sha }}
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^project\(OpenPluginAnalyzer VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if gh release view "$tag" -R "$REPO" >/dev/null 2>&1; then
+            echo "Release already exists; not overwriting" >&2
+            exit 1
+          fi
+          gh release create "$tag" -R "$REPO" --target "$TESTED_SHA" --draft --prerelease \
+            --title "OpenPluginAnalyzer $tag (pre-alpha)" \
+            --notes "Experimental build from verified CI run $RUN_ID. Windows packages are unsigned. Linux AppImage requires compatible system libraries and X11/XWayland. Only trusted plugins. Review and test before publishing." \
+            release/*
