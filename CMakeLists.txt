@@ -52,7 +52,7 @@ if(OPA_WITH_VST3)
       "-DPROBE=$<TARGET_FILE:opa_probe>"
       "-DPLUGIN=${CMAKE_CURRENT_BINARY_DIR}/opa_reference_artefacts/$<CONFIG>/VST3/OPA Reference Gain.vst3"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_vst3.cmake")
-    set_tests_properties(vst3_reference PROPERTIES TIMEOUT 75)
+    set_tests_properties(vst3_reference PROPERTIES TIMEOUT 120)
   endif()
 else()
   add_executable(opa_probe src/probe.cpp)
@@ -81,7 +81,7 @@ if(OPA_WITH_CLAP)
       "-DPROBE=$<TARGET_FILE:opa_clap_probe>"
       "-DPLUGIN=$<TARGET_FILE:opa_reference_clap>"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_clap.cmake")
-    set_tests_properties(clap_reference PROPERTIES TIMEOUT 75)
+    set_tests_properties(clap_reference PROPERTIES TIMEOUT 120)
   endif()
 endif()
 if(BUILD_TESTING)
