@@ -118,3 +118,9 @@ set(alias "${CMAKE_MATCH_1}")
 if(NOT "${code}" STREQUAL "0" OR NOT match OR alias GREATER 0.000001 OR NOT out MATCHES "alias_end=1" OR NOT out MATCHES "alias=3,")
   message(FATAL_ERROR "Reference alias measurement failed: ${code}; ${err}")
 endif()
+
+execute_process(COMMAND "${PROBE}" --chain-clap 48000 127 4096 -18 1000 --stage "${PLUGIN}" 0 - 0 --stage "${PLUGIN}" 0 - 0 --stage "${PLUGIN}" 0 - 1
+  RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
+if(NOT "${code}" STREQUAL "0" OR NOT out MATCHES "response_end=1" OR NOT out MATCHES "point=[0-9.]+,-12[.]041[0-9]+,")
+  message(FATAL_ERROR "Serial chain gain mismatch: ${code}; ${err}")
+endif()
