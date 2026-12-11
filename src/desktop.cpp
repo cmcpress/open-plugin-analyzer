@@ -116,10 +116,10 @@ public:
 };
 struct TonePlotPoint { double x,y,z=0,w=0; };
 class TonePlot final:public Component {
-    std::vector<TonePlotPoint> spectrum,harmonics,wave,sweep,curve,envelope;
+    std::vector<TonePlotPoint> spectrum,harmonics,wave,sweep,curve,envelope,aliases;
     int mode=0;
 public:
-    void clear(){spectrum.clear();harmonics.clear();wave.clear();sweep.clear();curve.clear();envelope.clear();repaint();}
+    void clear(){spectrum.clear();harmonics.clear();wave.clear();sweep.clear();curve.clear();envelope.clear();aliases.clear();repaint();}
     void setMode(int m){mode=m;repaint();}
     bool hasData()const{return !spectrum.empty()||!sweep.empty()||!curve.empty();}
     void load(const String& output){
@@ -134,6 +134,7 @@ public:
             else if(key=="sweep"&&parts.size()==4)sweep.push_back({v(0),v(1),v(2),v(3)});
             else if(key=="curve"&&parts.size()==3)curve.push_back({v(0),v(1),v(2)});
             else if(key=="envelope"&&parts.size()==4)envelope.push_back({v(0),v(1),v(2),v(3)});
+            else if(key=="alias"&&parts.size()==4)aliases.push_back({v(0),v(3),v(1),v(2)});
         }
         repaint();
     }
@@ -141,11 +142,11 @@ public:
         g.fillAll(panel);
         auto r=getLocalBounds().toFloat().reduced(8).withTrimmedLeft(48).withTrimmedTop(22).withTrimmedBottom(26);
         if(r.getWidth()<20||r.getHeight()<20)return;
-        bool isSpec=mode==0,isHarm=mode==1,isWave=mode==2,isTransfer=mode==3,isSweep=mode==4,isCurve=mode==5,isEnvelope=mode==6,isGain=mode==7;
-        auto& points=isSpec?spectrum:isHarm?harmonics:isSweep?sweep:isCurve?curve:(isEnvelope||isGain)?envelope:wave;
-        String heading=isSpec?"OUTPUT SPECTRUM (dBFS peak/bin)":isHarm?"HARMONICS (dBc)":isWave?"INPUT / OUTPUT WAVEFORM":isTransfer?"INPUT / OUTPUT TRANSFER (XY)":isCurve?"STATIC INPUT / OUTPUT (dBFS)":isEnvelope?"STEPPED TONE LEVEL (dBFS)":isGain?"GAIN CHANGE OVER TIME (dB)":"DISTORTION VS INPUT LEVEL";
+        bool isSpec=mode==0,isHarm=mode==1||mode==8,isWave=mode==2,isTransfer=mode==3,isSweep=mode==4,isCurve=mode==5,isEnvelope=mode==6,isGain=mode==7;
+        auto& points=mode==8?aliases:isSpec?spectrum:isHarm?harmonics:isSweep?sweep:isCurve?curve:(isEnvelope||isGain)?envelope:wave;
+        String heading=mode==8?"FOLDED HARMONIC CANDIDATES (dBc)":isSpec?"OUTPUT SPECTRUM (dBFS peak/bin)":isHarm?"HARMONICS (dBc)":isWave?"INPUT / OUTPUT WAVEFORM":isTransfer?"INPUT / OUTPUT TRANSFER (XY)":isCurve?"STATIC INPUT / OUTPUT (dBFS)":isEnvelope?"STEPPED TONE LEVEL (dBFS)":isGain?"GAIN CHANGE OVER TIME (dB)":"DISTORTION VS INPUT LEVEL";
         g.setColour(muted);g.setFont(12.0f);g.drawText(heading,10,0,getWidth()-20,20,Justification::centredLeft);
-        if(points.empty()){g.drawText("Run a matching analysis to display measured data",r.toNearestInt(),Justification::centred);return;}
+        if(points.empty()){g.drawText(mode==8?"No unambiguous folded orders, or no measurement yet":"Run a matching analysis to display measured data",r.toNearestInt(),Justification::centred);return;}
         double xl=isSpec?std::max(1.0,points.front().x):isHarm?0.5:isWave?0:isTransfer?-1:(isEnvelope||isGain)?0:-60;
         double xh=isSpec?points.back().x:isHarm?points.back().x+0.5:isWave?points.back().x:isTransfer?1:(isEnvelope||isGain)?points.back().x:0;
         double yl=isSpec?-150:isHarm?-150:isSweep?-150:(isCurve||isEnvelope)?-70:isGain?-30:-1;
@@ -168,7 +169,7 @@ public:
         }
         auto tick=[&](double f){
             auto px=x(f);g.setColour(Colour(0xff37404a));g.drawVerticalLine(static_cast<int>(px),r.getY(),r.getBottom());
-            g.setColour(muted);String label=isSpec&&f>=1000?String(f/1000,0)+"k":String(f,isWave||isTransfer?2:0);
+            g.setColour(muted);String label=mode==8?("H"+String(f,0)):isSpec&&f>=1000?String(f/1000,0)+"k":String(f,isWave||isTransfer?2:0);
             g.drawText(label,static_cast<int>(px)-25,static_cast<int>(r.getBottom())+1,50,15,Justification::centred);
         };
         if(isSpec){for(double f:{10.,20.,50.,100.,200.,500.,1000.,2000.,5000.,10000.,20000.,50000.,100000.})if(f>=xl&&f<=xh)tick(f);}
@@ -189,6 +190,7 @@ public:
             if(isHarm){for(auto& p:points){
                 g.setColour(p.x==1?accent:Colour(0xffe9ad65));
                 auto py=y(std::clamp(p.y,yl,yh));g.fillRect(x(p.x)-5,py,10.0f,r.getBottom()-py);
+                if(mode==8&&p.y>-145){g.setFont(9.0f);g.drawText(String(p.w/1000,1)+"k",static_cast<int>(x(p.x))-23,static_cast<int>(py)-13,46,12,Justification::centred);}
             }}
             else {draw(false,accent);if(isWave||isSweep||isEnvelope||isCurve)draw(true,Colour(0xffe9ad65));}
         }
@@ -202,7 +204,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     ListBox list{"Plugins",this};
     TextButton editPlugin{"Edit plugin"},applyParam{"Apply value"},resetSettings{"Reset settings"},closeEditor{"Close editor"},genericParams{"CLAP params"};
     ToggleButton autoRefresh{"Auto refresh"};
-    TextButton exportCsv{"Export CSV"};
+    TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"};
+    std::unique_ptr<FileChooser> presetChooser;
     std::unique_ptr<FileChooser> exportChooser;
     std::map<std::string,std::string> measurementMeta;
     String lastCsv;
@@ -238,6 +241,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         paramChoice.setEnabled(!b&&!parameters.empty());paramValue.setEnabled(!b&&!parameters.empty());
         applyParam.setEnabled(!b&&paramChoice.getSelectedId()>0);
         exportCsv.setEnabled(lastCsv.isNotEmpty());
+        savePreset.setEnabled(!b&&types.getSelectedId()>0);loadPreset.setEnabled(!b&&types.getSelectedId()>0);
         closeEditor.setEnabled(sessionRunning&&!sessionClosing);autoRefresh.setEnabled(sessionRunning&&!sessionClosing);
         genericParams.setEnabled(!b&&types.getSelectedId()>0&&clap());
         if(sessionRunning&&!sessionClosing){
@@ -303,14 +307,83 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         plot.setData(std::move(points));recordResult(r.output);status.setText("Linear response complete",dontSendNotification);repaint();
     }
     void updateView(){
-        bool lin=linear(), sweep=analysis.getSelectedId()==3, dyn=analysis.getSelectedId()==4;
+        bool lin=linear(), sweep=analysis.getSelectedId()==3, dyn=analysis.getSelectedId()==4, alias=analysis.getSelectedId()==5;
         plot.setVisible(lin);tonePlot.setVisible(!lin);phaseView.setVisible(lin);
         hold.setVisible(lin);clearHold.setVisible(lin);zoom.setVisible(lin);
-        toneView.setVisible(!lin&&!sweep&&!dyn);
+        toneView.setVisible(!lin&&!sweep&&!dyn&&!alias);
         dynamicsView.setVisible(dyn);stepHigh.setVisible(dyn);stepDuration.setVisible(dyn);
-        tonePlot.setMode(dyn?4+dynamicsView.getSelectedId():sweep?4:toneView.getSelectedId()-1);
+        tonePlot.setMode(alias?8:dyn?4+dynamicsView.getSelectedId():sweep?4:toneView.getSelectedId()-1);
     }
     String pluginKey()const{return currentPath+"\n"+String(types.getSelectedId());}
+    void choosePreset(bool saving){
+        if(busy||types.getSelectedId()<=0)return;
+        auto key=pluginKey();
+        auto path=currentPath;auto type=types.getText();
+        int index=types.getSelectedId();
+        presetChooser=std::make_unique<FileChooser>(saving?"Save plugin preset":"Load plugin preset",
+            File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("plugin.opa-preset"),"*.opa-preset");
+        auto flags=saving?FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting:
+                          FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles;
+        presetChooser->launchAsync(flags,[safe=Component::SafePointer<MainView>(this),saving,key,path,type,index](const FileChooser& fc){
+            auto* self=safe.getComponent();if(!self)return;auto file=fc.getResult();if(file==File{})return;
+            if(self->busy||self->pluginKey()!=key){self->status.setText("Plugin selection changed",dontSendNotification);return;}
+            try{
+                if(saving){
+                    auto root=var(new DynamicObject());
+                    auto* obj=root.getDynamicObject();
+                    obj->setProperty("version",1);obj->setProperty("path",path);obj->setProperty("type",type);obj->setProperty("index",index);
+                    auto it=self->savedStates.find(key);
+                    bool has=it!=self->savedStates.end()&&it->second.existsAsFile();
+                    MemoryBlock bytes;
+                    if(has&&(it->second.getSize()>64*1024*1024||!it->second.loadFileAsData(bytes)))throw std::runtime_error("Cannot read state");
+                    obj->setProperty("hasState",has);obj->setProperty("state",bytes.toBase64Encoding());
+                    Array<var> params;
+                    auto ov=self->overrides.find(key);
+                    if(ov!=self->overrides.end())for(auto& [id,value]:ov->second){
+                        auto entry=var(new DynamicObject());entry.getDynamicObject()->setProperty("id",id);
+                        entry.getDynamicObject()->setProperty("value",value);params.add(entry);
+                    }
+                    if(!has&&params.isEmpty())throw std::runtime_error("Edit and close the plugin before saving");
+                    obj->setProperty("params",var(params));
+                    if(!file.hasFileExtension("opa-preset"))file=file.withFileExtension("opa-preset");
+                    if(!file.replaceWithText(JSON::toString(root)))throw std::runtime_error("Preset write failed");
+                }else{
+                    if(!file.existsAsFile()||file.getSize()>96*1024*1024)throw std::runtime_error("Invalid preset size");
+                    auto root=JSON::parse(file.loadFileAsString());auto* obj=root.getDynamicObject();
+                    if(!obj||static_cast<int>(obj->getProperty("version"))!=1||
+                       obj->getProperty("path").toString()!=path||obj->getProperty("type").toString()!=type||
+                       static_cast<int>(obj->getProperty("index"))!=index)throw std::runtime_error("Preset does not match selected plugin path/type");
+                    auto has=static_cast<bool>(obj->getProperty("hasState"));
+                    MemoryBlock bytes;
+                    if(has&&(!bytes.fromBase64Encoding(obj->getProperty("state").toString())||bytes.getSize()>64*1024*1024))
+                        throw std::runtime_error("Invalid preset state");
+                    auto paramsVar=obj->getProperty("params");auto* params=paramsVar.getArray();
+                    if(!params||params->size()>1024)throw std::runtime_error("Invalid preset parameters");
+                    std::map<String,String> newOverrides;
+                    for(auto& item:*params){
+                        auto* entry=item.getDynamicObject();if(!entry||!self->clap())throw std::runtime_error("Invalid parameter entry");
+                        auto id=entry->getProperty("id").toString(),value=entry->getProperty("value").toString();
+                        if(id.isEmpty()||!id.containsOnly("0123456789")||id.length()>10||!opa::csvNumber(value.toStdString()))
+                            throw std::runtime_error("Invalid parameter data");
+                        newOverrides[id]=value;
+                    }
+                    if(!has&&newOverrides.empty())throw std::runtime_error("Empty preset");
+                    File newState;
+                    if(has){
+                        if(self->stateDirectory.createDirectory().failed())throw std::runtime_error("Cannot create session directory");
+                        newState=self->stateDirectory.getChildFile(Uuid().toString()+".state");
+                        if(!newState.replaceWithData(bytes.getData(),bytes.getSize()))throw std::runtime_error("Cannot stage preset state");
+                    }
+                    auto old=self->savedStates.find(key);
+                    if(old!=self->savedStates.end()){old->second.deleteFile();self->savedStates.erase(old);}
+                    if(has)self->savedStates[key]=newState;
+                    self->overrides[key]=std::move(newOverrides);
+                    self->clearParams();self->clearResult();
+                }
+                self->status.setText(saving?"Preset saved":"Preset loaded; measure to apply",dontSendNotification);
+            }catch(const std::exception& e){self->status.setText(String::fromUTF8(e.what()),dontSendNotification);}
+        });
+    }
     void clearParams(){parameters.clear();paramChoice.clear();paramValue.clear();setBusy(busy);}
     void appendPluginSettings(StringArray& args){
         auto key=pluginKey();
@@ -343,6 +416,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         StringArray args=settings();
         auto mode=analysis.getSelectedId();
         if(mode==3)args.add("sweep");
+        if(mode==5)args.add("aliasing");
         if(mode==4){
             args.add("dynamics");args.add("-36");args.add(String(stepHigh.getSelectedId()-101));
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
@@ -436,6 +510,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         args.addArray(settings());
         bool sweep=analysis.getSelectedId()==3,dyn=analysis.getSelectedId()==4;
         if(sweep)args.add("sweep");
+        if(analysis.getSelectedId()==5)args.add("aliasing");
         if(dyn){
             args.add("dynamics");args.add("-36");args.add(String(stepHigh.getSelectedId()-101));
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
@@ -478,6 +553,12 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         thdn=String(field(r.output,"thdn_ratio").getDoubleValue()*100,6)+" %";
         tonePlot.load(r.output);
         latency=l+" samples";frequency=String(f.getDoubleValue(),2)+" Hz";valid=true;recordResult(r.output);
+        if(field(r.output,"alias_end")=="1"){
+            auto ratio=field(r.output,"alias_ratio").getDoubleValue();
+            auto ambiguous=field(r.output,"alias_ambiguous");
+            thd=String(ratio*100,6)+" %";tonePlot.setMode(8);
+            log.setText("Folded orders 2–20: candidate energy relative to fundamental. "+ambiguous+" ambiguous orders excluded. Labels show folded kHz. Not a pure alias/noise separation.",false);
+        }
         status.setText("Measurement complete",dontSendNotification);repaint();
     }
     void launch(String label,StringArray args,int timeout,std::function<void(Result)> done) {
@@ -536,9 +617,9 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(26.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("PRE-ALPHA 0.0.11  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("PRE-ALPHA 0.0.12  /  OFFLINE AUDIO MEASUREMENT",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Select a plugin candidate",dontSendNotification);details.setColour(Label::textColourId,muted);
         status.setText("Ready — discover plugins or run a reference test",dontSendNotification);status.setColour(Label::textColourId,accent);
@@ -556,13 +637,14 @@ public:
         closeEditor.onClick=[this]{closeSession();};genericParams.onClick=[this]{readParams();};
         autoRefresh.setColour(ToggleButton::textColourId,ink);
         exportCsv.onClick=[this]{exportMeasurement();};
+        savePreset.onClick=[this]{choosePreset(true);};loadPreset.onClick=[this]{choosePreset(false);};
         applyParam.onClick=[this]{applySelectedParam();};
         resetSettings.onClick=[this]{
             auto key=pluginKey();auto it=savedStates.find(key);
             if(it!=savedStates.end()){it->second.deleteFile();savedStates.erase(it);}
             overrides.erase(key);clearParams();clearResult();status.setText("Plugin settings reset to defaults",dontSendNotification);
         };
-        analysis.addItem("Harmonic analysis",1);analysis.addItem("Linear response",2);analysis.addItem("Distortion sweep",3);analysis.addItem("Dynamics",4);analysis.setSelectedId(2);
+        analysis.addItem("Harmonic analysis",1);analysis.addItem("Linear response",2);analysis.addItem("Distortion sweep",3);analysis.addItem("Dynamics",4);analysis.addItem("Aliasing",5);analysis.setSelectedId(2);
         for(int v:{44100,48000,88200,96000,192000})rate.addItem(String(v)+" Hz",v);
         rate.setSelectedId(48000);
         for(int v:{64,128,256,512,1024,2048})block.addItem(String(v)+" samples",v);
@@ -584,7 +666,7 @@ public:
         stepHigh.setSelectedId(95);
         for(int v:{1,2,5})stepDuration.addItem(String(v)+" s hold",v);
         stepDuration.setSelectedId(1);
-        analysis.onChange=[this]{clearResult();updateView();};
+        analysis.onChange=[this]{clearResult();if(analysis.getSelectedId()==5)toneFrequency.setSelectedId(10000,dontSendNotification);updateView();};
         updateView();
         hold.onClick=[this]{if(plot.hasData())plot.hold();};
         clearHold.onClick=[this]{plot.clearHold();};
@@ -614,6 +696,12 @@ public:
         setSize(1200,800);
     }
     bool canClose(){if(!busy)return true;status.setText("Close the plugin editor or let the active measurement finish first",dontSendNotification);return false;}
+    bool smokeAlias(Result r){
+        analysis.setSelectedId(5,dontSendNotification);updateView();
+        auto done=field(r.output,"alias_end")=="1";handleMeasurement(std::move(r));
+        auto image=createComponentSnapshot(getLocalBounds());
+        return done&&valid&&!image.isNull()&&thd=="0.000000 %";
+    }
     bool smokeDynamics(Result r) {
         analysis.setSelectedId(4,dontSendNotification);updateView();handleDynamics(std::move(r));
         auto image=createComponentSnapshot(getLocalBounds());
@@ -632,7 +720,7 @@ public:
     }
     ~MainView() override {
         stopTimer();if(sessionRunning)closeSession();
-        exportChooser.reset();chooser.reset();
+        presetChooser.reset();exportChooser.reset();chooser.reset();
         if(worker.joinable())worker.join();
         stateDirectory.deleteRecursively();
         setLookAndFeel(nullptr);
@@ -643,7 +731,7 @@ public:
         area.removeFromTop(76);area.removeFromLeft(300);
         auto cards=area.removeFromTop(86).reduced(0,8);
         bool dyn=analysis.getSelectedId()==4;
-        String labels[]={dyn?"HIGH GAIN":"GAIN",dyn?"ATTACK":"THD",dyn?"RELEASE":"THD+N","LATENCY","FREQ / RATE"};
+        String labels[]={dyn?"HIGH GAIN":"GAIN",dyn?"ATTACK":analysis.getSelectedId()==5?"ALIAS CAND.":"THD",dyn?"RELEASE":"THD+N","LATENCY","FREQ / RATE"};
         String values[]={gain,thd,thdn,latency,frequency};
         for(int i=0;i<5;++i){
             auto r=cards.removeFromLeft(cards.getWidth()/(5-i)).reduced(4);
@@ -660,6 +748,7 @@ public:
         auto buttons=left.removeFromTop(34);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         left.removeFromTop(8);
         auto sessionRow=left.removeFromBottom(34);closeEditor.setBounds(sessionRow.removeFromLeft(sessionRow.getWidth()/2).reduced(2));autoRefresh.setBounds(sessionRow.reduced(2));
+        auto presetRow=left.removeFromBottom(34);savePreset.setBounds(presetRow.removeFromLeft(presetRow.getWidth()/2).reduced(2));loadPreset.setBounds(presetRow.reduced(2));
         auto exportRow=left.removeFromBottom(34);genericParams.setBounds(exportRow.removeFromLeft(exportRow.getWidth()/2).reduced(2));exportCsv.setBounds(exportRow.reduced(2));
         auto settingsRow=left.removeFromBottom(34);editPlugin.setBounds(settingsRow.removeFromLeft(settingsRow.getWidth()/2).reduced(2));resetSettings.setBounds(settingsRow.reduced(2));
         auto valueRow=left.removeFromBottom(34);paramValue.setBounds(valueRow.removeFromLeft(valueRow.getWidth()/2).reduced(2));applyParam.setBounds(valueRow.reduced(2));
@@ -691,14 +780,14 @@ class App final:public JUCEApplication{
     std::unique_ptr<Window> window;
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.0.11";}
+    const String getApplicationVersion()override{return "0.0.12";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto image=view.createComponentSnapshot(view.getLocalBounds());
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
-             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000)))setApplicationReturnValue(1);}
+             if(image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000)))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();

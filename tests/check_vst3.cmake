@@ -91,3 +91,11 @@ if(NOT "${code}" STREQUAL "0" OR NOT out MATCHES "state_saved=1")
   message(FATAL_ERROR "VST3 editor smoke failed: ${code}; ${err}")
 endif()
 file(REMOVE "${state}")
+
+execute_process(COMMAND "${PROBE}" --vst3 "${PLUGIN}" 0 48000 127 4096 -6 10000 aliasing
+  RESULT_VARIABLE code OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 30)
+string(REGEX MATCH "alias_ratio=([0-9]+[.][0-9]+)" match "${out}")
+set(alias "${CMAKE_MATCH_1}")
+if(NOT "${code}" STREQUAL "0" OR NOT match OR alias GREATER 0.000001 OR NOT out MATCHES "alias_end=1" OR NOT out MATCHES "alias=3,")
+  message(FATAL_ERROR "Reference alias measurement failed: ${code}; ${err}")
+endif()

@@ -29,6 +29,15 @@ struct HarmonicResult {
 };
 HarmonicResult measureHarmonics(Processor&, ProcessSpec, double requestedHz, double inputPeak,
                                 std::size_t fftSize=65536, std::size_t harmonics=10);
+struct AliasPoint { std::size_t order; double originalHz, foldedHz, dbc; };
+struct AliasResult {
+    HarmonicResult measured;
+    std::vector<AliasPoint> candidates;
+    double candidateRatio=0;
+    std::size_t ambiguousCount=0;
+};
+// Coherent single-tone harmonic foldback identification, orders 2 through 20.
+AliasResult measureAliasing(Processor&,ProcessSpec,double requestedHz,double inputPeak,std::size_t fftSize=65536);
 struct DynamicsPoint { double inputDb, outputDb, gainDb; };
 struct EnvelopePoint { double ms, inputDb, outputDb, gainDb; };
 struct DynamicsResult {

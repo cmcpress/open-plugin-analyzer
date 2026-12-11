@@ -29,6 +29,7 @@ inline std::string measurementCsv(const std::string& raw,const std::map<std::str
     };
     for(auto& [key,value]:metadata)row("metadata",{key},{value},false);
     const std::map<std::string,std::vector<std::string>> fields={
+        {"alias",{"harmonic_order","unfolded_frequency_hz","folded_frequency_hz","relative_dbc"}},
         {"point",{"frequency_hz","magnitude_db","wrapped_phase_deg","unwrapped_phase_deg"}},
         {"spectrum",{"frequency_hz","peak_dbfs_per_bin"}},
         {"harmonic",{"order","frequency_hz","peak_dbfs","relative_dbc"}},

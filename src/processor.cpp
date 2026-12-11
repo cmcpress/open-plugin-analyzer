@@ -8,8 +8,8 @@
 #include <stdexcept>
 #include <vector>
 namespace opa {
-HarmonicResult measureHarmonics(Processor& p, ProcessSpec spec,double hz,double inputPeak,
-                       std::size_t n,std::size_t harmonics) {
+static HarmonicResult measureHarmonicsImpl(Processor& p, ProcessSpec spec,double hz,double inputPeak,
+                       std::size_t n,std::size_t harmonics,std::vector<double>* bins=nullptr) {
     if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||
        spec.blockSize==0||spec.blockSize>65536||!std::has_single_bit(n)||n<64||n>1048576||
        !std::isfinite(hz)||hz<=0||hz>=spec.sampleRate/2||
@@ -37,6 +37,7 @@ HarmonicResult measureHarmonics(Processor& p, ProcessSpec spec,double hz,double 
     }
     if(p.latency()!=latency)throw std::runtime_error("Plugin latency changed during tone measurement");
     auto s=fft(result);
+    if(bins){bins->resize(n/2+1);for(std::size_t k=0;k<=n/2;++k)(*bins)[k]=peak(s,k);}
     auto fundamental=peak(s,bin);
     if(!std::isfinite(fundamental)||fundamental<=1e-15)throw std::runtime_error("No measurable fundamental");
     auto db=[](double a){return 20*std::log10(std::max(1e-15,a));};
@@ -80,6 +81,32 @@ HarmonicResult measureHarmonics(Processor& p, ProcessSpec spec,double hz,double 
         double x=inputPeak*std::sin(2*std::numbers::pi*static_cast<double>(bin)*j/n);
         r.waveform.push_back({1000.0*i/spec.sampleRate,x,result[i]});
     }
+    return r;
+}
+HarmonicResult measureHarmonics(Processor& p,ProcessSpec spec,double hz,double inputPeak,std::size_t n,std::size_t harmonics){
+    return measureHarmonicsImpl(p,spec,hz,inputPeak,n,harmonics);
+}
+AliasResult measureAliasing(Processor& p,ProcessSpec spec,double hz,double inputPeak,std::size_t n){
+    std::vector<double> bins;
+    AliasResult r;
+    r.measured=measureHarmonicsImpl(p,spec,hz,inputPeak,n,20,&bins);
+    auto fundamental=static_cast<std::size_t>(std::llround(r.measured.tone.frequencyHz*n/spec.sampleRate));
+    auto fold=[n](std::size_t k){k%=n;return std::min(k,n-k);};
+    // Exclude collisions with DC, Nyquist, fundamental, or any other
+    // candidate order in the finite model. Count a spectral bin only once.
+    std::vector<unsigned> counts(n/2+1);
+    for(std::size_t order=1;order<=20;++order)++counts[fold(order*fundamental)];
+    double sum=0;
+    for(std::size_t order=2;order<=20;++order){
+        if(order*fundamental<=n/2)continue;
+        auto k=fold(order*fundamental);
+        if(k==0||k==n/2||counts[k]!=1){++r.ambiguousCount;continue;}
+        auto ratio=bins[k]/bins[fundamental];
+        sum+=ratio*ratio;
+        r.candidates.push_back({order,order*r.measured.tone.frequencyHz,
+            k*spec.sampleRate/n,20*std::log10(std::max(1e-15,ratio))});
+    }
+    r.candidateRatio=std::sqrt(sum);
     return r;
 }
 ToneResult measureTone(Processor& p,ProcessSpec spec,double hz,double inputPeak,std::size_t n,std::size_t harmonics){
