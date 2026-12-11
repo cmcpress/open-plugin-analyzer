@@ -3,6 +3,8 @@
 #include <clap/ext/audio-ports.h>
 #include <clap/ext/thread-check.h>
 #include <clap/ext/params.h>
+#include <clap/ext/state.h>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #ifdef OPA_TEST_CLAP_GUI
@@ -127,9 +129,24 @@ static const clap_plugin_gui_t nativeGui=[]{
     g.get_size=guiSize;g.set_parent=guiParent;g.show=guiShow;g.hide=guiHide;return g;
 }();
 #endif
+static bool CLAP_ABI stateSave(const clap_plugin_t* p,const clap_ostream_t* out){
+    double v=s(p).gain;auto* bytes=reinterpret_cast<const char*>(&v);
+    for(std::size_t i=0;i<sizeof(v);){
+        auto n=out->write(out,bytes+i,sizeof(v)-i);if(n<=0)return false;i+=static_cast<std::size_t>(n);
+    }return true;
+}
+static bool CLAP_ABI stateLoad(const clap_plugin_t* p,const clap_istream_t* in){
+    double v=0;auto* bytes=reinterpret_cast<char*>(&v);
+    for(std::size_t i=0;i<sizeof(v);){
+        auto n=in->read(in,bytes+i,sizeof(v)-i);if(n<=0)return false;i+=static_cast<std::size_t>(n);
+    }
+    if(!std::isfinite(v)||v<0||v>1)return false;s(p).gain=v;return true;
+}
 static const void* CLAP_ABI extension(const clap_plugin_t*,const char* id){
     static const clap_plugin_audio_ports_t ports{portsCount,portsGet};
     static const clap_plugin_params_t params{paramCount,paramInfo,paramValue,toText,fromText,flush};
+    static const clap_plugin_state_t state{stateSave,stateLoad};
+    if(std::strcmp(id,CLAP_EXT_STATE)==0)return &state;
     if(std::strcmp(id,CLAP_EXT_PARAMS)==0)return &params;
 #ifdef OPA_TEST_CLAP_GUI
     if(std::strcmp(id,CLAP_EXT_GUI)==0)return &nativeGui;
