@@ -241,7 +241,10 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     ListBox list{"Plugins",this};
     TextButton editPlugin{"Open plugin UI"},applyParam{"Apply value"},resetSettings{"Reset settings"},closeEditor{"Close plugin UI"},genericParams{"CLAP params"};
     ToggleButton autoRefresh{"Auto refresh"},driveMeters{"Drive meters"};
-    TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"};
+    TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"},openLogs{"Logs"};
+    File diagnosticFile;
+    bool diagnosticFailed=false;
+    static constexpr int64 logLimit=4*1024*1024;
     std::unique_ptr<FileChooser> presetChooser;
     std::unique_ptr<FileChooser> exportChooser;
     std::map<std::string,std::string> measurementMeta;
@@ -269,6 +272,39 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     String currentPath;
     String gain=noValue,thd=noValue,thdn=noValue,latency=noValue,frequency=noValue;
     bool valid=false;
+    void initDiagnostics(){
+        auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
+        if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
+        diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
+        diagnostic("START","OpenPluginAnalyzer 0.1.3 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        // Retain at most 20 previous logs; never delete the current session.
+        auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
+        std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
+        for(int i=20;i<files.size();++i)if(files[i]!=diagnosticFile)files[i].deleteFile();
+    }
+    void diagnostic(const String& event,const String& body){
+        if(diagnosticFailed||diagnosticFile==File{})return;
+        if(diagnosticFile.existsAsFile()&&diagnosticFile.getSize()>=logLimit){
+            auto previous=diagnosticFile.withFileExtension("previous.log");
+            if(!diagnosticFile.moveFileTo(previous)){diagnosticFailed=true;return;}
+        }
+        auto bounded=body.substring(0,65536);
+        if(body.length()>bounded.length())bounded+="\n[output truncated]";
+        if(!diagnosticFile.appendText(Time::getCurrentTime().toISO8601(true)+" ["+event+"] "+bounded+"\n",false,false,"\n"))diagnosticFailed=true;
+    }
+    void diagnosticResult(const String& label,const Result& r){
+        String output;
+        if(r.code!=0)output=r.output;
+        else{
+            for(auto& line:StringArray::fromLines(r.output)){
+                if(line.startsWith("point=")||line.startsWith("wave=")||line.startsWith("spectrum=")||
+                   line.startsWith("envelope=")||line.startsWith("harmonic=")||line.startsWith("curve=")||
+                   line.startsWith("alias=")||line.startsWith("sweep=")||line.startsWith("kernel=")||line.startsWith("perf_block="))continue;
+                output+=line+"\n";
+            }
+        }
+        diagnostic("RESULT",label+" | exit="+String(r.code)+"\n"+output);
+    }
     void setBusy(bool b) {
         busy=b; discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing));search.setEnabled(!b);types.setEnabled(!b&&types.getNumItems()>1);
@@ -500,15 +536,16 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!request.replaceWithText(String(mode==2?"linear":"tone")+" "+args.joinIntoString(" ")+"\n")){
             status.setText("Cannot write editor request",dontSendNotification);return;
         }
+        diagnostic("MEASURE REQUEST",currentPath+" | type="+types.getText()+" | "+analysis.getText()+" | "+args.joinIntoString(" "));
         captureMetadata(false);sessionMode=mode;sessionPending=true;lastRequest=Time::getMillisecondCounterHiRes();
         setBusy(true);status.setText("Measuring the open plugin...",dontSendNotification);
     }
     void timerCallback()override{
         if(!sessionRunning)return;
         auto meterError=sessionDir.getChildFile("meter_error");
-        if(meterError.existsAsFile()){log.setText("Meter processing stopped: "+meterError.loadFileAsString(),false);meterError.deleteFile();driveMeters.setToggleState(false,dontSendNotification);}
+        if(meterError.existsAsFile()){diagnostic("METER ERROR",currentPath+" | "+meterError.loadFileAsString());log.setText("Meter processing stopped: "+meterError.loadFileAsString(),false);meterError.deleteFile();driveMeters.setToggleState(false,dontSendNotification);}
         if(!sessionReady&&sessionDir.getChildFile("ready").existsAsFile()){
-            sessionReady=true;setBusy(true);status.setText("Plugin open - measuring...",dontSendNotification);
+            sessionReady=true;diagnostic("EDITOR READY",currentPath+" | "+types.getText());setBusy(true);status.setText("Plugin open - measuring...",dontSendNotification);
             requestSession();
         }
         auto response=sessionDir.getChildFile("response");
@@ -518,6 +555,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             sessionPending=false;
             auto body=data.fromFirstOccurrenceOf("\n",false,false);
             Result r{data.startsWith("ok\n")?0:1,body};
+            diagnosticResult("Session measurement | "+currentPath,r);
             if(sessionMode==2)handleResponse(std::move(r));
             else if(sessionMode==4)handleDynamics(std::move(r));
             else if(sessionMode==3){
@@ -526,7 +564,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     status.setText("Distortion sweep complete",dontSendNotification);
                 }else{log.setText(r.output,false);status.setText("Sweep failed",dontSendNotification);}
             }else handleMeasurement(std::move(r));
-            if(!valid){autoRefresh.setToggleState(false,dontSendNotification);}
+            if(!valid){diagnostic("MEASUREMENT INVALID",currentPath+" | "+status.getText());autoRefresh.setToggleState(false,dontSendNotification);}
             setBusy(true);
         }
         if(!workflowTest&&autoRefresh.getToggleState()&&!sessionPending&&!sessionClosing&&analysis.getSelectedId()<=2&&
@@ -535,7 +573,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     void closeSession(){
         if(!sessionRunning)return;
         if(sessionDir.getChildFile("close").replaceWithText("close\n")){
-            sessionClosing=true;autoRefresh.setToggleState(false,dontSendNotification);
+            diagnostic("EDITOR CLOSE REQUEST",currentPath);sessionClosing=true;autoRefresh.setToggleState(false,dontSendNotification);
             status.setText("Closing editor after current measurement...",dontSendNotification);setBusy(true);
         }
     }
@@ -654,11 +692,12 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(busy)return;
         if(worker.joinable())worker.join();
         setBusy(true);status.setText(label,dontSendNotification);log.clear();
+        diagnostic("WORKER START",label+" | "+currentPath+" | type="+types.getText()+" | timeout_ms="+String(timeout)+"\n"+args.joinIntoString("\n"));
         Component::SafePointer<MainView> safe(this);
-        worker=std::thread([safe,args=std::move(args),timeout,done=std::move(done)]()mutable{
+        worker=std::thread([safe,args=std::move(args),timeout,label,done=std::move(done)]()mutable{
             auto r=runWorker(args,timeout);
-            MessageManager::callAsync([safe,r=std::move(r),done=std::move(done)]()mutable{
-                if(auto* self=safe.getComponent()){self->busy=false;done(std::move(r));self->setBusy(self->busy);}
+            MessageManager::callAsync([safe,r=std::move(r),label,done=std::move(done)]()mutable{
+                if(auto* self=safe.getComponent()){self->diagnosticResult(label,r);self->busy=false;done(std::move(r));self->diagnostic("STATUS",self->status.getText());self->setBusy(self->busy);}
             });
         });
     }
@@ -726,9 +765,9 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&advanced})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&advanced,&openLogs})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.2  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.3  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -736,6 +775,8 @@ public:
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab})tab->setColour(TextButton::buttonOnColourId,Colour(0xff2c6960));
         linearTab.onClick=[this]{selectTab(2);};harmonicTab.onClick=[this]{selectTab(1);};scopeTab.onClick=[this]{selectTab(1,true);};
         dynamicsTab.onClick=[this]{selectTab(4);};aliasTab.onClick=[this]{selectTab(5);};sweepTab.onClick=[this]{selectTab(3);};
+        initDiagnostics();openLogs.onClick=[this]{if(diagnosticFailed||!diagnosticFile.existsAsFile())status.setText("Diagnostic log unavailable: check application data folder permissions",dontSendNotification);else diagnosticFile.revealToUser();};
+        openLogs.setTooltip("Open the local diagnostic log folder. Logs contain plugin paths and test settings.");
         advanced.onClick=[this]{advancedOpen=!advancedOpen;advanced.setToggleState(advancedOpen,dontSendNotification);refreshLayout();};
         status.setText("Discover plugins, then click a plugin to open its interface",dontSendNotification);status.setColour(Label::textColourId,accent);
         log.setMultiLine(true);log.setReadOnly(true);log.setScrollbarsShown(true);
@@ -837,8 +878,9 @@ public:
         return -1;
     }
     bool canClose(){if(!busy)return true;status.setText("Close the plugin editor or let the active measurement finish first",dontSendNotification);return false;}
-    bool smokeStartup()const{
-        return gain==noValue&&thd==noValue&&thdn==noValue&&latency==noValue&&frequency==noValue&&
+    bool smokeStartup(){
+        diagnostic("SMOKE TEST","Startup formatting check");
+        return diagnosticFile.existsAsFile()&&diagnosticFile.loadFileAsString().contains("SMOKE TEST")&&gain==noValue&&thd==noValue&&thdn==noValue&&latency==noValue&&frequency==noValue&&
             noValue.length()==1&&noValue[0]==0x2014&&heading.getText()=="PLUGIN LIBRARY (0)"&&
             formatHz(48000)=="48 kHz"&&formatHz(44100)=="44.1 kHz"&&
             formatHz(9999.76)=="10 kHz"&&formatHz(10000.24)=="10 kHz"&&formatHz(12345)=="12.35 kHz";
@@ -866,7 +908,7 @@ public:
         return valid&&plot.hasData()&&!image.isNull()&&gain.startsWith("-6.021")&&frequency=="48 kHz";
     }
     ~MainView() override {
-        stopTimer();if(sessionRunning)closeSession();
+        diagnostic("STOP","Application closing");stopTimer();if(sessionRunning)closeSession();
         presetChooser.reset();exportChooser.reset();chooser.reset();
         if(worker.joinable())worker.join();
         stateDirectory.deleteRecursively();
@@ -894,7 +936,7 @@ public:
         heading.setBounds(left.removeFromTop(24));
         auto buttons=left.removeFromTop(32);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         search.setBounds(left.removeFromTop(32).reduced(2));
-        auto utility=left.removeFromBottom(32);advanced.setBounds(utility.removeFromLeft(utility.getWidth()/2).reduced(2));exportCsv.setBounds(utility.reduced(2));
+        auto utility=left.removeFromBottom(32);advanced.setBounds(utility.removeFromLeft(utility.getWidth()/3).reduced(2));openLogs.setBounds(utility.removeFromLeft(utility.getWidth()/2).reduced(2));exportCsv.setBounds(utility.reduced(2));
         auto presetRow=left.removeFromBottom(32);savePreset.setBounds(presetRow.removeFromLeft(presetRow.getWidth()/2).reduced(2));loadPreset.setBounds(presetRow.reduced(2));
         if(advancedOpen&&clap()){
             auto valueRow=left.removeFromBottom(32);paramValue.setBounds(valueRow.removeFromLeft(valueRow.getWidth()/2).reduced(2));applyParam.setBounds(valueRow.reduced(2));
@@ -940,7 +982,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.2";}
+    const String getApplicationVersion()override{return "0.1.3";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup();auto image=view.createComponentSnapshot(view.getLocalBounds());
