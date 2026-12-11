@@ -993,7 +993,7 @@ public:
         addPath(plugin);list.selectRow(paths.indexOf(plugin));
     }
     int workflowTestResult(){
-        if(Time::getMillisecondCounterHiRes()-testStarted>30000)return 1;
+        if(Time::getMillisecondCounterHiRes()-testStarted>35000)return 1;
         if(testPhase==0&&sessionReady&&valid&&!sessionPending){
             if(!plot.hasData()||frequency!="48 kHz"||!gain.startsWith("-6.021")||
                sourceLabel.getText().containsIgnoreCase("internal reference")||!measure.isEnabled())return 1;
@@ -1001,8 +1001,15 @@ public:
         }
         if(testPhase==1&&!busy&&!sessionRunning){
             if(!savedStates.contains(pluginKey()))return 1;
+            chainsOpen=true;refreshLayout();
+            chainChoice.setSelectedId(1,dontSendNotification);addChainStage();addChainStage();
+            chainChoice.setSelectedId(2,dontSendNotification);addChainStage();addChainStage();changeStage(false);
+            if(chains[0].size()!=2||chains[1].size()!=2||!chains[1][1].bypass)return 1;
+            testPhase=2;compareBoth();
+        }
+        if(testPhase==2&&!busy){
             auto image=createComponentSnapshot(getLocalBounds());
-            return image.isNull()?1:0;
+            return valid&&gain.startsWith("-6.021")&&sourceLabel.getText().startsWith("Chain B")&&!image.isNull()?0:1;
         }
         if(testPhase==0&&!busy&&!sessionRunning)return 1;
         return -1;
@@ -1010,10 +1017,16 @@ public:
     bool canClose(){if(!busy)return true;status.setText("Close the plugin editor or let the active measurement finish first",dontSendNotification);return false;}
     bool smokeStartup(){
         diagnostic("SMOKE TEST","Startup formatting check");
-        return diagnosticFile.existsAsFile()&&diagnosticFile.loadFileAsString().contains("SMOKE TEST")&&gain==noValue&&thd==noValue&&thdn==noValue&&latency==noValue&&frequency==noValue&&
+        diagnosticResult("Synthetic failure check",Result{37,"synthetic plugin failure"});
+        return diagnosticFile.existsAsFile()&&diagnosticFile.loadFileAsString().contains("exit=37")&&diagnosticFile.loadFileAsString().contains("synthetic plugin failure")&&gain==noValue&&thd==noValue&&thdn==noValue&&latency==noValue&&frequency==noValue&&
             noValue.length()==1&&noValue[0]==0x2014&&heading.getText()=="PLUGIN LIBRARY (0)"&&
             formatHz(48000)=="48 kHz"&&formatHz(44100)=="44.1 kHz"&&
             formatHz(9999.76)=="10 kHz"&&formatHz(10000.24)=="10 kHz"&&formatHz(12345)=="12.35 kHz";
+    }
+    bool smokeAdvanced(Result r,int mode){
+        analysis.setSelectedId(mode,dontSendNotification);updateView();handleAdvanced(std::move(r),mode);
+        auto image=createComponentSnapshot(getLocalBounds());
+        return valid&&tonePlot.hasData()&&!lastCsv.isEmpty()&&!image.isNull();
     }
     bool smokeAlias(Result r){
         analysis.setSelectedId(5,dontSendNotification);updateView();
@@ -1128,7 +1141,7 @@ public:
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
-             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000)))setApplicationReturnValue(1);}
+             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000))||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","1000","hammerstein"},15000),20000),6)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","performance"},15000),20000),7))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();
