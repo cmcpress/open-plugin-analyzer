@@ -17,6 +17,12 @@
 #include <atomic>
 #include <memory>
 #include <thread>
+#if JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 using namespace juce;
 namespace {
 const String noValue=String::charToString(0x2014);
@@ -697,7 +703,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!chains[0].empty())measureChain(0,!chains[1].empty());else measureChain(1,false);
     }
     void setBusy(bool b) {
-        busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||(libraryEditorReady()&&!sessionPending));showMeasureEditors.setEnabled(!b); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
+        bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||(libraryEditorReady()&&!sessionPending));showMeasureEditors.setEnabled(!b); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing&&!sessionPending));search.setEnabled(!b||(libraryEditorReady()&&!sessionPending));types.setEnabled(!b&&types.getNumItems()>1);
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing&&!stageEditing));
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
@@ -724,6 +730,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(analysis.getSelectedId()==8){measure.setEnabled(!b&&(!chains[0].empty()||!chains[1].empty()));reference.setEnabled(false);}
         linearMethod.setEnabled(!b||(libraryEditorReady()&&!sessionPending));
         nullSignal.setEnabled(!b);nullDuration.setEnabled(!b);nullImport.setEnabled(!b);nullAlign.setEnabled(!b);nullMatch.setEnabled(!b);nullRepeat.setEnabled(!b);nullExport.setEnabled(!b&&nullResult.has_value()&&valid);
+        if(changed)uiTrace("BUSY CHANGE");
     }
     void rebuildLibrary(){
         filtering=true;paths.clear();auto needle=search.getText().trim();
@@ -1481,7 +1488,7 @@ public:
         compareChains.onClick=[this]{compareBoth();};editStage.onClick=[this]{editChainStage();};
         nullRepeat.setTooltip("Repeatability only: ignores Chain B entirely");nullRepeat.onClick=[this]{invalidateChainResult();status.setText(nullRepeat.getToggleState()?"Repeatability mode - Chain B ignored":"A/B mode - measure again",dontSendNotification);};
         nullMatch.setTooltip("Optional: fits only a constant nonnegative gain. Raw and aligned results remain unscaled.");
-        initDiagnostics();openLogs.onClick=[this]{if(diagnosticFailed||!diagnosticFile.existsAsFile())status.setText("Diagnostic log unavailable: check application data folder permissions",dontSendNotification);else diagnosticFile.revealToUser();};
+        initDiagnostics();addMouseListener(this,true);openLogs.onClick=[this]{if(diagnosticFailed||!diagnosticFile.existsAsFile())status.setText("Diagnostic log unavailable: check application data folder permissions",dontSendNotification);else diagnosticFile.revealToUser();};
         openLogs.setTooltip("Open the local diagnostic log folder. Logs contain plugin paths and test settings.");
         advanced.onClick=[this]{advancedOpen=!advancedOpen;advanced.setToggleState(advancedOpen,dontSendNotification);refreshLayout();};
         status.setText("Discover plugins, then click a plugin to open its interface",dontSendNotification);status.setColour(Label::textColourId,accent);
@@ -1649,7 +1656,15 @@ public:
         }
         if(testPhase==10&&!busy)return 1;
         if(testPhase==11&&!busy){
-            return valid&&measure.isEnabled()&&linearTab.isEnabled()&&exportCsv.isEnabled()?0:1;
+            if(!valid||!measure.isEnabled()||!linearTab.isEnabled()||!exportCsv.isEnabled())return 1;
+            selectTab(3);testPhase=12;startMeasurement(false);
+        }
+        if(testPhase==12&&!busy){
+            if(!valid||!measure.isEnabled()||!linearTab.isEnabled()||!exportCsv.isEnabled())return 1;
+            testPhase=13;selectTab(2);
+        }
+        if(testPhase==13&&!busy){
+            return valid&&plot.hasData()&&measure.isEnabled()&&linearTab.isEnabled()?0:1;
         }
         if(testPhase==0&&!busy&&!sessionRunning)return 1;
         return -1;
@@ -1702,8 +1717,21 @@ public:
         auto image=createComponentSnapshot(getLocalBounds());
         return valid&&plot.hasData()&&!image.isNull()&&gain.startsWith("-6.021")&&frequency=="48 kHz";
     }
+    // Called by the independent window heartbeat even with no measurement timer.
+    void uiTrace(const String& event,const String& extra={}){
+        diagnostic("UI "+event,"busy="+String(busy?1:0)+" session="+String(sessionRunning?1:0)+" pending="+String(sessionPending?1:0)+
+            " measure="+String(measure.isEnabled()?1:0)+" tabs="+String(linearTab.isEnabled()?1:0)+" cancel="+String(cancelWork.isEnabled()?1:0)+
+            " export="+String(exportCsv.isEnabled()?1:0)+" | "+status.getText()+" | "+extra);
+    }
+    void mouseDown(const MouseEvent& e) override{
+        auto* c=e.eventComponent;
+        // Log analyzer controls, never text contents or clicks in other applications.
+        for(auto* target:{&measure,&cancelWork,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&exportCsv,&editPlugin,&closeEditor,&openLogs}){
+            if(c==target||(c&&target->isParentOf(c))){uiTrace("CLICK",target->getButtonText());return;}
+        }
+    }
     ~MainView() override {
-        hardwareWindow.reset();diagnostic("STOP","Application closing");stopTimer();if(busy&&workerCancel!=File{})workerCancel.replaceWithText("cancel\n");
+        removeMouseListener(this);hardwareWindow.reset();diagnostic("STOP","Application closing");stopTimer();if(busy&&workerCancel!=File{})workerCancel.replaceWithText("cancel\n");
         presetChooser.reset();exportChooser.reset();chooser.reset();
         if(worker.joinable())worker.join();
         stateDirectory.deleteRecursively();
@@ -1794,11 +1822,56 @@ public:
         plot.setBounds(r.reduced(2));tonePlot.setBounds(plot.getBounds());
     }
 };
-class Window final:public DocumentWindow{
+class Window final:public DocumentWindow,private Timer{
+    String previousNativeState;
+    double lastHeartbeat=0;
+    String nativeState(){
+#if JUCE_WINDOWS
+        auto hwnd=static_cast<HWND>(getWindowHandle());
+        if(!hwnd)return "no HWND";
+        auto classify=[hwnd](HWND w)->String{
+            if(!w)return "none";
+            if(w==hwnd||IsChild(hwnd,w))return "analyzer";
+            DWORD pid=0;GetWindowThreadProcessId(w,&pid);
+            return pid==GetCurrentProcessId()?"own-process-other-window":"external-window";
+        };
+        GUITHREADINFO info{};info.cbSize=sizeof(info);
+        bool got=GetGUIThreadInfo(GetCurrentThreadId(),&info)!=0;
+        POINT pt{};RECT rect{};String hit="outside";
+        if(GetCursorPos(&pt)&&GetWindowRect(hwnd,&rect)&&PtInRect(&rect,pt))hit=classify(WindowFromPoint(pt));
+        return "foreground="+classify(GetForegroundWindow())+" capture="+(got?classify(info.hwndCapture):String("unknown"))+
+            " hit="+hit+" native_enabled="+String(IsWindowEnabled(hwnd)?1:0)+" gui_flags="+String(got?static_cast<int>(info.flags):-1)+
+            " maximized="+String(IsZoomed(hwnd)?1:0);
+#else
+        return "active="+String(isActiveWindow()?1:0);
+#endif
+    }
+    void timerCallback()override{
+        auto* view=dynamic_cast<MainView*>(getContentComponent());if(!view)return;
+        auto state=nativeState();auto now=Time::getMillisecondCounterHiRes();
+        if(state!=previousNativeState||now-lastHeartbeat>=5000){
+            view->uiTrace(state!=previousNativeState?"WINDOW":"HEARTBEAT",state);
+            previousNativeState=state;lastHeartbeat=now;
+        }
+    }
 public:
     Window():DocumentWindow("OpenPluginAnalyzer",bg,DocumentWindow::allButtons){
         setUsingNativeTitleBar(true);setContentOwned(new MainView(),true);
-        setResizable(true,true);setResizeLimits(1000,640,32768,32768);centreWithSize(1200,760);setVisible(true);setFullScreen(true);
+        setResizable(true,true);setResizeLimits(1000,640,32768,32768);centreWithSize(1200,760);setVisible(true);
+#if JUCE_WINDOWS
+        if(auto hwnd=static_cast<HWND>(getWindowHandle()))ShowWindow(hwnd,SW_MAXIMIZE);
+#else
+        setFullScreen(true);
+#endif
+        startTimer(500);
+    }
+    ~Window() override{stopTimer();}
+    bool startupMaximised()const{
+#if JUCE_WINDOWS
+        auto hwnd=static_cast<HWND>(const_cast<Window*>(this)->getWindowHandle());return hwnd&&IsZoomed(hwnd);
+#else
+        return isFullScreen();
+#endif
     }
     void closeButtonPressed()override{if(auto* view=dynamic_cast<MainView*>(getContentComponent());view&&view->canClose())JUCEApplication::getInstance()->systemRequestedQuit();}
 };
@@ -1807,7 +1880,7 @@ class App final:public JUCEApplication,private Timer{
     void timerCallback()override{
         auto* view=window?dynamic_cast<MainView*>(window->getContentComponent()):nullptr;
         int result=view?view->workflowTestResult():1;
-        if(result<0)return;stopTimer();setApplicationReturnValue(result==0&&window&&window->isFullScreen()?0:1);quit();
+        if(result<0)return;stopTimer();setApplicationReturnValue(result==0&&window&&window->startupMaximised()?0:1);quit();
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
