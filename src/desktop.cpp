@@ -310,6 +310,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     ComboBox nullSignal,nullDuration;
     ComboBox imdPreset,imdRun,imdView;
     TextEditor imdLow,imdHigh,imdRatio;
+    Label imdLowLabel,imdHighLabel,imdRatioLabel;
     ToggleButton nullAlign{"Align latency"},nullMatch{"Gain match"},nullRepeat{"Repeat A as B"};
     TextButton nullImport{"Import WAV"},nullExport{"Export WAVs"};
     File importedWav,nullDir;
@@ -377,7 +378,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             for(auto& line:StringArray::fromLines(r.output)){
                 if(line.startsWith("point=")||line.startsWith("wave=")||line.startsWith("spectrum=")||
                    line.startsWith("envelope=")||line.startsWith("harmonic=")||line.startsWith("curve=")||
-                   line.startsWith("alias=")||line.startsWith("sweep=")||line.startsWith("kernel=")||line.startsWith("perf_block="))continue;
+                   line.startsWith("imd_product=")||line.startsWith("imd_level=")||line.startsWith("imd_frequency=")||line.startsWith("alias=")||line.startsWith("sweep=")||line.startsWith("kernel=")||line.startsWith("perf_block="))continue;
                 output+=line+"\n";
             }
         }
@@ -762,7 +763,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         scopeTab.setToggleState(analysis.getSelectedId()==1&&toneView.getSelectedId()==3,dontSendNotification);
         dynamicsTab.setToggleState(dyn,dontSendNotification);aliasTab.setToggleState(alias,dontSendNotification);sweepTab.setToggleState(sweep,dontSendNotification);
         hammerTab.setToggleState(hammer,dontSendNotification);perfTab.setToggleState(perf,dontSendNotification);nullTab.setToggleState(nullMode,dontSendNotification);imdTab.setToggleState(imdMode,dontSendNotification);
-        for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio})c->setVisible(imdMode);
+        for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel})c->setVisible(imdMode);
         for(auto* c:std::initializer_list<Component*>{&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport})c->setVisible(nullMode);
         plot.setVisible(lin);tonePlot.setVisible(!lin);phaseView.setVisible(lin);linearMethod.setVisible(lin);
         analysis.setVisible(false);types.setVisible(types.getNumItems()>1);
@@ -1175,7 +1176,7 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
         sub.setText("0.1.13  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
@@ -1186,10 +1187,12 @@ public:
         linearTab.onClick=[this]{selectTab(2);};harmonicTab.onClick=[this]{selectTab(1);};scopeTab.onClick=[this]{selectTab(1,true);};
         dynamicsTab.onClick=[this]{selectTab(4);};aliasTab.onClick=[this]{selectTab(5);};sweepTab.onClick=[this]{selectTab(3);};hammerTab.onClick=[this]{selectTab(6);};perfTab.onClick=[this]{selectTab(7);};nullTab.onClick=[this]{selectTab(8);};imdTab.onClick=[this]{selectTab(9);};
         imdPreset.addItem("SMPTE tones (60 / 7k)",1);imdPreset.addItem("DIN tones (250 / 8k)",2);imdPreset.addItem("CCIF tones (19 / 20k)",3);imdPreset.addItem("Custom two-tone",4);imdPreset.setSelectedId(1,dontSendNotification);
-        imdLow.setText("60");imdHigh.setText("7000");imdRatio.setText("4");
-        for(auto* e:{&imdLow,&imdHigh,&imdRatio}){e->setInputRestrictions(12,"0123456789.");e->setSelectAllWhenFocused(true);}
+        imdLow.setText("60",false);imdHigh.setText("7000",false);imdRatio.setText("4",false);
+        for(auto* e:{&imdLow,&imdHigh,&imdRatio}){e->setInputRestrictions(12,"0123456789.");e->setSelectAllWhenFocused(true);e->onTextChange=[this]{imdPreset.setSelectedId(4,dontSendNotification);clearResult();};}
+        imdLowLabel.setText("Low (Hz)",dontSendNotification);imdHighLabel.setText("High (Hz)",dontSendNotification);imdRatioLabel.setText("Low/high",dontSendNotification);
+        for(auto* l:{&imdLowLabel,&imdHighLabel,&imdRatioLabel})l->setColour(Label::textColourId,muted);
         imdLow.setTooltip("Low frequency in Hz");imdHigh.setTooltip("High frequency in Hz");imdRatio.setTooltip("Low/high linear amplitude ratio");
-        imdPreset.onChange=[this]{auto id=imdPreset.getSelectedId();if(id==1){imdLow.setText("60");imdHigh.setText("7000");imdRatio.setText("4");}else if(id==2){imdLow.setText("250");imdHigh.setText("8000");imdRatio.setText("4");}else if(id==3){imdLow.setText("19000");imdHigh.setText("20000");imdRatio.setText("1");}clearResult();};
+        imdPreset.onChange=[this]{auto id=imdPreset.getSelectedId();if(id==1){imdLow.setText("60");imdHigh.setText("7000");imdRatio.setText("4");}else if(id==2){imdLow.setText("250",false);imdHigh.setText("8000",false);imdRatio.setText("4",false);}else if(id==3){imdLow.setText("19000",false);imdHigh.setText("20000",false);imdRatio.setText("1",false);}clearResult();};
         imdRun.addItem("Single pair",1);imdRun.addItem("Level sweep",2);imdRun.addItem("Frequency sweep",3);imdRun.setSelectedId(1,dontSendNotification);imdRun.onChange=[this]{clearResult();};
         imdView.addItem("Spectrum",1);imdView.addItem("Products",2);imdView.addItem("Level sweep",3);imdView.addItem("Frequency sweep",4);imdView.setSelectedId(2,dontSendNotification);imdView.onChange=[this]{updateView();};
         for(auto* t:{&nullAlign,&nullMatch,&nullRepeat})t->setColour(ToggleButton::textColourId,ink);
@@ -1465,7 +1468,7 @@ public:
         phaseView.setBounds(display.removeFromLeft(150).reduced(2));linearMethod.setBounds(display.removeFromLeft(136).reduced(2));hold.setBounds(display.removeFromLeft(85).reduced(2));clearHold.setBounds(display.removeFromLeft(85).reduced(2));zoom.setBounds(display.removeFromLeft(70).reduced(2));
         if(analysis.getSelectedId()==9){
             auto first=r.removeFromTop(32);imdPreset.setBounds(first.removeFromLeft(190).reduced(2));imdRun.setBounds(first.removeFromLeft(135).reduced(2));imdView.setBounds(first.removeFromLeft(130).reduced(2));
-            auto second=r.removeFromTop(32);imdLow.setBounds(second.removeFromLeft(90).reduced(2));imdHigh.setBounds(second.removeFromLeft(90).reduced(2));imdRatio.setBounds(second.removeFromLeft(75).reduced(2));
+            auto second=r.removeFromTop(32);imdLowLabel.setBounds(second.removeFromLeft(65));imdLow.setBounds(second.removeFromLeft(90).reduced(2));imdHighLabel.setBounds(second.removeFromLeft(68));imdHigh.setBounds(second.removeFromLeft(90).reduced(2));imdRatioLabel.setBounds(second.removeFromLeft(72));imdRatio.setBounds(second.removeFromLeft(75).reduced(2));
         }
         if(analysis.getSelectedId()==8){
             auto first=r.removeFromTop(32);nullSignal.setBounds(first.removeFromLeft(135).reduced(2));nullDuration.setBounds(first.removeFromLeft(65).reduced(2));nullImport.setBounds(first.removeFromLeft(100).reduced(2));nullExport.setBounds(first.removeFromLeft(110).reduced(2));

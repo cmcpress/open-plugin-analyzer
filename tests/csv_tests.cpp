@@ -17,5 +17,7 @@ int main(){
         ++count;
     }
     if(count!=3)return 1;
+    auto imd=opa::measurementTables("imd_product=1,-1,2,1000,-90,-60\nimd_level=-18,1e-5,2e-5,3e-5,1\n",{});
+    if(imd.size()!=2||imd[0].id!="imd_product"||imd[0].csv.find("1,-1,2,1000,-90,-60\r\n")==std::string::npos||imd[1].id!="imd_level")return 1;
     std::cout<<"Rectangular CSV tables and Hammerstein pivot passed\n";
 }
