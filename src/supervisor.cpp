@@ -11,6 +11,11 @@
 #define NOMINMAX
 #include <windows.h>
 using Arg=std::wstring;
+static bool redirectOutput(const std::filesystem::path& path){
+    HANDLE f=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(f==INVALID_HANDLE_VALUE)return false;
+    return SetStdHandle(STD_OUTPUT_HANDLE,f)&&SetStdHandle(STD_ERROR_HANDLE,f);
+}
 static Arg quote(const Arg& s) {
     Arg out=L"\""; std::size_t slash=0;
     for(auto c:s) {
@@ -65,12 +70,17 @@ static int run(const std::vector<Arg>& args,unsigned ms,const std::filesystem::p
 int wmain(int argc,wchar_t** argv)
 #else
 #include <cerrno>
+#include <fcntl.h>
 #include <csignal>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char** environ;
 using Arg=std::string;
+static bool redirectOutput(const std::filesystem::path& path){
+    int f=open(path.c_str(),O_WRONLY|O_CREAT|O_TRUNC,0600);if(f<0)return false;
+    bool ok=dup2(f,STDOUT_FILENO)>=0&&dup2(f,STDERR_FILENO)>=0;if(f>STDERR_FILENO)close(f);return ok;
+}
 static int run(const std::vector<Arg>& args,unsigned ms,const std::filesystem::path& cancel) {
     std::vector<char*> raw;
     for(auto& a:args) raw.push_back(const_cast<char*>(a.c_str()));
@@ -100,10 +110,15 @@ int main(int argc,char** argv)
         Arg timeout=argv[1];std::size_t used=0;
         auto ms=std::stoul(timeout,&used);
         if(used!=timeout.size()||ms==0||ms>600000) throw std::invalid_argument("timeout");
-        std::vector<Arg> args;int first=2;std::filesystem::path cancel;
-        if(argc>=5&&std::filesystem::path(argv[2])==std::filesystem::path("--cancel-file")){
-            cancel=std::filesystem::path(argv[3]);first=4;
+        std::vector<Arg> args;int first=2;std::filesystem::path cancel,output;
+        while(first+2<argc){
+            auto opt=std::filesystem::path(argv[first]);
+            if(opt==std::filesystem::path("--cancel-file"))cancel=std::filesystem::path(argv[first+1]);
+            else if(opt==std::filesystem::path("--output-file"))output=std::filesystem::path(argv[first+1]);
+            else break;
+            first+=2;
         }
+        if(!output.empty()&&!redirectOutput(output))return 125;
         for(int i=first;i<argc;++i)args.emplace_back(argv[i]);
         std::error_code ec;if(!cancel.empty()&&std::filesystem::exists(cancel,ec))return 130;
         auto code=run(args,static_cast<unsigned>(ms),cancel);
