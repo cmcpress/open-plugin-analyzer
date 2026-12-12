@@ -11,7 +11,7 @@
 #include <sstream>
 #include <locale>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; double imdLow=60,imdHigh=7000,imdRatio=4; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; double imdLow=60,imdHigh=7000,imdRatio=4; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
     if(args.size()<4||(args.size()>6&&args.size()!=11&&args.size()!=9))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
@@ -29,13 +29,13 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
     auto hz=args.size()>=5?number(args[4]):1000;
     if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
-    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep")throw std::invalid_argument("Unknown measurement option");
+    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map")throw std::invalid_argument("Unknown measurement option");
     ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
     s.sweep=args.size()>=6&&args[5]=="sweep";s.dynamics=args.size()>=6&&args[5]=="dynamics";
     s.aliasing=args.size()>=6&&args[5]=="aliasing";
     s.performance=args.size()>=6&&args[5]=="performance";s.hammerstein=args.size()>=6&&args[5]=="hammerstein";s.steady=args.size()>=6&&args[5]=="steady";s.broadband=args.size()>=6&&args[5]=="broadband";
-    s.imd=args.size()>=6&&(args[5]=="imd"||args[5]=="imd-sweep"||args[5]=="imd-frequency-sweep");
-    s.imdSweep=s.imd&&args[5]=="imd-sweep";s.imdFrequencySweep=s.imd&&args[5]=="imd-frequency-sweep";
+    s.imd=args.size()>=6&&(args[5]=="imd"||args[5]=="imd-sweep"||args[5]=="imd-frequency-sweep"||args[5]=="imd-map");
+    s.imdSweep=s.imd&&args[5]=="imd-sweep";s.imdFrequencySweep=s.imd&&args[5]=="imd-frequency-sweep";s.imdMap=s.imd&&args[5]=="imd-map";
     if(s.imd){if(args.size()!=9)throw std::invalid_argument("IMD requires low Hz, high Hz, amplitude ratio");s.imdLow=number(args[6]);s.imdHigh=number(args[7]);s.imdRatio=number(args[8]);if(s.imdLow<=0||s.imdHigh<=s.imdLow||s.imdHigh>=rate/2||s.imdRatio<.01||s.imdRatio>100)throw std::invalid_argument("IMD requires low < high < Nyquist and amplitude ratio 0.01–100");}
     else if(args.size()==9)throw std::invalid_argument("Unexpected IMD arguments");
     if(args.size()==11){
@@ -90,21 +90,28 @@ inline void emitImdSummary(const ImdResult& r,const ProbeSettings& s,std::ostrea
     for(auto& q:r.spectrum)out<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
 }
 class ImdSweepJob {
-    struct Point {double low,high,peak,db;};
+    struct Point {double low,high,peak,db;int column=0;};
     ProbeSettings settings_;
     std::vector<Point> points_;
     std::size_t next_=0,ok_=0,skipped_=0;
+    std::vector<Point> columns_;
     std::ostringstream summary_,rows_;
 public:
     explicit ImdSweepJob(ProbeSettings s):settings_(s){
         summary_.imbue(std::locale::classic());rows_.imbue(std::locale::classic());
         rows_<<std::scientific<<std::setprecision(12);
-        if(s.imdFrequencySweep){
+        if(s.imdFrequencySweep||s.imdMap){
             for(int i=-12;i<=12;++i){
                 auto scale=std::pow(2.,i/6.);auto lo=s.imdLow*scale,hi=s.imdHigh*scale;
                 if(hi>=s.spec.sampleRate*.49||lo*s.fftSize/s.spec.sampleRate<1)continue;
-                points_.push_back({lo,hi,s.peak,20*std::log10(s.peak)});
+                columns_.push_back({lo,hi,s.peak,20*std::log10(s.peak),static_cast<int>(columns_.size())});
             }
+            if(s.imdMap){
+                // Low-to-high levels, ascending frequency within each row.
+                for(int db=-60;db<=0;db+=5)for(auto q:columns_){
+                    q.db=db;q.peak=std::pow(10.,db/20.);points_.push_back(q);
+                }
+            }else points_=columns_;
         }else if(s.imdSweep){
             for(int db=-60;db<=0;db+=5)points_.push_back({s.imdLow,s.imdHigh,std::pow(10.,db/20.),static_cast<double>(db)});
         }
@@ -119,19 +126,25 @@ public:
         try{
             auto r=measureImd(p,settings_.spec,q.low,q.high,settings_.imdRatio,q.peak,settings_.fftSize,ok_==0);
             if(!ok_)emitImdSummary(r,settings_,summary_);
-            if(settings_.imdFrequencySweep)rows_<<"imd_frequency="<<r.f2<<','<<r.f1<<','<<r.ratio2<<','<<r.ratio3<<','<<r.total<<','<<r.excluded<<'\n';
+            if(settings_.imdMap){
+                std::size_t n2=0,n3=0;for(auto& v:r.products){if(v.order==2)++n2;if(v.order==3)++n3;}
+                rows_<<"imd_map="<<q.column<<','<<q.db<<','<<r.f1<<','<<r.f2<<','<<r.ratio2<<','<<r.ratio3<<','<<r.total<<','<<n2<<','<<n3<<','<<r.products.size()<<','<<r.excluded<<','<<r.output1<<','<<r.output2<<'\n';
+            }else if(settings_.imdFrequencySweep)rows_<<"imd_frequency="<<r.f2<<','<<r.f1<<','<<r.ratio2<<','<<r.ratio3<<','<<r.total<<','<<r.excluded<<'\n';
             else rows_<<"imd_level="<<q.db<<','<<r.ratio2<<','<<r.ratio3<<','<<r.total<<','<<r.excluded<<'\n';
             ++ok_;
         }catch(const ImdUnavailable& e){
             // Only skip known measurement-domain failures, not processor errors.
             rows_<<"imd_skipped_point="<<q.low<<','<<q.high<<','<<q.db<<','<<static_cast<int>(e.reason)<<'\n';
+            if(settings_.imdMap)rows_<<"imd_map_skipped="<<q.column<<','<<q.db<<','<<static_cast<int>(e.reason)<<'\n';
             ++skipped_;
         }
         ++next_;return next_==points_.size();
     }
     std::string output(bool final)const{
-        std::ostringstream out;out<<summary_.str()<<rows_.str()
-            <<"imd_sweep_kind="<<(settings_.imdFrequencySweep?2:1)<<"\nimd_sweep_completed="<<next_<<"\nimd_sweep_points="<<points_.size()
+        std::ostringstream out;out<<summary_.str();
+        if(settings_.imdMap){out<<std::scientific<<std::setprecision(12);for(auto& q:columns_)out<<"imd_map_column="<<q.column<<','<<q.low<<','<<q.high<<'\n';}
+        out<<rows_.str()
+            <<"imd_sweep_kind="<<(settings_.imdMap?3:settings_.imdFrequencySweep?2:1)<<"\nimd_sweep_completed="<<next_<<"\nimd_sweep_points="<<points_.size()
             <<"\nimd_sweep_valid="<<ok_<<"\nimd_sweep_skipped="<<skipped_<<"\nimd_partial="<<(final?0:1)<<'\n';
         if(final)out<<"imd_end=1\n";
         return out.str();
@@ -141,7 +154,7 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
     out<<std::fixed<<std::setprecision(8);
     if(!linear){
         if(s.imd){
-            if(s.imdSweep||s.imdFrequencySweep){
+            if(s.imdSweep||s.imdFrequencySweep||s.imdMap){
                 ImdSweepJob job(s);
                 try{while(!job.advance(p)){};}catch(const std::exception& e){out<<job.output(false)<<"imd_error="<<e.what()<<'\n'<<std::flush;throw;}
                 out<<job.output(true);return;

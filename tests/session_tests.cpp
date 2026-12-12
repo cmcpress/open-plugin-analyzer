@@ -47,6 +47,15 @@ int main(int argc,char** argv){
         }
         opa::fs::remove(dir/"response");
         p.muteFirst=false;
+        // Complete a small-map fixture (8 kHz; 4096 bins) using the same protocol as a real session.
+        auto mapSettings=opa::parseSettings({"8000","512","4096","-18","1000","imd-map","60","1000","4"});
+        opa::ImdSweepJob map(mapSettings);
+        if(map.size()!=325)return 1;
+        while(!map.advance(p)){}
+        auto mapData=map.output(true);
+        if(map.validCount()!=325||mapData.find("imd_sweep_kind=3")==std::string::npos||
+           mapData.find("imd_sweep_completed=325")==std::string::npos||mapData.find("imd_map=0,-6.000000000000e+01,")==std::string::npos||
+           mapData.find("imd_map_column=24,")==std::string::npos)return 1;
         auto before=p.processed;
         auto now=std::chrono::steady_clock::now();
         opa::publish(dir/"meter","on");
