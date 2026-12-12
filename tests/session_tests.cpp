@@ -32,6 +32,19 @@ int main(int argc,char** argv){
                 data.find(gain==.5?",-6.02059991,":",-12.04119983,")==std::string::npos)return 1;
             opa::fs::remove(dir/"response");
         }
+        // Frequency sweep at a high tone pair has out-of-band candidates; a clean processor
+        // must still return finite measured rows and incremental progress.
+        opa::publish(dir/"request","tone 48000 512 4096 -18 1000 imd-frequency-sweep 60 7000 4\n");
+        if(!session.tick(p))return 1;
+        int sweepTicks=0;
+        while(!opa::fs::exists(dir/"response")&&sweepTicks++<30)if(!session.tick(p))return 1;
+        if(sweepTicks<2||sweepTicks>=30||!opa::fs::exists(dir/"imd-progress-1"))return 1;
+        {
+            std::ifstream f(dir/"response");std::string data((std::istreambuf_iterator<char>(f)),{});
+            if(!data.starts_with("ok\n")||data.find("imd_end=1")==std::string::npos||
+               data.find("imd_frequency=")==std::string::npos||data.find("imd_partial=0")==std::string::npos)return 1;
+        }
+        opa::fs::remove(dir/"response");
         auto before=p.processed;
         auto now=std::chrono::steady_clock::now();
         opa::publish(dir/"meter","on");

@@ -24,6 +24,7 @@ class EditorSession {
     double credit_=0,phase_=0;
     std::vector<double> idleBlock_;
     std::optional<BroadbandResponse> broadband_;
+    std::optional<ImdSweepJob> imdSweep_;
     ProbeSettings broadbandSettings_;
     bool broadbandReady_=false;
     void pump(Processor& p,Clock::time_point now){
@@ -58,6 +59,18 @@ public:
     bool tick(Processor& p,Clock::time_point now=Clock::now()){
         if(fs::exists(dir_/"close"))return false;
         auto request=dir_/"request",response=dir_/"response";
+        if(imdSweep_){
+            try{
+                bool done=imdSweep_->advance(p);
+                // Each point is a distinct atomic file; the reader never observes a partial write.
+                publish(dir_/("imd-progress-"+std::to_string(imdSweep_->completed())),imdSweep_->output(false));
+                if(done){publish(response,"ok\n"+imdSweep_->output(true));imdSweep_.reset();}
+            }catch(const std::exception& e){
+                auto partial=imdSweep_->output(false);imdSweep_.reset();
+                publish(response,std::string("error\n")+partial+"imd_error="+e.what()+"\n");
+            }
+            return true;
+        }
         if(broadband_){
             try{
                 if(broadband_->advance(p)){
@@ -85,6 +98,7 @@ public:
                 broadbandSettings_=settings;broadband_.emplace(p,settings.spec,settings.peak,initialize);broadbandReady_=true;return true;
             }
             broadbandReady_=false;
+            if(settings.imdSweep||settings.imdFrequencySweep){imdSweep_.emplace(settings);return true;}
             emitMeasurement(p,mode=="linear",settings,out);
             publish(response,"ok\n"+out.str());
         }catch(const std::exception& e){broadband_.reset();broadbandReady_=false;publish(response,std::string("error\n")+e.what());}
