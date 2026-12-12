@@ -394,12 +394,12 @@ int main(int argc,char** argv)
     try{
         if(argc<3){std::cerr<<"Usage: opa_clap_probe --scan PATH | --clap PATH [INDEX]\n";return 2;}
         auto mode=utf8(fs::path(argv[1]));
-        if(mode=="--chain-clap"||mode=="--steady-chain-clap"||mode=="--capture-clap"){
+        if(mode=="--chain-clap"||mode=="--steady-chain-clap"||mode=="--broadband-chain-clap"||mode=="--capture-clap"){
             bool capture=mode=="--capture-clap";int first=capture?9:7;
             if(argc<first||(argc-first)%5!=0||(argc-first)/5>6)throw std::invalid_argument("Expected rate block fft dBFS frequency followed by --stage path index state|- bypass");
             std::vector<std::string> options;for(int i=2;i<7;++i)options.push_back(utf8(fs::path(argv[i])));
             auto settings=opa::parseSettings(options);
-            settings.steady=mode=="--steady-chain-clap";
+            settings.steady=mode=="--steady-chain-clap";settings.broadband=mode=="--broadband-chain-clap";
             std::map<fs::path,std::unique_ptr<Module>> modules;
             opa::SerialChain chain;
             for(int i=first;i<argc;i+=5){

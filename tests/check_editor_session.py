@@ -27,9 +27,9 @@ with tempfile.TemporaryDirectory(prefix="opa-editor-") as tmp:
             raise RuntimeError("Timeout waiting for " + name)
         try:
             await_file("ready")
-            for mode_request in ("tone", "linear", "tone"):
+            for mode_request in ("tone", "linear", "linear broadband", "linear broadband", "tone"):
                 request = root / "request.tmp"
-                request.write_text(mode_request + " 48000 512 16384 -18 1000\n")
+                request.write_text(mode_request.split()[0] + " 48000 512 16384 -18 1000" + (" broadband" if "broadband" in mode_request else "") + "\n")
                 request.rename(root / "request")
                 response = await_file("response")
                 data = response.read_text()
@@ -41,6 +41,8 @@ with tempfile.TemporaryDirectory(prefix="opa-editor-") as tmp:
                     assert abs(gain - expected) < .001, gain
                 else:
                     assert "response_end=1" in data
+                    if "broadband" in mode_request:
+                        assert "response_method=broadband" in data
             (root / "close").touch()
             assert process.wait(timeout=15) == 0
             if mode == "--session-clap":

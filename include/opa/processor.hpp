@@ -59,6 +59,17 @@ struct ResponseResult { std::size_t latencySamples; std::vector<ResponsePoint> p
 ResponseResult measureResponse(Processor&, ProcessSpec, double inputPeak, std::size_t fftSize=65536);
 // Stepped coherent tones with continuous settling; measures fundamental response at the chosen peak.
 ResponseResult measureSteadyResponse(Processor&,ProcessSpec,double inputPeak);
+// Incremental periodic broadband excitation: all non-DC FFT bins have equal input magnitude.
+class BroadbandResponse {
+    ProcessSpec spec_;
+    std::size_t latency_,offset_=0,settle_,n_;
+    std::vector<double> signal_,output_,block_;
+public:
+    BroadbandResponse(Processor&,ProcessSpec,double peak,bool initialize=true);
+    bool advance(Processor&,std::size_t maxSamples=8192);
+    ResponseResult result()const;
+};
+ResponseResult measureBroadbandResponse(Processor&,ProcessSpec,double peak);
 struct PerformanceResult {
     double prepareMs=0,meanUs=0,p95Us=0,maxUs=0,deadlinePercent=0,realtimeFactor=0;
     std::size_t latencySamples=0;

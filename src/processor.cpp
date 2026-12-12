@@ -3,6 +3,7 @@
 #include "opa/dsp.hpp"
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
@@ -207,5 +208,68 @@ ResponseResult measureSteadyResponse(Processor& p,ProcessSpec spec,double peak){
         result.points.push_back({hz,db,phase,unwrapped-delayPhase});
     }
     return result;
+}
+
+BroadbandResponse::BroadbandResponse(Processor& p,ProcessSpec spec,double peak,bool initialize):spec_(spec){
+    if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||spec.blockSize==0||spec.blockSize>65536||
+       !std::isfinite(peak)||peak<=0||peak>1)throw std::invalid_argument("Invalid broadband settings");
+    if(initialize){p.prepare(spec);p.reset();}
+    latency_=p.latency();
+    if(latency_>spec.sampleRate*10)throw std::runtime_error("Excessive broadband latency");
+    n_=std::bit_ceil(static_cast<std::size_t>(std::ceil(spec.sampleRate/3.)));
+    n_=std::clamp<std::size_t>(n_,4096,131072);
+    // Equal spectral magnitudes, Schroeder-style phases for reduced crest factor.
+    // Inverse transform of conjugate-symmetric spectrum using two real forward FFTs.
+    std::vector<double> re(n_),im(n_);
+    for(std::size_t k=1;k<n_/2;++k){
+        auto phase=std::numbers::pi*static_cast<double>(k)*(k-1)/(n_/2);
+        re[k]=re[n_-k]=std::cos(phase);im[k]=std::sin(phase);im[n_-k]=-im[k];
+    }
+    re[n_/2]=1.;
+    auto a=fft(re),b=fft(im);signal_.resize(n_);
+    double max=0;
+    for(std::size_t i=0;i<n_;++i){signal_[i]=(a[i].real()+b[i].imag())/n_;max=std::max(max,std::abs(signal_[i]));}
+    if(max<=0)throw std::runtime_error("Empty broadband excitation");
+    for(auto& x:signal_)x*=peak/max;
+    settle_=((latency_+n_-1)/n_+2)*n_;
+    output_.resize(n_);block_.resize(spec.blockSize);
+}
+bool BroadbandResponse::advance(Processor& p,std::size_t maxSamples){
+    auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(8);
+    std::size_t done=0;
+    while(offset_<settle_+n_){
+        auto count=std::min(spec_.blockSize,settle_+n_-offset_);
+        for(std::size_t j=0;j<count;++j)block_[j]=signal_[(offset_+j)%n_];
+        p.process(std::span<double>(block_.data(),count));
+        for(std::size_t j=0;j<count;++j){
+            if(!std::isfinite(block_[j]))throw std::runtime_error("Non-finite broadband output");
+            if(offset_+j>=settle_)output_[offset_+j-settle_]=block_[j];
+        }
+        offset_+=count;done+=count;
+        if(done>=maxSamples||std::chrono::steady_clock::now()>=until)break;
+    }
+    if(p.latency()!=latency_)throw std::runtime_error("Latency changed during broadband measurement");
+    return offset_==settle_+n_;
+}
+ResponseResult BroadbandResponse::result()const{
+    if(offset_!=settle_+n_)throw std::logic_error("Broadband capture not complete");
+    auto in=fft(signal_),out=fft(output_);
+    ResponseResult r{latency_,{}};r.points.reserve(n_/2);
+    double prev=0,unwrap=0;
+    for(std::size_t k=1;k<=n_/2;++k){
+        if(std::abs(in[k])<1e-12)throw std::runtime_error("Insufficient broadband input energy");
+        auto ratio=out[k]/in[k];auto phase=std::arg(ratio)*180/std::numbers::pi;
+        double hz=spec_.sampleRate*k/n_,delay=360*hz*latency_/spec_.sampleRate;
+        auto corrected=std::remainder(phase+delay,360.);
+        if(k==1)unwrap=corrected;else unwrap+=std::remainder(corrected-prev,360.);
+        prev=corrected;
+        r.points.push_back({hz,20*std::log10(std::max(1e-12,std::abs(ratio))),phase,unwrap-delay});
+    }
+    return r;
+}
+ResponseResult measureBroadbandResponse(Processor& p,ProcessSpec spec,double peak){
+    BroadbandResponse measurement(p,spec,peak);
+    while(!measurement.advance(p)){}
+    return measurement.result();
 }
 }
