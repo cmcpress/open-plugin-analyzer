@@ -71,6 +71,21 @@ int main(int argc,char** argv){
         auto invalid=opa::parseSettings({"48000","512","4096","-18","1000","imd-frequency-sweep","60","7000","1","2","20","40","1","10","5"});
         opa::ImdSweepJob invalidJob(invalid);while(!invalidJob.advance(p)){}
         if(invalidJob.validCount()!=0||invalidJob.output(true).find("imd_sweep_skipped=2")==std::string::npos)return 1;
+        // Offline progress and final result exist independently of processor teardown.
+        auto offlineDir=dir/"offline";opa::fs::create_directories(offlineDir);
+        auto offlineSettings=opa::parseSettings({"48000","512","4096","-18","1000","imd-map","0","0","1","4","1000","2000","1","40","60"});
+        opa::emitOfflineMeasurement(p,false,offlineSettings,offlineDir);
+        if(!opa::fs::exists(offlineDir/"imd-progress-0")||!opa::fs::exists(offlineDir/"imd-progress-1"))return 1;
+        {
+            std::ifstream f(offlineDir/"imd-final");std::string data((std::istreambuf_iterator<char>(f)),{});
+            if(data.find("imd_end=1")==std::string::npos||data.find("imd_sweep_completed=4")==std::string::npos||data.find("imd_sweep_valid=4")==std::string::npos)return 1;
+        }
+        auto stopDir=dir/"offline-cancel";opa::fs::create_directories(stopDir);opa::publish(stopDir/"stop-measurement","stop");
+        opa::emitOfflineMeasurement(p,false,offlineSettings,stopDir);
+        {
+            std::ifstream f(stopDir/"imd-final");std::string data((std::istreambuf_iterator<char>(f)),{});
+            if(data.find("imd_cancelled=1")==std::string::npos||data.find("imd_sweep_completed=0")==std::string::npos)return 1;
+        }
         // Cancel an active map and immediately reuse the same processor/editor.
         for(int i=1;i<=325;++i)opa::fs::remove(dir/("imd-progress-"+std::to_string(i)));
         opa::publish(dir/"request","tone 8000 512 4096 -18 1000 imd-map 60 800 4\n");

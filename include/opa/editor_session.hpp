@@ -15,6 +15,31 @@ inline void publish(const fs::path& dest,const std::string& text){
     {std::ofstream f(tmp,std::ios::binary|std::ios::trunc);f<<text;if(!f)throw std::runtime_error("Mailbox write failed");}
     fs::rename(tmp,dest);
 }
+// Publish measured cells independently of plugin teardown. A complete result
+// remains readable even when a third-party destructor fails to return.
+inline void emitOfflineMeasurement(Processor& p,bool linear,const ProbeSettings& s,const fs::path& dir){
+    if(dir.empty()){emitMeasurement(p,linear,s);return;}
+    if(linear||(!s.imdSweep&&!s.imdFrequencySweep&&!s.imdMap)||!fs::is_directory(dir))
+        throw std::invalid_argument("Progress directory requires an IMD sweep");
+    ImdSweepJob job(s);
+    publish(dir/"imd-progress-0",job.output(false));
+    std::string result;
+    try{
+        for(;;){
+            if(fs::exists(dir/"stop-measurement")){result=job.output(false)+"imd_cancelled=1\n";break;}
+            auto before=job.completed();
+            bool done=job.advance(p,true);
+            if(done){result=job.output(true);break;}
+            if(job.completed()!=before)publish(dir/("imd-progress-"+std::to_string(job.completed())),job.output(false));
+        }
+    }catch(const std::exception& e){
+        result=job.output(false)+"imd_error="+e.what()+"\n";
+        publish(dir/"imd-final",result);
+        std::cout<<result<<std::flush;throw;
+    }
+    publish(dir/"imd-final",result);
+    std::cout<<result<<std::flush;
+}
 class EditorSession {
     fs::path dir_;
     using Clock=std::chrono::steady_clock;

@@ -37,7 +37,7 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     s.performance=args.size()>=6&&args[5]=="performance";s.hammerstein=args.size()>=6&&args[5]=="hammerstein";s.steady=args.size()>=6&&args[5]=="steady";s.broadband=args.size()>=6&&args[5]=="broadband";
     s.imd=args.size()>=6&&(args[5]=="imd"||args[5]=="imd-sweep"||args[5]=="imd-frequency-sweep"||args[5]=="imd-map");
     s.imdSweep=s.imd&&args[5]=="imd-sweep";s.imdFrequencySweep=s.imd&&args[5]=="imd-frequency-sweep";s.imdMap=s.imd&&args[5]=="imd-map";
-    if(s.imd){if(args.size()!=9&&args.size()!=15)throw std::invalid_argument("IMD requires low Hz, high Hz, amplitude ratio");s.imdLow=number(args[6]);s.imdHigh=number(args[7]);s.imdRatio=number(args[8]);if(s.imdLow<=0||s.imdHigh<=s.imdLow||s.imdHigh>=rate/2||s.imdRatio<.01||s.imdRatio>100)throw std::invalid_argument("IMD requires low < high < Nyquist and amplitude ratio 0.01–100");}
+    if(s.imd){if(args.size()!=9&&args.size()!=15)throw std::invalid_argument("IMD requires low Hz, high Hz, amplitude ratio");s.imdLow=number(args[6]);s.imdHigh=number(args[7]);s.imdRatio=number(args[8]);if(s.imdRatio<.01||s.imdRatio>100)throw std::invalid_argument("IMD requires amplitude ratio 0.01–100");}
     else if(args.size()==9||args.size()==15)throw std::invalid_argument("Unexpected IMD arguments");
     if(args.size()==15){
         if(!s.imdSweep&&!s.imdFrequencySweep&&!s.imdMap)throw std::invalid_argument("Sweep settings require a sweep");
@@ -46,6 +46,13 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
         s.imdDivisions=static_cast<int>(integer(args[12],12));s.imdSpacing=number(args[13]);s.imdLevelStep=static_cast<int>(integer(args[14],60));
         if(s.imdStart<1||s.imdStop<=s.imdStart||s.imdStop>192000||s.imdSpacing<=0||s.imdSpacing>192000||60%s.imdLevelStep)
             throw std::invalid_argument("Invalid sweep range, spacing, or level step (must divide 60 dB)");
+    }
+    if(s.imd){
+        int strategy=(s.imdMap||s.imdFrequencySweep)?s.imdStrategy:0;
+        if((strategy<=1&&(s.imdLow<=0||s.imdHigh<=s.imdLow||s.imdHigh>=rate/2))||
+           (strategy==2&&(s.imdLow<=0||s.imdLow>=rate/2))||
+           (strategy==3&&(s.imdHigh<=0||s.imdHigh>=rate/2)))
+            throw std::invalid_argument("IMD requires valid applicable anchor tones below Nyquist");
     }
     if(args.size()==11){
         if(!s.dynamics)throw std::invalid_argument("Durations only apply to dynamics");
