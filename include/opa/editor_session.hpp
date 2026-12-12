@@ -98,7 +98,7 @@ public:
                 broadbandSettings_=settings;broadband_.emplace(p,settings.spec,settings.peak,initialize);broadbandReady_=true;return true;
             }
             broadbandReady_=false;
-            if(settings.imdSweep||settings.imdFrequencySweep){imdSweep_.emplace(settings);return true;}
+            if(settings.imdSweep||settings.imdFrequencySweep||settings.imdMap){imdSweep_.emplace(settings);return true;}
             emitMeasurement(p,mode=="linear",settings,out);
             publish(response,"ok\n"+out.str());
         }catch(const std::exception& e){broadband_.reset();broadbandReady_=false;publish(response,std::string("error\n")+e.what());}
