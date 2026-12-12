@@ -9,10 +9,10 @@
 #include <string>
 #include <vector>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; double imdLow=60,imdHigh=7000,imdRatio=4; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
-    if(args.size()<4||(args.size()>6&&args.size()!=11))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
+    if(args.size()<4||(args.size()>6&&args.size()!=11&&args.size()!=9))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
     auto number=[](const std::string& s){
         std::size_t used=0;auto v=std::stod(s,&used);
         if(used!=s.size()||!std::isfinite(v))throw std::invalid_argument("Invalid numeric argument");
@@ -27,11 +27,15 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
     auto hz=args.size()>=5?number(args[4]):1000;
     if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
-    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband")throw std::invalid_argument("Unknown measurement option");
+    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep")throw std::invalid_argument("Unknown measurement option");
     ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
     s.sweep=args.size()>=6&&args[5]=="sweep";s.dynamics=args.size()>=6&&args[5]=="dynamics";
     s.aliasing=args.size()>=6&&args[5]=="aliasing";
     s.performance=args.size()>=6&&args[5]=="performance";s.hammerstein=args.size()>=6&&args[5]=="hammerstein";s.steady=args.size()>=6&&args[5]=="steady";s.broadband=args.size()>=6&&args[5]=="broadband";
+    s.imd=args.size()>=6&&(args[5]=="imd"||args[5]=="imd-sweep"||args[5]=="imd-frequency-sweep");
+    s.imdSweep=s.imd&&args[5]=="imd-sweep";s.imdFrequencySweep=s.imd&&args[5]=="imd-frequency-sweep";
+    if(s.imd){if(args.size()!=9)throw std::invalid_argument("IMD requires low Hz, high Hz, amplitude ratio");s.imdLow=number(args[6]);s.imdHigh=number(args[7]);s.imdRatio=number(args[8]);}
+    else if(args.size()==9)throw std::invalid_argument("Unexpected IMD arguments");
     if(args.size()==11){
         if(!s.dynamics)throw std::invalid_argument("Durations only apply to dynamics");
         s.lowDb=number(args[6]);s.highDb=number(args[7]);s.settle=number(args[8]);s.hold=number(args[9]);s.release=number(args[10]);
@@ -75,6 +79,29 @@ inline void emitResponse(const ResponseResult& r,const ProbeSettings& s,std::ost
 inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout) {
     out<<std::fixed<<std::setprecision(8);
     if(!linear){
+        if(s.imd){
+            auto r=measureImd(p,s.spec,s.imdLow,s.imdHigh,s.imdRatio,s.peak,s.fftSize);
+            out<<std::scientific<<std::setprecision(12);
+            out<<"imd_version=1\nsample_rate="<<s.spec.sampleRate<<"\nlatency_samples="<<r.latencySamples
+               <<"\nimd_requested_f1="<<s.imdLow<<"\nimd_requested_f2="<<s.imdHigh<<"\nimd_amplitude_ratio="<<s.imdRatio
+               <<"\nimd_f1="<<r.f1<<"\nimd_f2="<<r.f2<<"\nimd_input1_peak="<<r.input1<<"\nimd_input2_peak="<<r.input2
+               <<"\nimd_output1_peak="<<r.output1<<"\nimd_output2_peak="<<r.output2
+               <<"\nimd_second_ratio="<<r.ratio2<<"\nimd_third_ratio="<<r.ratio3<<"\nimd_total_ratio="<<r.total
+               <<"\nimd_sideband_ratio="<<r.sidebandRatio<<"\nimd_excluded="<<r.excluded<<'\n';
+            for(auto& q:r.products)out<<"imd_product="<<q.m<<','<<q.n<<','<<q.order<<','<<q.hz<<','<<q.dbfs<<','<<q.dbc<<'\n';
+            for(auto& q:r.spectrum)out<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
+            if(s.imdSweep)for(int db=-60;db<=0;db+=5){
+                auto a=measureImd(p,s.spec,s.imdLow,s.imdHigh,s.imdRatio,std::pow(10.,db/20),s.fftSize);
+                out<<"imd_level="<<db<<','<<a.ratio2<<','<<a.ratio3<<','<<a.total<<','<<a.excluded<<'\n';
+            }
+            if(s.imdFrequencySweep)for(int i=-12;i<=12;++i){
+                auto scale=std::pow(2.,i/6.);auto lo=s.imdLow*scale,hi=s.imdHigh*scale;
+                if(lo*s.fftSize/s.spec.sampleRate<1||hi>=s.spec.sampleRate*.49)continue;
+                auto a=measureImd(p,s.spec,lo,hi,s.imdRatio,s.peak,s.fftSize);
+                out<<"imd_frequency="<<a.f2<<','<<a.f1<<','<<a.ratio2<<','<<a.ratio3<<','<<a.total<<','<<a.excluded<<'\n';
+            }
+            out<<"imd_end=1\n";return;
+        }
         if(s.performance){
             auto r=measurePerformance(p,s.spec,s.peak);
             out<<"performance_version=1\nlatency_samples="<<r.latencySamples<<"\nprepare_ms="<<r.prepareMs
