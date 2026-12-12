@@ -353,7 +353,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     File workerCancel;
     bool cancelRequested=false;
     String cancelReason;
-    double closeRequestedAt=0;
+    double closeRequestedAt=0,workerStartedAt=0;
     TextButton cancelWork{"Cancel"};
     bool busy=false;
     String currentPath;
@@ -915,6 +915,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!sessionRunning)return;
         auto now=Time::getMillisecondCounterHiRes();
         if(cancelRequested)return;
+        if(!sessionReady&&now-workerStartedAt>30000){cancelActive("Editor startup timed out");return;}
         if(sessionClosing&&closeRequestedAt>0&&now-closeRequestedAt>10000){cancelActive("Editor close timed out");return;}
         if(sessionPending){
             double limit=sessionMode==9?(imdRun.getSelectedId()==1?30000:120000):sessionMode==4?300000:sessionMode==3||sessionMode==6||sessionMode==2&&linearMethod.getSelectedId()==1?120000:30000;
@@ -1036,7 +1037,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
         }
         if(!ref){appendPluginSettings(args);if(!clap()&&showMeasureEditors.getToggleState())args.add("--show-measurement-editors");}
-        int timeout=dyn?300000:sweep||advancedMode==6||advancedMode==9||(isLinear&&linearMethod.getSelectedId()==1)?120000:30000;
+        int timeout=dyn?300000:sweep||advancedMode==6||(advancedMode==9&&imdRun.getSelectedId()!=1)||(isLinear&&linearMethod.getSelectedId()==1)?120000:30000;
         launch("Measuring in isolated worker...",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
             [this,isLinear,sweep,dyn,advancedMode](Result r){
                 if(isLinear)handleResponse(std::move(r));
@@ -1125,6 +1126,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     void launch(String label,StringArray args,int timeout,std::function<void(Result)> done) {
         if(busy)return;
         if(worker.joinable())worker.join();
+        if(stateDirectory.createDirectory().failed()){status.setText("Cannot create worker control directory",dontSendNotification);if(sessionRunning){sessionRunning=false;sessionReady=false;sessionPending=false;sessionClosing=false;stageEditing=false;}setBusy(false);return;}
+        workerStartedAt=Time::getMillisecondCounterHiRes();
         workerCancel=stateDirectory.getChildFile(Uuid().toString()+".cancel");cancelRequested=false;cancelReason.clear();closeRequestedAt=0;
         auto cancelFile=workerCancel;args.insert(2,"--cancel-file");args.insert(3,cancelFile.getFullPathName());
         setBusy(true);status.setText(label,dontSendNotification);log.clear();
