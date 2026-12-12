@@ -17,6 +17,7 @@
 #include <atomic>
 #include <memory>
 #include <thread>
+#include <iostream>
 #if JUCE_WINDOWS
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -87,7 +88,7 @@ class ResponsePlot final:public Component {
     double low=std::log10(20.),high=std::log10(20000.);
     double dragLow=0,dragHigh=0;
     void range(double a,double b){double width=std::clamp(b-a,0.15,3.0);low=std::clamp(a,std::log10(20.),std::log10(20000.)-width);high=low+width;repaint();}
-    Rectangle<float> plotBounds()const{return getLocalBounds().toFloat().reduced(8).withTrimmedLeft(53).withTrimmedBottom(25).withTrimmedTop(18);}
+    juce::Rectangle<float> plotBounds()const{return getLocalBounds().toFloat().reduced(8).withTrimmedLeft(53).withTrimmedBottom(25).withTrimmedTop(18);}
     double minHz()const{return std::pow(10.,low);}
     double maxHz()const{return std::pow(10.,high);}
     double value(const PlotPoint& p)const{return mode==0?p.db:mode==1?p.phase:p.unwrapped;}
@@ -205,7 +206,7 @@ public:
         }
         repaint();
     }
-    void paintImdMap(Graphics& g,Rectangle<float> r){
+    void paintImdMap(Graphics& g,juce::Rectangle<float> r){
         const int metric=mode-15;
         g.setColour(muted);g.setFont(12.f);
         g.drawText(metric==0?"IMD MAP - TOTAL ORDERS 2-5":metric==1?"IMD MAP - SECOND ORDER":"IMD MAP - THIRD ORDER",10,0,getWidth()-20,20,Justification::centredLeft);
@@ -214,7 +215,7 @@ public:
         auto legend=r.removeFromRight(82);r.removeFromRight(8);r.removeFromBottom(14);
         int rowCount=60/mapLevelStep+1;
         auto cw=r.getWidth()/static_cast<float>(mapColumns.size()),ch=r.getHeight()/static_cast<float>(rowCount);
-        auto rect=[&](int col,int row){return Rectangle<float>(r.getX()+col*cw,r.getBottom()-(row+1)*ch,cw,ch).reduced(.7f);};
+        auto rect=[&](int col,int row){return juce::Rectangle<float>(r.getX()+col*cw,r.getBottom()-(row+1)*ch,cw,ch).reduced(.7f);};
         auto colour=[](double db){
             auto v=static_cast<float>(std::clamp((db+200.)/200.,0.,1.));
             const Colour a(0xff263763),b(0xff279e9a),c(0xfff6c85f),e(0xffd94f4f);
@@ -244,7 +245,7 @@ public:
         g.drawText("Gray: pending",static_cast<int>(bar.getX())-2,static_cast<int>(r.getBottom())+2,96,14,Justification::centredLeft);
         g.drawText("Slash: N/A",static_cast<int>(bar.getX())-2,static_cast<int>(r.getBottom())+16,96,14,Justification::centredLeft);
     }
-    void paintImd(Graphics& g,Rectangle<float> r){
+    void paintImd(Graphics& g,juce::Rectangle<float> r){
         bool product=mode==12, freq=mode==14;
         auto& points=product?imdProducts:freq?imdFrequencies:imdLevels;
         g.setColour(muted);g.setFont(12.f);
@@ -264,7 +265,7 @@ public:
         else for(int j=0;j<3;++j){g.setColour(colours[j]);for(auto& q:points){auto yy=std::clamp(y(db(j==0?q.y:j==1?q.z:q.w)),r.getY()+3.f,r.getBottom()-3.f);g.fillEllipse(x(q.x)-2.5f,yy-2.5f,5.f,5.f);}}
         for(int j=0;j<3;++j){g.setColour(colours[j]);g.drawText(j==0?"Order 2":j==1?"Order 3":product?"Orders 4-5":"Total 2-5",static_cast<int>(r.getRight())-90,static_cast<int>(r.getY())+j*15,85,14,Justification::centredRight);}
     }
-    void paintAdvanced(Graphics& g,Rectangle<float> r){
+    void paintAdvanced(Graphics& g,juce::Rectangle<float> r){
         const bool hammer=mode==9;
         g.setColour(muted);g.setFont(12.f);g.drawText(hammer?"HAMMERSTEIN MODEL - SCALED BRANCH MAGNITUDE (dB)":"OFFLINE PROCESSING TIME PER BLOCK (microseconds)",10,0,getWidth()-20,20,Justification::centredLeft);
         if(hammer?kernels[0].empty():performance.empty()){g.drawText("Click Measure to run this analysis",r.toNearestInt(),Justification::centred);return;}
@@ -1641,7 +1642,7 @@ public:
             if(!valid||!nullResult||nullResult->raw.perfect||nullResult->aligned.perfect)return 1;
             selectTab(9);imdRun.setSelectedId(4,dontSendNotification);imdStrategy.setSelectedId(5,dontSendNotification);
             imdStart.setText("1000",false);imdStop.setText("2000",false);imdSpacing.setText("40",false);imdResolution.setSelectedId(1,dontSendNotification);imdStep.setSelectedId(60,dontSendNotification);
-            fftSize.setSelectedId(4096,dontSendNotification);refreshLayout();
+            fftSize.setSelectedId(16384,dontSendNotification);chainsOpen=false;chainsButton.setToggleState(false,dontSendNotification);refreshLayout();
             if(imdPreset.isVisible()||imdLow.isVisible()||imdHigh.isVisible()||!imdSpacing.isVisible())return 1;
             testPhase=9;startMeasurement(false);
         }
@@ -1668,6 +1669,10 @@ public:
         }
         if(testPhase==0&&!busy&&!sessionRunning)return 1;
         return -1;
+    }
+    void reportWorkflowFailure(){
+        std::cerr<<"Desktop workflow failed at phase "<<testPhase<<" | "<<status.getText().toStdString()<<"\n";
+        if(diagnosticFile.existsAsFile())std::cerr<<diagnosticFile.loadFileAsString().toStdString()<<"\n";
     }
     bool canClose(){if(!busy)return true;if(sessionRunning&&!sessionPending&&!sessionClosing&&!cancelRequested)closeSession();else cancelActive("Closing requested");return false;}
     bool smokeStateRecovery(){
@@ -1880,7 +1885,7 @@ class App final:public JUCEApplication,private Timer{
     void timerCallback()override{
         auto* view=window?dynamic_cast<MainView*>(window->getContentComponent()):nullptr;
         int result=view?view->workflowTestResult():1;
-        if(result<0)return;stopTimer();setApplicationReturnValue(result==0&&window&&window->startupMaximised()?0:1);quit();
+        if(result<0)return;stopTimer();bool ok=result==0&&window&&window->startupMaximised();if(!ok&&view)view->reportWorkflowFailure();setApplicationReturnValue(ok?0:1);quit();
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
