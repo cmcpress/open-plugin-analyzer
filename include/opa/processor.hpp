@@ -84,6 +84,19 @@ struct ImdResult {
     std::vector<ImdProduct> products;
     std::vector<SpectrumPoint> spectrum;
 };
+// One coherent capture split into bounded batches; processing stays on the owning thread.
+class ImdCapture {
+    ProcessSpec spec_;
+    long long k1_=0,k2_=0;
+    std::size_t n_=0,warm_=0,offset_=0;
+    bool includeSpectrum_=true;
+    ImdResult result_;
+    std::vector<double> signal_,block_,capture_;
+public:
+    ImdCapture(Processor&,ProcessSpec,double f1,double f2,double ratio,double level,std::size_t n,bool includeSpectrum);
+    bool advance(Processor&,std::size_t maxSamples=32768);
+    ImdResult finish(Processor&);
+};
 ImdResult measureImd(Processor&,ProcessSpec,double f1,double f2,double amplitudeRatio,double combinedPeak,std::size_t fftSize=65536,bool includeSpectrum=true);
 struct PerformanceResult {
     double prepareMs=0,meanUs=0,p95Us=0,maxUs=0,deadlinePercent=0,realtimeFactor=0;

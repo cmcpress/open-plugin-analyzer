@@ -61,7 +61,13 @@ public:
         auto request=dir_/"request",response=dir_/"response";
         if(imdSweep_){
             try{
-                bool done=imdSweep_->advance(p);
+                if(fs::remove(dir_/"stop-measurement")){
+                    auto partial=imdSweep_->output(false);imdSweep_.reset();
+                    publish(response,"ok\n"+partial+"imd_cancelled=1\n");return true;
+                }
+                auto previous=imdSweep_->completed();
+                bool done=imdSweep_->advance(p,true);
+                if(imdSweep_->completed()==previous)return true;
                 // Each point is a distinct atomic file; the reader never observes a partial write.
                 publish(dir_/("imd-progress-"+std::to_string(imdSweep_->completed())),imdSweep_->output(false));
                 if(done){publish(response,"ok\n"+imdSweep_->output(true));imdSweep_.reset();}

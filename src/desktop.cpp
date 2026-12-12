@@ -31,22 +31,28 @@ String executable(const String& name) {
 }
 struct Result {int code=-1;String output;};
 Result runWorker(StringArray args, int timeoutMs) {
+    // Use a bounded file read after the supervisor exits, not a blocking pipe drain.
+    // A plugin helper process can inherit an output handle and keep a pipe open indefinitely.
+    auto output=File::getSpecialLocation(File::tempDirectory).getChildFile("opa-worker-"+Uuid().toString()+".log");
+    args.insert(2,"--output-file");args.insert(3,output.getFullPathName());
     ChildProcess process;
     if(!process.start(args,ChildProcess::wantStdOut|ChildProcess::wantStdErr))
         return {-1,"Could not launch worker. Keep the supplied executables together."};
-    // Decode once after draining bytes, so UTF-8 sequences spanning reads survive.
-    std::string bytes;
-    char buffer[4096];
-    for(;;) {
-        int n=process.readProcessOutput(buffer,sizeof buffer);
-        if(n<=0)break;
-        constexpr std::size_t limit=1024*1024;
-        if(bytes.size()<limit)bytes.append(buffer,std::min<std::size_t>(static_cast<std::size_t>(n),limit-bytes.size()));
-    }
     if(!process.waitForProcessToFinish(timeoutMs)) {
-        process.kill();return {124,"Worker wait timed out."};
+        process.kill();output.deleteFile();return {124,"Supervisor wait timed out."};
     }
-    return {static_cast<int>(process.getExitCode()),String::fromUTF8(bytes.data(),static_cast<int>(bytes.size()))};
+    auto code=static_cast<int>(process.getExitCode());String result;
+    {
+        FileInputStream stream(output);
+        if(stream.openedOk()){
+            constexpr int limit=1024*1024;
+            auto size=static_cast<int>(std::min<int64>(limit,stream.getTotalLength()));
+            std::vector<char> bytes(static_cast<std::size_t>(std::max(0,size))+1);
+            auto n=stream.read(bytes.data(),size);if(n>0)result=String::fromUTF8(bytes.data(),n);
+            if(stream.getTotalLength()>limit)result+="\n[worker output truncated]";
+        }else result="Worker output file unavailable";
+    }
+    output.deleteFile();return {code,result};
 }
 StringArray supervised(const String& tool,const StringArray& args,int ms) {
     StringArray cmd{executable("opa_supervise"),String(ms),executable(tool)};
@@ -379,8 +385,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     File sessionDir;
     bool sessionRunning=false,sessionPending=false,sessionClosing=false;
     int sessionMode=0;
-    double lastRequest=0,imdLastProgress=0;
-    int imdProgressSeen=0;
+    double lastRequest=0,imdLastProgress=0,imdLastPaint=0,softCancelAt=0;
+    int imdProgressSeen=0,imdRendered=0;
+    String imdProgressData;
     ComboBox paramChoice;
     TextEditor paramValue;
     struct Param {String id,name;double min,max,value;};
@@ -410,7 +417,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.18 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.19 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -462,7 +469,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!stages.empty())stageChoice.setSelectedId(std::clamp(previous,1,static_cast<int>(stages.size())),dontSendNotification);
         chainSummary.setText("A: "+String(chains[0].size())+" stages  |  B: "+String(chains[1].size())+" stages",dontSendNotification);
         auto i=stageChoice.getSelectedId();bypassStage.setButtonText(i>0&&i<=static_cast<int>(stages.size())&&stages[i-1].bypass?"Enable":"Bypass");
-        addStage.setEnabled((!busy||libraryEditorReady())&&queuedAddChain<0&&types.getSelectedId()>0&&stages.size()<6);
+        addStage.setEnabled((!busy||(libraryEditorReady()&&!sessionPending))&&queuedAddChain<0&&types.getSelectedId()>0&&stages.size()<6);
         addStage.setButtonText(libraryEditorReady()?"Save and add":"Add selected");
         bypassStage.setEnabled(!busy&&i>0);removeStage.setEnabled(!busy&&i>0);
         editStage.setEnabled((!busy&&i>0)||(stageEditing&&sessionReady&&!sessionClosing));
@@ -472,7 +479,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(analysis.getSelectedId()==8||(chainsOpen&&linear()&&!sessionRunning))measure.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
     }
     void addChainStage(){
-        if(types.getSelectedId()<=0||queuedAddChain>=0||(busy&&!libraryEditorReady()))return;
+        if(types.getSelectedId()<=0||queuedAddChain>=0||(busy&&(!libraryEditorReady()||sessionPending)))return;
         auto& stages=chains[selectedChain()];if(stages.size()>=6)return;
         if(!stages.empty()&&stages.front().path.endsWithIgnoreCase(".clap")!=clap()){
             status.setText("Each chain currently requires one plugin format",dontSendNotification);return;
@@ -678,8 +685,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!chains[0].empty())measureChain(0,!chains[1].empty());else measureChain(1,false);
     }
     void setBusy(bool b) {
-        busy=b;cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio})c->setEnabled(!b||(libraryEditorReady()&&!sessionPending));showMeasureEditors.setEnabled(!b); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
-        list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing));search.setEnabled(!b);types.setEnabled(!b&&types.getNumItems()>1);
+        busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio})c->setEnabled(!b||(libraryEditorReady()&&!sessionPending));showMeasureEditors.setEnabled(!b); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
+        list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing&&!sessionPending));search.setEnabled(!b||(libraryEditorReady()&&!sessionPending));types.setEnabled(!b&&types.getNumItems()>1);
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing&&!stageEditing));
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
         inspect.setEnabled(!b&&currentPath.isNotEmpty());measure.setEnabled(!b&&types.getSelectedId()>0);
@@ -956,7 +963,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(mode==5)args.add("aliasing");
         if(mode==6)args.add("hammerstein");
         if(mode==7)args.add("performance");
-        if(mode==9){appendImd(args);imdProgressSeen=0;imdLastProgress=Time::getMillisecondCounterHiRes();
+        if(mode==9){appendImd(args);imdProgressSeen=imdRendered=0;imdLastPaint=softCancelAt=0;imdProgressData.clear();sessionDir.getChildFile("stop-measurement").deleteFile();imdLastProgress=Time::getMillisecondCounterHiRes();
             for(int i=1;i<=325;++i)sessionDir.getChildFile("imd-progress-"+String(i)).deleteFile();
             clearResult();
         }
@@ -976,6 +983,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!sessionRunning)return;
         auto now=Time::getMillisecondCounterHiRes();
         if(cancelRequested)return;
+        if(softCancelAt>0&&now-softCancelAt>4000){softCancelAt=0;cancelActive("Measurement stop timed out");return;}
         if(!sessionReady&&now-workerStartedAt>30000){cancelActive("Editor startup timed out");return;}
         if(sessionClosing&&closeRequestedAt>0&&now-closeRequestedAt>10000){cancelActive("Editor close timed out");return;}
         if(sessionPending){
@@ -988,14 +996,16 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     latest=f;imdProgressSeen=i;
                 }
                 if(latest!=File{}){
-                    imdLastProgress=now;auto data=latest.loadFileAsString();
-                    handleImd(Result{0,data});
+                    imdLastProgress=now;imdProgressData=latest.loadFileAsString();
+                }
+                if(imdProgressSeen!=imdRendered&&now-imdLastPaint>=250){
+                    imdLastPaint=now;imdRendered=imdProgressSeen;handleImd(Result{0,imdProgressData});
                 }
                 if(now-imdLastProgress>30000||now-lastRequest>(imdRun.getSelectedId()==4?540000:180000)){cancelActive("IMD sweep timed out");return;}
             }
             double limit=sessionMode==9?(imdRun.getSelectedId()==1?30000:imdRun.getSelectedId()==4?540000:180000):sessionMode==4?300000:sessionMode==3||sessionMode==6||sessionMode==2&&linearMethod.getSelectedId()==1?120000:30000;
             if(now-lastRequest>limit){cancelActive("Measurement timed out");return;}
-            if(sessionMode==9&&now-lastRequest>1000&&imdProgressSeen==0)status.setText("IMD running ("+String((now-lastRequest)/1000.,1)+" s) - Cancel if needed",dontSendNotification);
+            if(sessionMode==9&&now-lastRequest>1000&&imdProgressSeen==0&&softCancelAt==0)status.setText("IMD running ("+String((now-lastRequest)/1000.,1)+" s) - Cancel if needed",dontSendNotification);
         }
         auto meterError=sessionDir.getChildFile("meter_error");
         if(meterError.existsAsFile()){diagnostic("METER ERROR",currentPath+" | "+meterError.loadFileAsString());log.setText("Meter processing stopped: "+meterError.loadFileAsString(),false);meterError.deleteFile();driveMeters.setToggleState(false,dontSendNotification);}
@@ -1007,7 +1017,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(sessionPending&&response.existsAsFile()){
             auto data=response.loadFileAsString();
             if(!response.deleteFile()){status.setText("Cannot consume editor response - Cancel to recover",dontSendNotification);return;}
-            sessionPending=false;
+            sessionPending=false;softCancelAt=0;sessionDir.getChildFile("stop-measurement").deleteFile();
             auto body=data.fromFirstOccurrenceOf("\n",false,false);
             Result r{data.startsWith("ok\n")?0:1,body};
             diagnosticResult("Session measurement | "+currentPath,r);
@@ -1159,7 +1169,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto completed=field(r.output,"imd_sweep_completed").getIntValue(),count=field(r.output,"imd_sweep_points").getIntValue();
         auto good=field(r.output,"imd_sweep_valid").getIntValue(),skipped=field(r.output,"imd_sweep_skipped").getIntValue();
         auto ended=field(r.output,"imd_end")=="1";
-        if(isSweep&&partial&&good==0&&r.code==0&&sweepKind!=3){
+        bool stopped=field(r.output,"imd_cancelled")=="1";
+        if(stopped&&completed==0){clearResult();status.setText("IMD cancelled before first complete point - editor remains open",dontSendNotification);return;}
+        if(isSweep&&partial&&good==0&&r.code==0&&sweepKind!=3&&!stopped){
             status.setText("IMD sweep "+String(completed)+"/"+String(count)+" | "+String(skipped)+" skipped",dontSendNotification);return;
         }
         if((!partial&&(r.code!=0||!ended))||(partial&&(!isSweep||good==0&&sweepKind!=3))||(isSweep&&good==0&&sweepKind!=3)){
@@ -1180,7 +1192,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         measurementMeta["imd_summary_basis"]=isSweep?"first valid sweep point":"selected pair";
         updateView();if(valid)recordResult(r.output);
         if(isSweep){
-            status.setText(String(partial?(r.code==0?"IMD sweep running ":"IMD sweep interrupted "):"IMD sweep complete ")+String(completed)+"/"+String(count)+" | "+String(good)+" measured, "+String(skipped)+" skipped",dontSendNotification);
+            status.setText(String(stopped?"IMD sweep cancelled ":partial?(r.code==0?"IMD sweep running ":"IMD sweep interrupted "):"IMD sweep complete ")+String(completed)+"/"+String(count)+" | "+String(good)+" measured, "+String(skipped)+" skipped",dontSendNotification);
             if(r.code!=0)diagnostic("IMD PARTIAL FAILURE",r.output);
         }else status.setText("IMD complete | "+field(r.output,"imd_excluded")+" ambiguous/out-of-band products excluded",dontSendNotification);
         log.setText("IMD ratios relative to RSS of output carriers. Sweep cards and spectrum refer to first valid pair; graph and CSV contain all measured pairs. Display floor -150 dB is not a claim of zero distortion. Skipped codes: 1 unresolved FFT bins, 2 silent carriers, 3 no unambiguous products. "+field(r.output,"imd_error"),false);
@@ -1217,6 +1229,14 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }
         status.setText(editorFailure.isEmpty()?"Measurement complete":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
     }
+    void cancelMeasurement(){
+        if(sessionRunning&&sessionPending&&sessionMode==9&&imdRun.getSelectedId()!=1&&softCancelAt==0){
+            if(sessionDir.getChildFile("stop-measurement").replaceWithText("stop\n")){
+                softCancelAt=Time::getMillisecondCounterHiRes();status.setText("Stopping IMD after current processing batch...",dontSendNotification);cancelWork.setButtonText("Force stop");return;
+            }
+        }
+        cancelActive("Cancelled by user");
+    }
     void cancelActive(String reason){
         if(!busy||cancelRequested||workerCancel==File{})return;
         if(!workerCancel.replaceWithText("cancel\n")){status.setText("Cannot signal worker cancellation - see Logs",dontSendNotification);return;}
@@ -1228,7 +1248,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(busy)return;
         if(worker.joinable())worker.join();
         if(stateDirectory.createDirectory().failed()){status.setText("Cannot create worker control directory",dontSendNotification);if(sessionRunning){sessionRunning=false;sessionReady=false;sessionPending=false;sessionClosing=false;stageEditing=false;}setBusy(false);return;}
-        workerStartedAt=Time::getMillisecondCounterHiRes();
+        workerStartedAt=Time::getMillisecondCounterHiRes();softCancelAt=0;
         workerCancel=stateDirectory.getChildFile(Uuid().toString()+".cancel");cancelRequested=false;cancelReason.clear();closeRequestedAt=0;
         auto cancelFile=workerCancel;args.insert(2,"--cancel-file");args.insert(3,cancelFile.getFullPathName());
         setBusy(true);status.setText(label,dontSendNotification);log.clear();
@@ -1240,7 +1260,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 cancelFile.deleteFile();
                 if(auto* self=safe.getComponent()){
                     self->diagnosticResult(label,r);auto cancelled=self->cancelRequested||r.code==130;auto reason=self->cancelReason;
-                    self->busy=false;self->cancelRequested=false;self->workerCancel=File{};
+                    self->busy=false;self->cancelRequested=false;self->softCancelAt=0;self->workerCancel=File{};
                     // Session callbacks must clean up their mailbox/state; other cancelled operations must not chain new work.
                     if(!cancelled||self->sessionRunning){if(cancelled)r.code=130;done(std::move(r));}
                     else {self->nullRendering=false;self->clearResult();}
@@ -1320,7 +1340,7 @@ public:
         setLookAndFeel(&theme);
         for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&hardwareButton,&cancelWork})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.18  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.19  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1347,7 +1367,7 @@ public:
         chainChoice.addItem("Chain A",1);chainChoice.addItem("Chain B",2);chainChoice.setSelectedId(1,dontSendNotification);
         stageChoice.setTextWhenNothingSelected("No stages");chainSummary.setColour(Label::textColourId,muted);
         chainChoice.onChange=[this]{refreshChain();};stageChoice.onChange=[this]{refreshChain();};
-        cancelWork.onClick=[this]{cancelActive("Cancelled by user");};cancelWork.setEnabled(false);cancelWork.setTooltip("Stops the isolated worker. Unsaved editor changes may be lost.");
+        cancelWork.onClick=[this]{cancelMeasurement();};cancelWork.setEnabled(false);cancelWork.setTooltip("Stops the isolated worker. Unsaved editor changes may be lost.");
         hardwareButton.onClick=[this]{if(!hardwareWindow||!hardwareWindow->isVisible())hardwareWindow=std::make_unique<opa::HardwareWindow>();else hardwareWindow->toFront(true);};
         chainsButton.onClick=[this]{chainsOpen=!chainsOpen;chainsButton.setToggleState(chainsOpen,dontSendNotification);refreshChain();refreshLayout();setBusy(busy);};
         addStage.onClick=[this]{addChainStage();};bypassStage.onClick=[this]{changeStage(false);};removeStage.onClick=[this]{changeStage(true);};
@@ -1652,7 +1672,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.18";}
+    const String getApplicationVersion()override{return "0.1.19";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());

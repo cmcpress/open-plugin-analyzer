@@ -10,6 +10,7 @@
 #include <vector>
 #include <sstream>
 #include <locale>
+#include <optional>
 namespace opa {
 struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; double imdLow=60,imdHigh=7000,imdRatio=4; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
@@ -96,6 +97,7 @@ class ImdSweepJob {
     std::size_t next_=0,ok_=0,skipped_=0;
     std::vector<Point> columns_;
     std::ostringstream summary_,rows_;
+    std::optional<ImdCapture> capture_;
 public:
     explicit ImdSweepJob(ProbeSettings s):settings_(s){
         summary_.imbue(std::locale::classic());rows_.imbue(std::locale::classic());
@@ -120,11 +122,13 @@ public:
     std::size_t completed()const{return next_;}
     std::size_t size()const{return points_.size();}
     std::size_t validCount()const{return ok_;}
-    bool advance(Processor& p){
+    bool advance(Processor& p,bool incremental=false){
         if(next_>=points_.size())return true;
         auto q=points_[next_];
         try{
-            auto r=measureImd(p,settings_.spec,q.low,q.high,settings_.imdRatio,q.peak,settings_.fftSize,ok_==0);
+            if(!capture_)capture_.emplace(p,settings_.spec,q.low,q.high,settings_.imdRatio,q.peak,settings_.fftSize,ok_==0);
+            while(!capture_->advance(p)){if(incremental)return false;}
+            auto r=capture_->finish(p);capture_.reset();
             if(!ok_)emitImdSummary(r,settings_,summary_);
             if(settings_.imdMap){
                 std::size_t n2=0,n3=0;for(auto& v:r.products){if(v.order==2)++n2;if(v.order==3)++n3;}
@@ -133,6 +137,7 @@ public:
             else rows_<<"imd_level="<<q.db<<','<<r.ratio2<<','<<r.ratio3<<','<<r.total<<','<<r.excluded<<'\n';
             ++ok_;
         }catch(const ImdUnavailable& e){
+            capture_.reset();
             // Only skip known measurement-domain failures, not processor errors.
             rows_<<"imd_skipped_point="<<q.low<<','<<q.high<<','<<q.db<<','<<static_cast<int>(e.reason)<<'\n';
             if(settings_.imdMap)rows_<<"imd_map_skipped="<<q.column<<','<<q.db<<','<<static_cast<int>(e.reason)<<'\n';
