@@ -48,7 +48,7 @@ int main(int argc,char** argv){
         opa::fs::remove(dir/"response");
         p.muteFirst=false;
         // Complete a small-map fixture (8 kHz; 4096 bins) using the same protocol as a real session.
-        auto mapSettings=opa::parseSettings({"8000","512","4096","-18","1000","imd-map","60","1000","4"});
+        auto mapSettings=opa::parseSettings({"8000","512","4096","-18","1000","imd-map","60","800","4"});
         opa::ImdSweepJob map(mapSettings);
         if(map.size()!=325)return 1;
         while(!map.advance(p)){}
