@@ -16,3 +16,17 @@ foreach(mode IN ITEMS "argument with spaces" "crash" "hang")
     message(FATAL_ERROR "Worker ${mode}: expected ${expected}, got ${code}")
   endif()
 endforeach()
+
+set(flag "${CMAKE_CURRENT_BINARY_DIR}/opa-supervisor-cancel.flag")
+file(REMOVE "${flag}")
+execute_process(COMMAND "${SUPERVISOR}" 10000 --cancel-file "${flag}" "${FIXTURE}" cancel "${flag}"
+  RESULT_VARIABLE code TIMEOUT 6)
+if(NOT "${code}" STREQUAL "130")
+  message(FATAL_ERROR "Worker cancellation failed: ${code}")
+endif()
+execute_process(COMMAND "${SUPERVISOR}" 10000 --cancel-file "${flag}" "${FIXTURE}" hang
+  RESULT_VARIABLE code TIMEOUT 6)
+file(REMOVE "${flag}")
+if(NOT "${code}" STREQUAL "130")
+  message(FATAL_ERROR "Pre-launch cancellation failed: ${code}")
+endif()
