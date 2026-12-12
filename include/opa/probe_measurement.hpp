@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <sstream>
+#include <locale>
 namespace opa {
 struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; double imdLow=60,imdHigh=7000,imdRatio=4; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
@@ -76,31 +78,76 @@ inline void emitResponse(const ResponseResult& r,const ProbeSettings& s,std::ost
     }
     out<<"response_end=1\n";
 }
+inline void emitImdSummary(const ImdResult& r,const ProbeSettings& s,std::ostream& out){
+    out<<std::scientific<<std::setprecision(12);
+    out<<"imd_version=1\nsample_rate="<<s.spec.sampleRate<<"\nlatency_samples="<<r.latencySamples
+       <<"\nimd_requested_f1="<<s.imdLow<<"\nimd_requested_f2="<<s.imdHigh<<"\nimd_amplitude_ratio="<<s.imdRatio
+       <<"\nimd_f1="<<r.f1<<"\nimd_f2="<<r.f2<<"\nimd_input1_peak="<<r.input1<<"\nimd_input2_peak="<<r.input2
+       <<"\nimd_output1_peak="<<r.output1<<"\nimd_output2_peak="<<r.output2
+       <<"\nimd_second_ratio="<<r.ratio2<<"\nimd_third_ratio="<<r.ratio3<<"\nimd_total_ratio="<<r.total
+       <<"\nimd_sideband_ratio="<<r.sidebandRatio<<"\nimd_excluded="<<r.excluded<<'\n';
+    for(auto& q:r.products)out<<"imd_product="<<q.m<<','<<q.n<<','<<q.order<<','<<q.hz<<','<<q.dbfs<<','<<q.dbc<<'\n';
+    for(auto& q:r.spectrum)out<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
+}
+class ImdSweepJob {
+    struct Point {double low,high,peak,db;};
+    ProbeSettings settings_;
+    std::vector<Point> points_;
+    std::size_t next_=0,ok_=0,skipped_=0;
+    std::ostringstream summary_,rows_;
+public:
+    explicit ImdSweepJob(ProbeSettings s):settings_(s){
+        summary_.imbue(std::locale::classic());rows_.imbue(std::locale::classic());
+        rows_<<std::scientific<<std::setprecision(12);
+        if(s.imdFrequencySweep){
+            for(int i=-12;i<=12;++i){
+                auto scale=std::pow(2.,i/6.);auto lo=s.imdLow*scale,hi=s.imdHigh*scale;
+                if(hi>=s.spec.sampleRate*.49||lo*s.fftSize/s.spec.sampleRate<1)continue;
+                points_.push_back({lo,hi,s.peak,20*std::log10(s.peak)});
+            }
+        }else if(s.imdSweep){
+            for(int db=-60;db<=0;db+=5)points_.push_back({s.imdLow,s.imdHigh,std::pow(10.,db/20.),static_cast<double>(db)});
+        }
+        if(points_.empty())throw std::invalid_argument("No valid sweep frequencies at this sample rate and FFT size");
+    }
+    std::size_t completed()const{return next_;}
+    std::size_t size()const{return points_.size();}
+    std::size_t validCount()const{return ok_;}
+    bool advance(Processor& p){
+        if(next_>=points_.size())return true;
+        auto q=points_[next_];
+        try{
+            auto r=measureImd(p,settings_.spec,q.low,q.high,settings_.imdRatio,q.peak,settings_.fftSize,ok_==0);
+            if(!ok_)emitImdSummary(r,settings_,summary_);
+            if(settings_.imdFrequencySweep)rows_<<"imd_frequency="<<r.f2<<','<<r.f1<<','<<r.ratio2<<','<<r.ratio3<<','<<r.total<<','<<r.excluded<<'\n';
+            else rows_<<"imd_level="<<q.db<<','<<r.ratio2<<','<<r.ratio3<<','<<r.total<<','<<r.excluded<<'\n';
+            ++ok_;
+        }catch(const ImdUnavailable& e){
+            // Only skip known measurement-domain failures, not processor errors.
+            rows_<<"imd_skipped_point="<<q.low<<','<<q.high<<','<<q.db<<','<<static_cast<int>(e.reason)<<'\n';
+            ++skipped_;
+        }
+        ++next_;return next_==points_.size();
+    }
+    std::string output(bool final)const{
+        std::ostringstream out;out<<summary_.str()<<rows_.str()
+            <<"imd_sweep_kind="<<(settings_.imdFrequencySweep?2:1)<<"\nimd_sweep_completed="<<next_<<"\nimd_sweep_points="<<points_.size()
+            <<"\nimd_sweep_valid="<<ok_<<"\nimd_sweep_skipped="<<skipped_<<"\nimd_partial="<<(final?0:1)<<'\n';
+        if(final)out<<"imd_end=1\n";
+        return out.str();
+    }
+};
 inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout) {
     out<<std::fixed<<std::setprecision(8);
     if(!linear){
         if(s.imd){
+            if(s.imdSweep||s.imdFrequencySweep){
+                ImdSweepJob job(s);
+                try{while(!job.advance(p)){};}catch(const std::exception& e){out<<job.output(false)<<"imd_error="<<e.what()<<'\n'<<std::flush;throw;}
+                out<<job.output(true);return;
+            }
             auto r=measureImd(p,s.spec,s.imdLow,s.imdHigh,s.imdRatio,s.peak,s.fftSize);
-            out<<std::scientific<<std::setprecision(12);
-            out<<"imd_version=1\nsample_rate="<<s.spec.sampleRate<<"\nlatency_samples="<<r.latencySamples
-               <<"\nimd_requested_f1="<<s.imdLow<<"\nimd_requested_f2="<<s.imdHigh<<"\nimd_amplitude_ratio="<<s.imdRatio
-               <<"\nimd_f1="<<r.f1<<"\nimd_f2="<<r.f2<<"\nimd_input1_peak="<<r.input1<<"\nimd_input2_peak="<<r.input2
-               <<"\nimd_output1_peak="<<r.output1<<"\nimd_output2_peak="<<r.output2
-               <<"\nimd_second_ratio="<<r.ratio2<<"\nimd_third_ratio="<<r.ratio3<<"\nimd_total_ratio="<<r.total
-               <<"\nimd_sideband_ratio="<<r.sidebandRatio<<"\nimd_excluded="<<r.excluded<<'\n';
-            for(auto& q:r.products)out<<"imd_product="<<q.m<<','<<q.n<<','<<q.order<<','<<q.hz<<','<<q.dbfs<<','<<q.dbc<<'\n';
-            for(auto& q:r.spectrum)out<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
-            if(s.imdSweep)for(int db=-60;db<=0;db+=5){
-                auto a=measureImd(p,s.spec,s.imdLow,s.imdHigh,s.imdRatio,std::pow(10.,db/20),s.fftSize);
-                out<<"imd_level="<<db<<','<<a.ratio2<<','<<a.ratio3<<','<<a.total<<','<<a.excluded<<'\n';
-            }
-            if(s.imdFrequencySweep)for(int i=-12;i<=12;++i){
-                auto scale=std::pow(2.,i/6.);auto lo=s.imdLow*scale,hi=s.imdHigh*scale;
-                if(lo*s.fftSize/s.spec.sampleRate<1||hi>=s.spec.sampleRate*.49)continue;
-                auto a=measureImd(p,s.spec,lo,hi,s.imdRatio,s.peak,s.fftSize);
-                out<<"imd_frequency="<<a.f2<<','<<a.f1<<','<<a.ratio2<<','<<a.ratio3<<','<<a.total<<','<<a.excluded<<'\n';
-            }
-            out<<"imd_end=1\n";return;
+            emitImdSummary(r,s,out);out<<"imd_end=1\n";return;
         }
         if(s.performance){
             auto r=measurePerformance(p,s.spec,s.peak);
