@@ -70,6 +70,14 @@ public:
     ResponseResult result()const;
 };
 ResponseResult measureBroadbandResponse(Processor&,ProcessSpec,double peak);
+struct ImdProduct {int m,n,order;double hz,dbfs,dbc;};
+struct ImdResult {
+    double f1=0,f2=0,input1=0,input2=0,output1=0,output2=0,ratio2=0,ratio3=0,total=0,sidebandRatio=0;
+    std::size_t latencySamples=0,excluded=0;
+    std::vector<ImdProduct> products;
+    std::vector<SpectrumPoint> spectrum;
+};
+ImdResult measureImd(Processor&,ProcessSpec,double f1,double f2,double amplitudeRatio,double combinedPeak,std::size_t fftSize=65536);
 struct PerformanceResult {
     double prepareMs=0,meanUs=0,p95Us=0,maxUs=0,deadlinePercent=0,realtimeFactor=0;
     std::size_t latencySamples=0;

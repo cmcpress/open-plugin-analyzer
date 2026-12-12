@@ -21,6 +21,9 @@ struct CsvTable { std::string id,label,csv; };
 inline std::vector<CsvTable> measurementTables(const std::string& raw,const std::map<std::string,std::string>& metadata){
     struct Schema {std::string id,label;std::vector<std::string> columns;};
     const std::vector<Schema> schemas={
+        {"imd_product","IMD products",{"low_tone_multiplier","high_tone_multiplier","minimum_order","frequency_hz","peak_dbfs","db_relative_to_combined_carriers"}},
+        {"imd_level","IMD vs input level",{"combined_peak_dbfs","second_order_ratio","third_order_ratio","total_ratio","excluded_products"}},
+        {"imd_frequency","IMD vs tone frequency",{"high_tone_hz","low_tone_hz","second_order_ratio","third_order_ratio","total_ratio","excluded_products"}},
         {"null_spectrum","Null residual spectrum",{"frequency_hz","peak_dbfs_per_bin"}},
         {"point","Frequency response",{"frequency_hz","magnitude_db","wrapped_phase_deg","unwrapped_phase_deg"}},
         {"kernel","Hammerstein orders 1-7",{"polynomial_order","frequency_hz","scaled_magnitude_db","phase_deg"}},
