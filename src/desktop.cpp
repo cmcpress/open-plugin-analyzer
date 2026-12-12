@@ -198,7 +198,7 @@ public:
         for(int i=0;i<=6;++i){double f=product||freq?xl*std::pow(xh/xl,i/6.):xl+(xh-xl)*i/6.;auto xx=x(f);g.setColour(Colour(0xff37404a));g.drawVerticalLine(static_cast<int>(xx),r.getY(),r.getBottom());g.setColour(muted);g.drawText(product||freq?formatHz(f):String(f,0),static_cast<int>(xx)-32,static_cast<int>(r.getBottom())+2,64,14,Justification::centred);}
         const Colour colours[]={Colour(0xffe9ad65),Colour(0xff99aaff),accent};
         if(product){for(auto& q:points){g.setColour(q.z==2?colours[0]:q.z==3?colours[1]:accent);if(q.y<=yl)g.fillEllipse(x(q.x)-2,r.getBottom()-3,4,4);else g.drawLine(x(q.x),r.getBottom(),x(q.x),y(q.y),2.f);}}
-        else for(int j=0;j<3;++j){Path path;bool first=true;for(auto& q:points){auto yy=y(db(j==0?q.y:j==1?q.z:q.w));if(first){path.startNewSubPath(x(q.x),yy);first=false;}else path.lineTo(x(q.x),yy);}g.setColour(colours[j]);g.strokePath(path,PathStrokeType(1.6f));}
+        else for(int j=0;j<3;++j){g.setColour(colours[j]);for(auto& q:points){auto yy=std::clamp(y(db(j==0?q.y:j==1?q.z:q.w)),r.getY()+3.f,r.getBottom()-3.f);g.fillEllipse(x(q.x)-2.5f,yy-2.5f,5.f,5.f);}}
         for(int j=0;j<3;++j){g.setColour(colours[j]);g.drawText(j==0?"Order 2":j==1?"Order 3":product?"Orders 4-5":"Total 2-5",static_cast<int>(r.getRight())-90,static_cast<int>(r.getY())+j*15,85,14,Justification::centredRight);}
     }
     void paintAdvanced(Graphics& g,Rectangle<float> r){
@@ -333,7 +333,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     File sessionDir;
     bool sessionRunning=false,sessionPending=false,sessionClosing=false;
     int sessionMode=0;
-    double lastRequest=0;
+    double lastRequest=0,imdLastProgress=0;
+    int imdProgressSeen=0;
     ComboBox paramChoice;
     TextEditor paramValue;
     struct Param {String id,name;double min,max,value;};
@@ -363,7 +364,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.16 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.17 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -909,7 +910,10 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(mode==5)args.add("aliasing");
         if(mode==6)args.add("hammerstein");
         if(mode==7)args.add("performance");
-        if(mode==9)appendImd(args);
+        if(mode==9){appendImd(args);imdProgressSeen=0;imdLastProgress=Time::getMillisecondCounterHiRes();
+            for(int i=1;i<=25;++i)sessionDir.getChildFile("imd-progress-"+String(i)).deleteFile();
+            clearResult();
+        }
         if(mode==4){
             args.add("dynamics");args.add("-36");args.add(String(stepHigh.getSelectedId()-101));
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
@@ -929,9 +933,23 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!sessionReady&&now-workerStartedAt>30000){cancelActive("Editor startup timed out");return;}
         if(sessionClosing&&closeRequestedAt>0&&now-closeRequestedAt>10000){cancelActive("Editor close timed out");return;}
         if(sessionPending){
-            double limit=sessionMode==9?(imdRun.getSelectedId()==1?30000:120000):sessionMode==4?300000:sessionMode==3||sessionMode==6||sessionMode==2&&linearMethod.getSelectedId()==1?120000:30000;
+            if(sessionMode==9&&imdRun.getSelectedId()!=1){
+                // Consume only the latest completed atomic snapshot, not every intermediate redraw.
+                File latest;
+                for(int i=imdProgressSeen+1;i<=25;++i){
+                    auto f=sessionDir.getChildFile("imd-progress-"+String(i));
+                    if(!f.existsAsFile())break;
+                    latest=f;imdProgressSeen=i;
+                }
+                if(latest!=File{}){
+                    imdLastProgress=now;auto data=latest.loadFileAsString();
+                    handleImd(Result{0,data});
+                }
+                if(now-imdLastProgress>30000||now-lastRequest>180000){cancelActive("IMD sweep timed out");return;}
+            }
+            double limit=sessionMode==9?(imdRun.getSelectedId()==1?30000:180000):sessionMode==4?300000:sessionMode==3||sessionMode==6||sessionMode==2&&linearMethod.getSelectedId()==1?120000:30000;
             if(now-lastRequest>limit){cancelActive("Measurement timed out");return;}
-            if(sessionMode==9&&now-lastRequest>1000)status.setText("IMD running ("+String((now-lastRequest)/1000.,1)+" s) - Cancel if needed",dontSendNotification);
+            if(sessionMode==9&&now-lastRequest>1000&&imdProgressSeen==0)status.setText("IMD running ("+String((now-lastRequest)/1000.,1)+" s) - Cancel if needed",dontSendNotification);
         }
         auto meterError=sessionDir.getChildFile("meter_error");
         if(meterError.existsAsFile()){diagnostic("METER ERROR",currentPath+" | "+meterError.loadFileAsString());log.setText("Meter processing stopped: "+meterError.loadFileAsString(),false);meterError.deleteFile();driveMeters.setToggleState(false,dontSendNotification);}
@@ -1054,7 +1072,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
         }
         if(!ref){appendPluginSettings(args);if(!clap()&&showMeasureEditors.getToggleState())args.add("--show-measurement-editors");}
-        int timeout=dyn?300000:sweep||advancedMode==6||(advancedMode==9&&imdRun.getSelectedId()!=1)||(isLinear&&linearMethod.getSelectedId()==1)?120000:30000;
+        int timeout=dyn?300000:advancedMode==9&&imdRun.getSelectedId()!=1?180000:sweep||advancedMode==6||(isLinear&&linearMethod.getSelectedId()==1)?120000:30000;
         launch("Measuring in isolated worker...",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
             [this,isLinear,sweep,dyn,advancedMode](Result r){
                 if(isLinear)handleResponse(std::move(r));
@@ -1089,18 +1107,37 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(valid)recordResult(r.output);status.setText(valid?"Analysis complete":"No measurement data",dontSendNotification);repaint();
     }
     void handleImd(Result r){
-        if(r.code!=0||field(r.output,"imd_end")!="1"){clearResult();log.setText(r.output,false);auto lines=StringArray::fromLines(r.output);lines.removeEmptyStrings();auto why=lines.isEmpty()?String("worker exited with status ")+String(r.code):lines[lines.size()-1].substring(0,170);status.setText("IMD failed: "+why,dontSendNotification);diagnostic("IMD FAILURE",r.output);return;}
+        auto sweepKind=field(r.output,"imd_sweep_kind").getIntValue();
+        bool isSweep=sweepKind>0;
+        bool partial=field(r.output,"imd_partial")=="1";
+        auto completed=field(r.output,"imd_sweep_completed").getIntValue(),count=field(r.output,"imd_sweep_points").getIntValue();
+        auto good=field(r.output,"imd_sweep_valid").getIntValue(),skipped=field(r.output,"imd_sweep_skipped").getIntValue();
+        auto ended=field(r.output,"imd_end")=="1";
+        if(isSweep&&partial&&good==0&&r.code==0){
+            status.setText("IMD sweep "+String(completed)+"/"+String(count)+" | "+String(skipped)+" skipped",dontSendNotification);return;
+        }
+        if((!partial&&(r.code!=0||!ended))||(partial&&(!isSweep||good==0))||(isSweep&&good==0)){
+            clearResult();log.setText(r.output,false);
+            auto why=field(r.output,"imd_error");
+            if(why.isEmpty()&&isSweep&&good==0)why="No measurable tone pairs; inspect carrier levels, FFT size and skipped points";
+            if(why.isEmpty()){auto lines=StringArray::fromLines(r.output);lines.removeEmptyStrings();why=lines.isEmpty()?String("worker exited with status ")+String(r.code):lines[lines.size()-1].substring(0,170);}
+            status.setText("IMD failed: "+why,dontSendNotification);diagnostic("IMD FAILURE",r.output);return;
+        }
         tonePlot.load(r.output);valid=tonePlot.hasData();
         auto percent=[&](const String& key){return String(field(r.output,key).getDoubleValue()*100,8)+" %";};
         gain=percent("imd_second_ratio");thd=percent("imd_third_ratio");thdn=percent("imd_total_ratio");
         latency=field(r.output,"latency_samples")+" samples";
         frequency=formatHz(field(r.output,"imd_f1").getDoubleValue())+" / "+formatHz(field(r.output,"imd_f2").getDoubleValue());
-        if(r.output.contains("imd_level="))imdView.setSelectedId(3,dontSendNotification);
-        else if(r.output.contains("imd_frequency="))imdView.setSelectedId(4,dontSendNotification);
-        else imdView.setSelectedId(1,dontSendNotification);
+        imdView.setSelectedId(sweepKind==1?3:sweepKind==2?4:1,dontSendNotification);
+        measurementMeta["imd_completion"]=partial?"partial":"complete";
+        measurementMeta["imd_summary_basis"]=isSweep?"first valid sweep point":"selected pair";
         updateView();if(valid)recordResult(r.output);
-        status.setText("IMD complete | "+field(r.output,"imd_excluded")+" ambiguous/out-of-band products excluded",dontSendNotification);
-        log.setText("Ratios use RSS of the two output carriers. Products classified by minimum mixing order 2-5; higher-order contributions can share those frequencies. Not a standards-certified SMPTE/DIN/CCIF meter.",false);repaint();
+        if(isSweep){
+            status.setText(String(partial?(r.code==0?"IMD sweep running ":"IMD sweep interrupted "):"IMD sweep complete ")+String(completed)+"/"+String(count)+" | "+String(good)+" measured, "+String(skipped)+" skipped",dontSendNotification);
+            if(r.code!=0)diagnostic("IMD PARTIAL FAILURE",r.output);
+        }else status.setText("IMD complete | "+field(r.output,"imd_excluded")+" ambiguous/out-of-band products excluded",dontSendNotification);
+        log.setText("IMD ratios relative to RSS of output carriers. Sweep cards and spectrum refer to first valid pair; graph and CSV contain all measured pairs. Display floor -150 dB is not a claim of zero distortion. Skipped codes: 1 unresolved FFT bins, 2 silent carriers, 3 no unambiguous products. "+field(r.output,"imd_error"),false);
+        repaint();
     }
     void handleDynamics(Result r){
         if(r.code!=0||field(r.output,"dynamics_end")!="1"){
@@ -1160,7 +1197,11 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     // Session callbacks must clean up their mailbox/state; other cancelled operations must not chain new work.
                     if(!cancelled||self->sessionRunning){if(cancelled)r.code=130;done(std::move(r));}
                     else {self->nullRendering=false;self->clearResult();}
-                    if(cancelled&&!self->busy){self->clearResult();self->status.setText((reason.isEmpty()?String("Cancelled"):reason)+" - worker stopped; controls restored",dontSendNotification);}
+                    if(cancelled&&!self->busy){
+                        bool partial=self->analysis.getSelectedId()==9&&self->valid&&self->measurementMeta.contains("imd_completion")&&self->measurementMeta.at("imd_completion")=="partial";
+                        if(!partial)self->clearResult();
+                        self->status.setText((reason.isEmpty()?String("Cancelled"):reason)+(partial?" - completed sweep points retained":" - worker stopped; controls restored"),dontSendNotification);
+                    }
                     self->diagnostic("STATUS",self->status.getText());self->setBusy(self->busy);
                 }
             });
@@ -1232,7 +1273,7 @@ public:
         setLookAndFeel(&theme);
         for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&hardwareButton,&cancelWork})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.16  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.17  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1564,7 +1605,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.16";}
+    const String getApplicationVersion()override{return "0.1.17";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());

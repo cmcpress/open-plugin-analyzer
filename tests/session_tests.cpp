@@ -3,10 +3,10 @@
 #include <iostream>
 #include <iterator>
 struct MutableGain final:opa::Processor{
-    double gain=.5;std::size_t processed=0;
-    void prepare(opa::ProcessSpec)override{}
+    double gain=.5;std::size_t processed=0;bool muteFirst=false;int prepares=0;
+    void prepare(opa::ProcessSpec)override{++prepares;}
     void reset()override{}
-    void process(std::span<double> b)override{processed+=b.size();for(auto& x:b)x*=gain;}
+    void process(std::span<double> b)override{processed+=b.size();for(auto& x:b)x*=muteFirst&&prepares==1?0:gain;}
     std::size_t latency()const override{return 0;}
 };
 int main(int argc,char** argv){
@@ -34,6 +34,7 @@ int main(int argc,char** argv){
         }
         // Frequency sweep at a high tone pair has out-of-band candidates; a clean processor
         // must still return finite measured rows and incremental progress.
+        p.muteFirst=true;p.prepares=0;
         opa::publish(dir/"request","tone 48000 512 4096 -18 1000 imd-frequency-sweep 60 7000 4\n");
         if(!session.tick(p))return 1;
         int sweepTicks=0;
@@ -42,9 +43,10 @@ int main(int argc,char** argv){
         {
             std::ifstream f(dir/"response");std::string data((std::istreambuf_iterator<char>(f)),{});
             if(!data.starts_with("ok\n")||data.find("imd_end=1")==std::string::npos||
-               data.find("imd_frequency=")==std::string::npos||data.find("imd_partial=0")==std::string::npos)return 1;
+               data.find("imd_frequency=")==std::string::npos||data.find("imd_skipped_point=")==std::string::npos||data.find("imd_sweep_skipped=1")==std::string::npos||data.find("imd_partial=0")==std::string::npos)return 1;
         }
         opa::fs::remove(dir/"response");
+        p.muteFirst=false;
         auto before=p.processed;
         auto now=std::chrono::steady_clock::now();
         opa::publish(dir/"meter","on");

@@ -142,7 +142,8 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
     if(!linear){
         if(s.imd){
             if(s.imdSweep||s.imdFrequencySweep){
-                ImdSweepJob job(s);while(!job.advance(p)){}
+                ImdSweepJob job(s);
+                try{while(!job.advance(p)){};}catch(const std::exception& e){out<<job.output(false)<<"imd_error="<<e.what()<<'\n'<<std::flush;throw;}
                 out<<job.output(true);return;
             }
             auto r=measureImd(p,s.spec,s.imdLow,s.imdHigh,s.imdRatio,s.peak,s.fftSize);
