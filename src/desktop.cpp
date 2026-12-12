@@ -7,6 +7,7 @@
 #include <optional>
 #include "opa/measurement_csv.hpp"
 #include "opa/null_test.hpp"
+#include "hardware_view.hpp"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <string>
 #include <algorithm>
@@ -299,6 +300,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     TextButton editPlugin{"Open plugin UI"},applyParam{"Apply value"},resetSettings{"Reset settings"},closeEditor{"Close plugin UI"},genericParams{"CLAP params"};
     ToggleButton autoRefresh{"Auto refresh"},driveMeters{"Drive meters"},showMeasureEditors{"Show measurement editors"};
     TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"},openLogs{"Logs"};
+    TextButton hardwareButton{"Hardware capture"};
+    std::unique_ptr<opa::HardwareWindow> hardwareWindow;
     TextButton chainsButton{"Chains"},addStage{"Add selected"},bypassStage{"Bypass"},removeStage{"Remove"},compareChains{"Measure chains"},editStage{"Edit selected stage"};
     ComboBox chainChoice,stageChoice;
     Label chainSummary;
@@ -355,7 +358,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.13 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.14 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -1176,9 +1179,9 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&hardwareButton})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.13  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.14  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1205,6 +1208,7 @@ public:
         chainChoice.addItem("Chain A",1);chainChoice.addItem("Chain B",2);chainChoice.setSelectedId(1,dontSendNotification);
         stageChoice.setTextWhenNothingSelected("No stages");chainSummary.setColour(Label::textColourId,muted);
         chainChoice.onChange=[this]{refreshChain();};stageChoice.onChange=[this]{refreshChain();};
+        hardwareButton.onClick=[this]{if(!hardwareWindow||!hardwareWindow->isVisible())hardwareWindow=std::make_unique<opa::HardwareWindow>();else hardwareWindow->toFront(true);};
         chainsButton.onClick=[this]{chainsOpen=!chainsOpen;chainsButton.setToggleState(chainsOpen,dontSendNotification);refreshChain();refreshLayout();setBusy(busy);};
         addStage.onClick=[this]{addChainStage();};bypassStage.onClick=[this]{changeStage(false);};removeStage.onClick=[this]{changeStage(true);};
         compareChains.onClick=[this]{compareBoth();};editStage.onClick=[this]{editChainStage();};
@@ -1402,7 +1406,7 @@ public:
         return valid&&plot.hasData()&&!image.isNull()&&gain.startsWith("-6.021")&&frequency=="48 kHz";
     }
     ~MainView() override {
-        diagnostic("STOP","Application closing");stopTimer();if(sessionRunning)closeSession();
+        hardwareWindow.reset();diagnostic("STOP","Application closing");stopTimer();if(sessionRunning)closeSession();
         presetChooser.reset();exportChooser.reset();chooser.reset();
         if(worker.joinable())worker.join();
         stateDirectory.deleteRecursively();
@@ -1433,7 +1437,7 @@ public:
         heading.setBounds(left.removeFromTop(24));
         auto buttons=left.removeFromTop(32);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         search.setBounds(left.removeFromTop(32).reduced(2));
-        chainsButton.setBounds(left.removeFromTop(30).reduced(2));
+        chainsButton.setBounds(left.removeFromTop(30).reduced(2));hardwareButton.setBounds(left.removeFromTop(30).reduced(2));
         if(chainsOpen){
             chainSummary.setBounds(left.removeFromTop(22).reduced(2));
             auto select=left.removeFromTop(30);chainChoice.setBounds(select.removeFromLeft(95).reduced(2));addStage.setBounds(select.reduced(2));
@@ -1496,7 +1500,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.13";}
+    const String getApplicationVersion()override{return "0.1.14";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup();auto image=view.createComponentSnapshot(view.getLocalBounds());
