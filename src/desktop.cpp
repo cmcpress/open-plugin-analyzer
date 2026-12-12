@@ -363,7 +363,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.15 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.16 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -437,13 +437,12 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             else status.setText("Saving plugin settings, then adding stage...",dontSendNotification);
             return;
         }
-        auto key=pluginKey();if(failedLibraryStates.contains(key)){status.setText("Library state was not saved - reopen editor or Reset settings before adding",dontSendNotification);return;}auto params=overrides.find(key);
+        auto key=pluginKey();auto stateSource=libraryStateDescription(key);auto params=overrides.find(key);
         if(clap()&&params!=overrides.end()&&!params->second.empty()){
             status.setText("Close the native CLAP editor to capture state before adding this plugin",dontSendNotification);return;
         }
         ChainStage stage{currentPath,types.getText(),types.getSelectedId()-1,File{},false};
         auto state=savedStates.find(key);
-        if(state!=savedStates.end()&&!state->second.existsAsFile()){status.setText("Saved library state missing - reopen editor or reset settings",dontSendNotification);return;}
         if(state!=savedStates.end()&&state->second.existsAsFile()){
             if(stateDirectory.createDirectory().failed()){status.setText("Cannot create state directory",dontSendNotification);return;}
             stage.state=stateDirectory.getChildFile(Uuid().toString()+".chain-state");
@@ -451,7 +450,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             stage.revision=1;
         }
         stages.push_back(std::move(stage));invalidateChainResult();refreshChain();stageChoice.setSelectedId(static_cast<int>(stages.size()),dontSendNotification);refreshChain();
-        status.setText("Plugin added to chain "+String(selectedChain()==0?"A":"B")+" using saved state or defaults",dontSendNotification);
+        status.setText("Plugin added to chain "+String(selectedChain()==0?"A":"B")+" | "+stateSource,dontSendNotification);diagnostic("CHAIN ADD STATE",stateSource);
     }
     void changeStage(bool remove){
         if(busy)return;auto& stages=chains[selectedChain()];int i=stageChoice.getSelectedId()-1;
@@ -554,7 +553,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(chains[0].empty()&&(chains[1].empty()||nullRepeat.getToggleState())){status.setText("Add a plugin to Chain A or B first",dontSendNotification);return;}
         clearResult();
         try{
-            captureMetadata(false);nullResult.reset();
+            captureMetadata(false);measurementMeta.erase("state_source");nullResult.reset();
             measurementMeta["signal"]=nullSignal.getText().toStdString();
             measurementMeta["duration_seconds"]=std::to_string(nullDuration.getSelectedId());
             measurementMeta["repeat_chain_a"]=nullRepeat.getToggleState()?"1":"0";
@@ -614,7 +613,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             if(description.isNotEmpty())description+=" > ";description+=stageLabel(stage);
         }
         if(!isClap&&showMeasureEditors.getToggleState())args.add("--show-measurement-editors");
-        captureMetadata(false);measurementMeta["type"]=name.toStdString();measurementMeta["plugin"]=description.toStdString();
+        captureMetadata(false);measurementMeta.erase("state_source");measurementMeta["type"]=name.toStdString();measurementMeta["plugin"]=description.toStdString();
         measurementMeta["format"]=isClap?"CLAP":"VST3";
         launch("Measuring "+name+"...",supervised(isClap?"opa_clap_probe":"opa_probe",args,120000),125000,
             [this,index,thenB,name,description](Result r){
@@ -701,6 +700,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             {"fft_samples",std::to_string(fftSize.getSelectedId())},{"requested_peak_dbfs",std::to_string(level.getSelectedId()-101)},
             {"requested_tone_hz",std::to_string(toneFrequency.getSelectedId())},
             {"created_at",Time::getCurrentTime().toISO8601(true).toStdString()}};
+        if(!ref)measurementMeta["state_source"]=(sessionRunning?String("Live editor settings"):libraryStateDescription(pluginKey())).toStdString();
         if(analysis.getSelectedId()==9){measurementMeta["imd_preset"]=imdPreset.getText().toStdString();measurementMeta["imd_test"]=imdRun.getText().toStdString();}
         if(analysis.getSelectedId()==4){
             measurementMeta["dynamics_low_dbfs"]="-36";
@@ -710,6 +710,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void recordResult(const String& output){
         auto type=measurementMeta.find("type");if(type!=measurementMeta.end())setSource(type->second=="Reference"?"INTERNAL REFERENCE - not the selected plugin":String(type->second)+"  |  "+(measurementMeta.contains("format")?String(measurementMeta["format"]):String(clap()?"CLAP":"VST3")));
+        if(auto state=measurementMeta.find("state_source");state!=measurementMeta.end())setSource(sourceLabel.getText()+" | "+String(state->second));
         lastTables=opa::measurementTables(output.toStdString(),measurementMeta);
         lastCsv=lastTables.empty()?String{}:String::fromUTF8(lastTables.front().csv.c_str());
         exportCsv.setEnabled(lastCsv.isNotEmpty());
@@ -857,6 +858,16 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         });
     }
     void clearParams(){parameters.clear();paramChoice.clear();paramValue.clear();setBusy(busy);}
+    String libraryStateDescription(const String& key)const{
+        auto state=savedStates.find(key);
+        const bool has=state!=savedStates.end()&&state->second.existsAsFile();
+        const bool lost=failedLibraryStates.contains(key)||(state!=savedStates.end()&&!has);
+        auto params=overrides.find(key);
+        const bool hasOverrides=params!=overrides.end()&&!params->second.empty();
+        if(has)return lost?"Last saved settings (recent edits not saved)":"Saved settings";
+        if(hasOverrides)return lost?"Defaults + saved CLAP parameters (recent edits not saved)":"Defaults + saved CLAP parameters";
+        return lost?"Defaults (recent settings unavailable)":"Plugin defaults";
+    }
     void appendPluginSettings(StringArray& args){
         auto key=pluginKey();
         auto state=savedStates.find(key);
@@ -965,7 +976,12 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         sessionDir=stateDirectory.getChildFile(Uuid().toString());
         if(sessionDir.createDirectory().failed()){status.setText("Cannot create session directory",dontSendNotification);return;}
         auto it=savedStates.find(key);
-        auto file=it==savedStates.end()?stateDirectory.getChildFile(Uuid().toString()+".state"):it->second;
+        // A worker may fail or be killed during save. Never give it the only committed snapshot.
+        auto file=stateDirectory.getChildFile(Uuid().toString()+".state");
+        if(it!=savedStates.end()&&it->second.existsAsFile()&&!it->second.copyFileTo(file)){
+            sessionDir.deleteRecursively();status.setText("Cannot copy last saved settings - see Logs",dontSendNotification);return;
+        }
+        diagnostic("EDITOR STATE",libraryStateDescription(key));
         bool isClap=clap();
         StringArray args{isClap?"--session-clap":"--session-vst3",currentPath,String(types.getSelectedId()-1),sessionDir.getFullPathName()};
         if(isClap){appendPluginSettings(args);args.add("--save-state");args.add(file.getFullPathName());}else args.add(file.getFullPathName());
@@ -976,8 +992,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 auto wasReady=sessionReady;stopTimer();sessionRunning=false;sessionReady=false;sessionPending=false;sessionClosing=false;driveMeters.setToggleState(false,dontSendNotification);
                 autoRefresh.setToggleState(false,dontSendNotification);sessionDir.deleteRecursively();
         bool saved=r.code==0&&file.existsAsFile()&&field(r.output,"state_saved")=="1";
-                if(saved){savedStates[key]=file;failedLibraryStates.erase(key);if(isClap)overrides.erase(key);}
-                else if(wasReady)failedLibraryStates.insert(key);
+                if(saved){auto previous=savedStates.find(key);if(previous!=savedStates.end()&&previous->second!=file)previous->second.deleteFile();savedStates[key]=file;failedLibraryStates.erase(key);if(isClap)overrides.erase(key);}
+                else {file.deleteFile();if(wasReady)failedLibraryStates.insert(key);}
+                diagnostic("EDITOR STATE RESULT",libraryStateDescription(key));
                 log.setText(r.output,false);
                 if(queuedAddChain>=0){
                     auto target=queuedAddChain;queuedAddChain=-1;
@@ -991,7 +1008,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     editorFailure=lines.isEmpty()?"editor exited with status "+String(r.code):lines[lines.size()-1].substring(0,180);
                     status.setText("Editor failed: "+editorFailure,dontSendNotification);
                     if(!wasReady&&!workflowTest&&r.code!=130){startMeasurement(false);return;}
-                }else status.setText(saved?"Plugin UI closed - settings retained":"Plugin UI closed - no state saved",dontSendNotification);
+                }else status.setText(saved?"Plugin UI closed - settings retained":"Plugin UI closed - "+libraryStateDescription(key),dontSendNotification);
                 refreshLayout();
             });
         startTimer(40);
@@ -1020,7 +1037,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(analysis.getSelectedId()==8){if(!ref)startNull();return;}
         if(sessionRunning){if(!ref&&!stageEditing)requestSession();return;}
         if(!ref&&chainsOpen&&linear()&&(!chains[0].empty()||!chains[1].empty())){compareBoth();return;}
-        if(!ref&&(failedLibraryStates.contains(pluginKey())||(savedStates.contains(pluginKey())&&!savedStates.at(pluginKey()).existsAsFile()))){clearResult();status.setText("Plugin state unavailable - reopen editor or reset settings. See Logs.",dontSendNotification);return;}
+        if(!ref)diagnostic("STATE SELECTION",libraryStateDescription(pluginKey()));
         if(ref)editorFailure.clear();clearResult();captureMetadata(ref);bool isLinear=linear();
         StringArray args;
         if(ref)args.add(isLinear?"--linear-reference":"--reference");
@@ -1215,7 +1232,7 @@ public:
         setLookAndFeel(&theme);
         for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&hardwareButton,&cancelWork})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.15  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.16  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1405,6 +1422,18 @@ public:
         return -1;
     }
     bool canClose(){if(!busy)return true;if(sessionRunning&&!sessionPending&&!sessionClosing&&!cancelRequested)closeSession();else cancelActive("Closing requested");return false;}
+    bool smokeStateRecovery(){
+        auto key=String("state-recovery-fixture");auto file=stateDirectory.getChildFile("state-recovery-fixture.state");
+        if(stateDirectory.createDirectory().failed())return false;
+        failedLibraryStates.insert(key);
+        bool ok=libraryStateDescription(key)=="Defaults (recent settings unavailable)";
+        savedStates[key]=file;
+        ok=ok&&libraryStateDescription(key)=="Defaults (recent settings unavailable)";
+        if(!file.replaceWithText("fixture"))return false;
+        ok=ok&&libraryStateDescription(key)=="Last saved settings (recent edits not saved)";
+        failedLibraryStates.erase(key);ok=ok&&libraryStateDescription(key)=="Saved settings";
+        file.deleteFile();savedStates.erase(key);return ok;
+    }
     bool smokeStartup(){
         diagnostic("SMOKE TEST","Startup formatting check");
         diagnosticResult("Synthetic failure check",Result{37,"synthetic plugin failure"});
@@ -1535,10 +1564,10 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.15";}
+    const String getApplicationVersion()override{return "0.1.16";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
-            {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup();auto image=view.createComponentSnapshot(view.getLocalBounds());
+            {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
