@@ -396,6 +396,10 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     double lastRequest=0,imdLastProgress=0,imdLastPaint=0,softCancelAt=0;
     int imdProgressSeen=0,imdRendered=0;
     String imdProgressData;
+    File offlineImdDir;
+    int offlineImdSeen=-1;
+    double offlineImdFinalAt=0,offlineImdProgressAt=0;
+    String offlineImdSnapshot;
     ComboBox paramChoice;
     TextEditor paramValue;
     struct Param {String id,name;double min,max,value;};
@@ -425,7 +429,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.20 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.21 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -834,9 +838,15 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         scopeTab.setToggleState(analysis.getSelectedId()==1&&toneView.getSelectedId()==3,dontSendNotification);
         dynamicsTab.setToggleState(dyn,dontSendNotification);aliasTab.setToggleState(alias,dontSendNotification);sweepTab.setToggleState(sweep,dontSendNotification);
         hammerTab.setToggleState(hammer,dontSendNotification);perfTab.setToggleState(perf,dontSendNotification);nullTab.setToggleState(nullMode,dontSendNotification);imdTab.setToggleState(imdMode,dontSendNotification);
-        for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel})c->setVisible(imdMode);
         bool freqSweep=imdMode&&imdRun.getSelectedId()>=3;
-        for(auto* c:std::initializer_list<Component*>{&imdStrategy,&imdStart,&imdStop,&imdStartLabel,&imdStopLabel,&imdResolution,&imdSpacing,&imdSpacingLabel})c->setVisible(freqSweep);
+        int strategy=freqSweep?imdStrategy.getSelectedId():1;
+        bool anchors=imdMode&&strategy<=2,low=anchors||(imdMode&&strategy==3),high=anchors||(imdMode&&strategy==4);
+        imdPreset.setVisible(anchors);imdRun.setVisible(imdMode);imdView.setVisible(imdMode);
+        imdLow.setVisible(low);imdLowLabel.setVisible(low);imdHigh.setVisible(high);imdHighLabel.setVisible(high);
+        imdRatio.setVisible(imdMode);imdRatioLabel.setVisible(imdMode);
+        imdStrategy.setVisible(freqSweep);
+        for(auto* c:std::initializer_list<Component*>{&imdStart,&imdStop,&imdStartLabel,&imdStopLabel,&imdResolution})c->setVisible(freqSweep&&strategy!=1);
+        imdSpacing.setVisible(freqSweep&&strategy==5);imdSpacingLabel.setVisible(freqSweep&&strategy==5);
         imdStep.setVisible(imdMode&&(imdRun.getSelectedId()==2||imdRun.getSelectedId()==4));
         for(auto* c:std::initializer_list<Component*>{&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport})c->setVisible(nullMode);
         plot.setVisible(lin);tonePlot.setVisible(!lin);phaseView.setVisible(lin);linearMethod.setVisible(lin);
@@ -961,10 +971,13 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void appendImd(StringArray& args){
         args.add(imdRun.getSelectedId()==2?"imd-sweep":imdRun.getSelectedId()==3?"imd-frequency-sweep":imdRun.getSelectedId()==4?"imd-map":"imd");
-        args.add(imdLow.getText().trim());args.add(imdHigh.getText().trim());args.add(imdRatio.getText().trim());
+        int strategy=imdRun.getSelectedId()>=3?imdStrategy.getSelectedId()-1:0;
+        args.add(strategy==3||strategy==4?"0":imdLow.getText().trim());
+        args.add(strategy==2||strategy==4?"0":imdHigh.getText().trim());
+        args.add(imdRatio.getText().trim());
         if(imdRun.getSelectedId()!=1){
-            args.add(String(imdStrategy.getSelectedId()-1));args.add(imdStart.getText().trim());args.add(imdStop.getText().trim());
-            args.add(String(imdResolution.getSelectedId()));args.add(imdSpacing.getText().trim());args.add(String(imdStep.getSelectedId()));
+            args.add(String(strategy));args.add(strategy==0?"20":imdStart.getText().trim());args.add(strategy==0?"20000":imdStop.getText().trim());
+            args.add(String(imdResolution.getSelectedId()));args.add(strategy==4?imdSpacing.getText().trim():String("10"));args.add(String(imdStep.getSelectedId()));
         }
     }
     void requestSession(){
@@ -994,8 +1007,61 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         captureMetadata(false);sessionMode=mode;sessionPending=true;lastRequest=Time::getMillisecondCounterHiRes();
         setBusy(true);status.setText("Measuring the open plugin...",dontSendNotification);
     }
+    void pollOfflineImd(bool finishing=false){
+        if(offlineImdDir==File{})return;
+        auto now=Time::getMillisecondCounterHiRes();
+        auto final=offlineImdDir.getChildFile("imd-final");
+        if(final.existsAsFile()){
+            if(offlineImdFinalAt==0){
+                offlineImdSnapshot=final.loadFileAsString();offlineImdFinalAt=now;
+                diagnostic("IMD DATA READY","Closed editor | completed="+field(offlineImdSnapshot,"imd_sweep_completed")+" / "+field(offlineImdSnapshot,"imd_sweep_points"));
+                if(!finishing){
+                    handleImd(Result{field(offlineImdSnapshot,"imd_error").isNotEmpty()?1:0,offlineImdSnapshot});
+                    status.setText("Measurement data ready - releasing plugin worker...",dontSendNotification);
+                }
+            }
+            if(!finishing&&!cancelRequested&&now-offlineImdFinalAt>10000){cancelActive("Plugin cleanup timed out");return;}
+            return;
+        }
+        File latest;
+        for(int i=offlineImdSeen+1;i<=1000;++i){
+            auto f=offlineImdDir.getChildFile("imd-progress-"+String(i));
+            if(!f.existsAsFile())break;
+            latest=f;offlineImdSeen=i;
+        }
+        if(latest!=File{}){
+            offlineImdProgressAt=now;offlineImdSnapshot=latest.loadFileAsString();
+            if(!finishing&&!cancelRequested&&softCancelAt==0&&now-imdLastPaint>=250){
+                imdLastPaint=now;handleImd(Result{0,offlineImdSnapshot});imdRendered=offlineImdSeen;
+            }
+        }
+        if(finishing||cancelRequested)return;
+        if(softCancelAt>0){if(now-softCancelAt>4000){softCancelAt=0;cancelActive("Measurement stop timed out");}return;}
+        if(offlineImdSeen>=0&&imdRendered!=offlineImdSeen&&now-imdLastPaint>=250){
+            imdLastPaint=now;imdRendered=offlineImdSeen;handleImd(Result{0,offlineImdSnapshot});
+        }
+        if(now-offlineImdProgressAt>30000){cancelActive("No IMD measurement progress");return;}
+        if(offlineImdSeen<0)status.setText("Preparing plugin for IMD sweep ("+String((now-workerStartedAt)/1000.,1)+" s)",dontSendNotification);
+    }
+    void finishOfflineImd(Result r,bool cancelled,const String& reason){
+        stopTimer();pollOfflineImd(true);
+        auto data=offlineImdSnapshot;auto dir=offlineImdDir;
+        offlineImdDir=File{};offlineImdSnapshot.clear();offlineImdFinalAt=0;dir.deleteRecursively();
+        bool complete=field(data,"imd_end")=="1";
+        if(complete){
+            handleImd(Result{0,data});
+            if(r.code!=0||cancelled)status.setText("IMD complete - plugin cleanup interrupted; data retained",dontSendNotification);
+        }else if(field(data,"imd_cancelled")=="1"||field(data,"imd_sweep_completed").getIntValue()>0){
+            if(cancelled&&field(data,"imd_cancelled")!="1")data+="imd_cancelled=1\n";
+            else if(r.code!=0&&field(data,"imd_error").isEmpty())data+="imd_error=Worker exited before sweep completion\n";
+            handleImd(Result{field(data,"imd_error").isNotEmpty()?1:0,data});
+        }else if(cancelled){clearResult();status.setText(reason+" - no completed cells",dontSendNotification);}
+        else handleImd(std::move(r));
+        setBusy(false);
+        diagnostic("IMD IDLE","Closed editor | measure="+String(measure.isEnabled()?1:0)+" tabs="+String(linearTab.isEnabled()?1:0)+" export="+String(exportCsv.isEnabled()?1:0)+" | "+status.getText());
+    }
     void timerCallback()override{
-        if(!sessionRunning)return;
+        if(!sessionRunning){pollOfflineImd();return;}
         auto now=Time::getMillisecondCounterHiRes();
         if(cancelRequested)return;
         if(softCancelAt>0&&now-softCancelAt>4000){softCancelAt=0;cancelActive("Measurement stop timed out");return;}
@@ -1047,6 +1113,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             }else handleMeasurement(std::move(r));
             if(!valid){diagnostic("MEASUREMENT INVALID",currentPath+" | "+status.getText());autoRefresh.setToggleState(false,dontSendNotification);}
             setBusy(true);
+            if(sessionMode==9)diagnostic("IMD IDLE","Live editor | measure="+String(measure.isEnabled()?1:0)+" tabs="+String(linearTab.isEnabled()?1:0)+" export="+String(exportCsv.isEnabled()?1:0)+" | "+status.getText());
         }
         if(!stageEditing&&!workflowTest&&(!linear()||linearMethod.getSelectedId()!=1)&&autoRefresh.getToggleState()&&!sessionPending&&!sessionClosing&&analysis.getSelectedId()<=2&&
             Time::getMillisecondCounterHiRes()-lastRequest>(linear()&&linearMethod.getSelectedId()==3?250:1500))requestSession();
@@ -1124,6 +1191,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void startMeasurement(bool ref){
         if(analysis.getSelectedId()==8){if(!ref)startNull();return;}
+        if(busy&&!sessionRunning)return;
         if(sessionRunning){if(!ref&&!stageEditing)requestSession();return;}
         if(!ref&&chainsOpen&&linear()&&(!chains[0].empty()||!chains[1].empty())){compareBoth();return;}
         if(!ref)diagnostic("STATE SELECTION",libraryStateDescription(pluginKey()));
@@ -1143,6 +1211,13 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
         }
         if(!ref){appendPluginSettings(args);if(!clap()&&showMeasureEditors.getToggleState())args.add("--show-measurement-editors");}
+        bool progressive=advancedMode==9&&imdRun.getSelectedId()!=1;
+        if(progressive){
+            offlineImdDir=stateDirectory.getChildFile("imd-"+Uuid().toString());
+            if(offlineImdDir.createDirectory().failed()){offlineImdDir=File{};status.setText("Cannot create IMD progress directory",dontSendNotification);return;}
+            offlineImdSeen=imdRendered=-1;offlineImdSnapshot.clear();offlineImdFinalAt=imdLastPaint=0;offlineImdProgressAt=Time::getMillisecondCounterHiRes();
+            args.add("--imd-progress-dir");args.add(offlineImdDir.getFullPathName());
+        }
         int timeout=dyn?300000:advancedMode==9&&imdRun.getSelectedId()!=1?(imdRun.getSelectedId()==4?540000:180000):sweep||advancedMode==6||(isLinear&&linearMethod.getSelectedId()==1)?120000:30000;
         launch("Measuring in isolated worker...",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
             [this,isLinear,sweep,dyn,advancedMode](Result r){
@@ -1157,6 +1232,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     }else{log.setText(r.output,false);status.setText("Sweep failed (status "+String(r.code)+")",dontSendNotification);}
                 }else handleMeasurement(std::move(r));
             });
+        if(progressive){if(busy)startTimer(80);else{offlineImdDir.deleteRecursively();offlineImdDir=File{};}}
     }
     void handleAdvanced(Result r,int mode){
         if(mode==9){handleImd(std::move(r));return;}
@@ -1185,7 +1261,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto good=field(r.output,"imd_sweep_valid").getIntValue(),skipped=field(r.output,"imd_sweep_skipped").getIntValue();
         auto ended=field(r.output,"imd_end")=="1";
         bool stopped=field(r.output,"imd_cancelled")=="1";
-        if(stopped&&completed==0){clearResult();status.setText("IMD cancelled before first complete point - editor remains open",dontSendNotification);return;}
+        if(stopped&&completed==0){clearResult();status.setText(sessionRunning?"IMD cancelled before first complete point - editor remains open":"IMD cancelled before first complete point",dontSendNotification);return;}
         if(isSweep&&partial&&good==0&&r.code==0&&sweepKind!=3&&!stopped){
             status.setText("IMD sweep "+String(completed)+"/"+String(count)+" | "+String(skipped)+" skipped",dontSendNotification);return;
         }
@@ -1210,7 +1286,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             status.setText(String(stopped?"IMD sweep cancelled ":partial?(r.code==0?"IMD sweep running ":"IMD sweep interrupted "):"IMD sweep complete ")+String(completed)+"/"+String(count)+" | "+String(good)+" measured, "+String(skipped)+" skipped",dontSendNotification);
             if(r.code!=0)diagnostic("IMD PARTIAL FAILURE",r.output);
         }else status.setText("IMD complete | "+field(r.output,"imd_excluded")+" ambiguous/out-of-band products excluded",dontSendNotification);
-        log.setText("IMD ratios relative to RSS of output carriers. Sweep cards and spectrum refer to first valid pair; graph and CSV contain all measured pairs. Display floor -150 dB is not a claim of zero distortion. Skipped codes: 1 unresolved FFT bins, 2 silent carriers, 3 no unambiguous products, 4 invalid tone ordering or Nyquist. "+field(r.output,"imd_error"),false);
+        log.setText("IMD ratios relative to RSS of output carriers. Sweep cards and spectrum refer to first valid pair; graph and CSV contain all measured pairs. Display floor -200 dB is not a claim of zero distortion. Skipped codes: 1 unresolved FFT bins, 2 silent carriers, 3 no unambiguous products, 4 invalid tone ordering or Nyquist. "+field(r.output,"imd_error"),false);
         repaint();
     }
     void handleDynamics(Result r){
@@ -1245,6 +1321,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         status.setText(editorFailure.isEmpty()?"Measurement complete":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
     }
     void cancelMeasurement(){
+        if(offlineImdDir!=File{}&&offlineImdFinalAt==0&&softCancelAt==0){
+            if(offlineImdDir.getChildFile("stop-measurement").replaceWithText("stop\n")){softCancelAt=Time::getMillisecondCounterHiRes();status.setText("Stopping IMD after current processing batch...",dontSendNotification);cancelWork.setButtonText("Force stop");return;}
+        }
         if(sessionRunning&&sessionPending&&sessionMode==9&&imdRun.getSelectedId()!=1&&softCancelAt==0){
             if(sessionDir.getChildFile("stop-measurement").replaceWithText("stop\n")){
                 softCancelAt=Time::getMillisecondCounterHiRes();status.setText("Stopping IMD after current processing batch...",dontSendNotification);cancelWork.setButtonText("Force stop");return;
@@ -1276,6 +1355,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(auto* self=safe.getComponent()){
                     self->diagnosticResult(label,r);auto cancelled=self->cancelRequested||r.code==130;auto reason=self->cancelReason;
                     self->busy=false;self->cancelRequested=false;self->softCancelAt=0;self->workerCancel=File{};
+                    if(self->offlineImdDir!=File{}){self->finishOfflineImd(std::move(r),cancelled,reason);return;}
                     // Session callbacks must clean up their mailbox/state; other cancelled operations must not chain new work.
                     if(!cancelled||self->sessionRunning){if(cancelled)r.code=130;done(std::move(r));}
                     else {self->nullRendering=false;self->clearResult();}
@@ -1355,7 +1435,7 @@ public:
         setLookAndFeel(&theme);
         for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&hardwareButton,&cancelWork})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.20  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.21  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1372,7 +1452,7 @@ public:
         imdPreset.onChange=[this]{auto id=imdPreset.getSelectedId();if(id==1){imdLow.setText("60");imdHigh.setText("7000");imdRatio.setText("4");}else if(id==2){imdLow.setText("250",false);imdHigh.setText("8000",false);imdRatio.setText("4",false);}else if(id==3){imdLow.setText("19000",false);imdHigh.setText("20000",false);imdRatio.setText("1",false);}clearResult();};
         imdRun.addItem("Single pair",1);imdRun.addItem("Level sweep",2);imdRun.addItem("Frequency sweep",3);imdRun.addItem("Frequency x level map",4);imdRun.setSelectedId(1,dontSendNotification);imdRun.onChange=[this]{clearResult();refreshLayout();setBusy(busy);};
         imdStrategy.addItem("Original preset span",1);imdStrategy.addItem("Proportional (high axis)",2);imdStrategy.addItem("Fixed low / sweep high",3);imdStrategy.addItem("Fixed high / sweep low",4);imdStrategy.addItem("Nearby tones (low axis)",5);
-        imdStrategy.setSelectedId(5,dontSendNotification);imdStrategy.onChange=[this]{clearResult();};
+        imdStrategy.setSelectedId(5,dontSendNotification);imdStrategy.onChange=[this]{clearResult();refreshLayout();setBusy(busy);};
         imdStrategy.setTooltip("Nearby: sweep the low tone and add the spacing to get the high tone. Original preset span retains +/- two octaves.");
         for(int n:{1,2,3,6,12})imdResolution.addItem("1/"+String(n)+" octave",n);
         imdResolution.setSelectedId(3,dontSendNotification);imdResolution.onChange=[this]{clearResult();};
@@ -1551,7 +1631,25 @@ public:
             selectTab(8);testPhase=8;startNull();
         }
         if(testPhase==8&&!busy){
-            return valid&&nullResult&&!nullResult->raw.perfect&&!nullResult->aligned.perfect?0:1;
+            if(!valid||!nullResult||nullResult->raw.perfect||nullResult->aligned.perfect)return 1;
+            selectTab(9);imdRun.setSelectedId(4,dontSendNotification);imdStrategy.setSelectedId(5,dontSendNotification);
+            imdStart.setText("1000",false);imdStop.setText("2000",false);imdSpacing.setText("40",false);imdResolution.setSelectedId(1,dontSendNotification);imdStep.setSelectedId(60,dontSendNotification);
+            fftSize.setSelectedId(4096,dontSendNotification);refreshLayout();
+            if(imdPreset.isVisible()||imdLow.isVisible()||imdHigh.isVisible()||!imdSpacing.isVisible())return 1;
+            testPhase=9;startMeasurement(false);
+        }
+        if(testPhase==9&&!busy){
+            if(!valid||!measure.isEnabled()||!linearTab.isEnabled()||!exportCsv.isEnabled()||offlineImdDir!=File{})return 1;
+            if(std::none_of(lastTables.begin(),lastTables.end(),[](const auto& t){return t.id=="imd_map";}))return 1;
+            testPhase=10;clearResult();editSelected();
+        }
+        if(testPhase==10&&sessionReady&&!sessionPending&&valid){
+            if(!measure.isEnabled()||!linearTab.isEnabled()||!exportCsv.isEnabled())return 1;
+            testPhase=11;closeSession();
+        }
+        if(testPhase==10&&!busy)return 1;
+        if(testPhase==11&&!busy){
+            return valid&&measure.isEnabled()&&linearTab.isEnabled()&&exportCsv.isEnabled()?0:1;
         }
         if(testPhase==0&&!busy&&!sessionRunning)return 1;
         return -1;
@@ -1670,12 +1768,21 @@ public:
         stepHigh.setBounds(display.withTrimmedLeft(155).withWidth(125).reduced(2));stepDuration.setBounds(display.withTrimmedLeft(280).withWidth(100).reduced(2));
         phaseView.setBounds(display.removeFromLeft(150).reduced(2));linearMethod.setBounds(display.removeFromLeft(136).reduced(2));hold.setBounds(display.removeFromLeft(85).reduced(2));clearHold.setBounds(display.removeFromLeft(85).reduced(2));zoom.setBounds(display.removeFromLeft(70).reduced(2));
         if(analysis.getSelectedId()==9){
-            auto first=r.removeFromTop(32);imdPreset.setBounds(first.removeFromLeft(190).reduced(2));imdRun.setBounds(first.removeFromLeft(180).reduced(2));imdView.setBounds(first.removeFromLeft(155).reduced(2));
-            auto second=r.removeFromTop(32);imdLowLabel.setBounds(second.removeFromLeft(65));imdLow.setBounds(second.removeFromLeft(90).reduced(2));imdHighLabel.setBounds(second.removeFromLeft(68));imdHigh.setBounds(second.removeFromLeft(90).reduced(2));imdRatioLabel.setBounds(second.removeFromLeft(72));imdRatio.setBounds(second.removeFromLeft(75).reduced(2));if(imdStep.isVisible())imdStep.setBounds(second.removeFromLeft(106).reduced(2));
-            if(imdStrategy.isVisible()){
-                auto third=r.removeFromTop(32);imdStrategy.setBounds(third.removeFromLeft(192).reduced(2));imdResolution.setBounds(third.removeFromLeft(115).reduced(2));
-                imdStartLabel.setBounds(third.removeFromLeft(55));imdStart.setBounds(third.removeFromLeft(64).reduced(2));imdStopLabel.setBounds(third.removeFromLeft(54));imdStop.setBounds(third.removeFromLeft(75).reduced(2));
-                auto fourth=r.removeFromTop(30);imdSpacingLabel.setBounds(fourth.removeFromLeft(58));imdSpacing.setBounds(fourth.removeFromLeft(80).reduced(2));
+            auto first=r.removeFromTop(32);
+            imdRun.setBounds(first.removeFromLeft(180).reduced(2));
+            if(imdStrategy.isVisible())imdStrategy.setBounds(first.removeFromLeft(195).reduced(2));
+            imdView.setBounds(first.removeFromLeft(155).reduced(2));
+            auto second=r.removeFromTop(32);
+            if(imdPreset.isVisible())imdPreset.setBounds(second.removeFromLeft(190).reduced(2));
+            if(imdLow.isVisible()){imdLowLabel.setBounds(second.removeFromLeft(65));imdLow.setBounds(second.removeFromLeft(78).reduced(2));}
+            if(imdHigh.isVisible()){imdHighLabel.setBounds(second.removeFromLeft(68));imdHigh.setBounds(second.removeFromLeft(78).reduced(2));}
+            imdRatioLabel.setBounds(second.removeFromLeft(65));imdRatio.setBounds(second.removeFromLeft(62).reduced(2));
+            if(imdStep.isVisible())imdStep.setBounds(second.removeFromLeft(106).reduced(2));
+            if(imdStart.isVisible()){
+                auto third=r.removeFromTop(32);imdResolution.setBounds(third.removeFromLeft(115).reduced(2));
+                imdStartLabel.setBounds(third.removeFromLeft(55));imdStart.setBounds(third.removeFromLeft(64).reduced(2));
+                imdStopLabel.setBounds(third.removeFromLeft(54));imdStop.setBounds(third.removeFromLeft(75).reduced(2));
+                if(imdSpacing.isVisible()){imdSpacingLabel.setBounds(third.removeFromLeft(58));imdSpacing.setBounds(third.removeFromLeft(75).reduced(2));}
             }
         }
         if(analysis.getSelectedId()==8){
@@ -1704,7 +1811,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.20";}
+    const String getApplicationVersion()override{return "0.1.21";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());
