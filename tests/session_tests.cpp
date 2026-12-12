@@ -56,6 +56,21 @@ int main(int argc,char** argv){
         if(map.validCount()!=325||mapData.find("imd_sweep_kind=3")==std::string::npos||
            mapData.find("imd_sweep_completed=325")==std::string::npos||mapData.find("imd_map=0,-6.000000000000e+01,")==std::string::npos||
            mapData.find("imd_map_column=24,")==std::string::npos)return 1;
+        // A full-band constant-spacing grid includes both requested endpoints.
+        auto full=opa::parseSettings({"48000","512","65536","-18","1000","imd-map","60","7000","1","4","20","20000","3","10","10"});
+        opa::ImdSweepJob fullMap(full);auto grid=fullMap.output(false);
+        if(fullMap.size()!=217||grid.find("imd_sweep_low_axis=1")==std::string::npos||
+           grid.find("imd_map_column=0,2.000000000000e+01,3.000000000000e+01")==std::string::npos||
+           grid.find("imd_map_column=30,2.000000000000e+04,2.001000000000e+04")==std::string::npos)return 1;
+        for(int strategy:{1,2,3,4}){
+            auto settings=opa::parseSettings({"48000","512","4096","-18","1000","imd-frequency-sweep","60","7000","1",std::to_string(strategy),"1000","2000","1","40","5"});
+            opa::ImdSweepJob job(settings);if(job.size()!=2)return 1;
+            while(!job.advance(p)){}
+            if(job.validCount()!=2||job.output(true).find("imd_swept_frequency=")==std::string::npos)return 1;
+        }
+        auto invalid=opa::parseSettings({"48000","512","4096","-18","1000","imd-frequency-sweep","60","7000","1","2","20","40","1","10","5"});
+        opa::ImdSweepJob invalidJob(invalid);while(!invalidJob.advance(p)){}
+        if(invalidJob.validCount()!=0||invalidJob.output(true).find("imd_sweep_skipped=2")==std::string::npos)return 1;
         // Cancel an active map and immediately reuse the same processor/editor.
         for(int i=1;i<=325;++i)opa::fs::remove(dir/("imd-progress-"+std::to_string(i)));
         opa::publish(dir/"request","tone 8000 512 4096 -18 1000 imd-map 60 800 4\n");

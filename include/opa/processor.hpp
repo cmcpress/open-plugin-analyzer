@@ -71,7 +71,7 @@ public:
 };
 ResponseResult measureBroadbandResponse(Processor&,ProcessSpec,double peak);
 // Only measurement-domain unavailability may be skipped in a sweep.
-enum class ImdUnavailableReason { toneBins=1, silentCarriers=2, ambiguousProducts=3 };
+enum class ImdUnavailableReason { toneBins=1, silentCarriers=2, ambiguousProducts=3, invalidPair=4 };
 class ImdUnavailable:public std::runtime_error {
 public:
     ImdUnavailableReason reason;
