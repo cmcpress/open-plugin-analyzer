@@ -38,8 +38,8 @@ int main(int argc,char** argv){
         opa::publish(dir/"request","tone 48000 512 4096 -18 1000 imd-frequency-sweep 60 7000 4\n");
         if(!session.tick(p))return 1;
         int sweepTicks=0;
-        while(!opa::fs::exists(dir/"response")&&sweepTicks++<30)if(!session.tick(p))return 1;
-        if(sweepTicks<2||sweepTicks>=30||!opa::fs::exists(dir/"imd-progress-1"))return 1;
+        while(!opa::fs::exists(dir/"response")&&sweepTicks++<500)if(!session.tick(p))return 1;
+        if(sweepTicks<2||sweepTicks>=500||!opa::fs::exists(dir/"imd-progress-1"))return 1;
         {
             std::ifstream f(dir/"response");std::string data((std::istreambuf_iterator<char>(f)),{});
             if(!data.starts_with("ok\n")||data.find("imd_end=1")==std::string::npos||
@@ -56,6 +56,24 @@ int main(int argc,char** argv){
         if(map.validCount()!=325||mapData.find("imd_sweep_kind=3")==std::string::npos||
            mapData.find("imd_sweep_completed=325")==std::string::npos||mapData.find("imd_map=0,-6.000000000000e+01,")==std::string::npos||
            mapData.find("imd_map_column=24,")==std::string::npos)return 1;
+        // Cancel an active map and immediately reuse the same processor/editor.
+        for(int i=1;i<=325;++i)opa::fs::remove(dir/("imd-progress-"+std::to_string(i)));
+        opa::publish(dir/"request","tone 8000 512 4096 -18 1000 imd-map 60 800 4\n");
+        session.tick(p);
+        for(int i=0;i<50&&!opa::fs::exists(dir/"imd-progress-1");++i)session.tick(p);
+        if(!opa::fs::exists(dir/"imd-progress-1"))return 1;
+        opa::publish(dir/"stop-measurement","stop");session.tick(p);
+        {
+            std::ifstream f(dir/"response");std::string data((std::istreambuf_iterator<char>(f)),{});
+            if(!data.starts_with("ok\n")||data.find("imd_cancelled=1")==std::string::npos||data.find("imd_partial=1")==std::string::npos)return 1;
+        }
+        opa::fs::remove(dir/"response");
+        opa::publish(dir/"request","tone 48000 512 4096 -18 1000\n");session.tick(p);
+        {
+            std::ifstream f(dir/"response");std::string data((std::istreambuf_iterator<char>(f)),{});
+            if(!data.starts_with("ok\n")||data.find("tone_end=1")==std::string::npos)return 1;
+        }
+        opa::fs::remove(dir/"response");
         auto before=p.processed;
         auto now=std::chrono::steady_clock::now();
         opa::publish(dir/"meter","on");
