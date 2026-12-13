@@ -30,6 +30,7 @@ inline std::vector<CsvTable> measurementTables(const std::string& raw,const std:
         {"imd_swept_frequency","IMD vs swept frequency",{"swept_frequency_hz","actual_low_hz","actual_high_hz","second_order_ratio","third_order_ratio","total_ratio","excluded_products"}},
         {"imd_frequency","IMD vs tone frequency",{"high_tone_hz","low_tone_hz","second_order_ratio","third_order_ratio","total_ratio","excluded_products"}},
         {"null_spectrum","Null residual spectrum",{"frequency_hz","peak_dbfs_per_bin"}},
+        {"stereo_point","Stereo transfer matrix",{"path_index","frequency_hz","magnitude_db","wrapped_phase_deg","unwrapped_phase_deg","real","imaginary","phase_valid"}},
         {"point","Frequency response",{"frequency_hz","magnitude_db","wrapped_phase_deg","unwrapped_phase_deg"}},
         {"kernel","Hammerstein orders 1-7",{"polynomial_order","frequency_hz","scaled_magnitude_db","phase_deg"}},
         {"perf_block","Performance blocks",{"block_index","elapsed_us"}},

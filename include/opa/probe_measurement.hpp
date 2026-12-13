@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "opa/processor.hpp"
+#include "opa/stereo.hpp"
+#include <numbers>
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -12,7 +14,7 @@
 #include <locale>
 #include <optional>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool stereo=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
     if(args.size()<4||(args.size()>6&&args.size()!=11&&args.size()!=9&&args.size()!=15))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
@@ -30,8 +32,9 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
     auto hz=args.size()>=5?number(args[4]):1000;
     if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
-    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map")throw std::invalid_argument("Unknown measurement option");
+    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo")throw std::invalid_argument("Unknown measurement option");
     ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
+    s.stereo=args.size()>=6&&args[5]=="stereo";
     s.sweep=args.size()>=6&&args[5]=="sweep";s.dynamics=args.size()>=6&&args[5]=="dynamics";
     s.aliasing=args.size()>=6&&args[5]=="aliasing";
     s.performance=args.size()>=6&&args[5]=="performance";s.hammerstein=args.size()>=6&&args[5]=="hammerstein";s.steady=args.size()>=6&&args[5]=="steady";s.broadband=args.size()>=6&&args[5]=="broadband";
@@ -196,6 +199,30 @@ public:
 };
 inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout) {
     out<<std::fixed<<std::setprecision(8);
+    if(s.stereo){
+        if(linear)throw std::invalid_argument("Stereo is an independent measurement mode");
+        auto result=measureStereoResponse(p,s.spec,s.peak,s.fftSize);
+        out<<std::scientific<<std::setprecision(12)<<"stereo_version=1\nlatency_samples="<<result.latencySamples<<"\nsample_rate="<<s.spec.sampleRate<<"\n";
+        const auto step=s.spec.sampleRate/s.fftSize,upper=std::min(20000.,s.spec.sampleRate/2),lower=std::max(step,20.);
+        for(unsigned path=0;path<8;++path){
+            std::vector<double> unwrapped(result.paths[path].size());
+            double prev=0,accum=0;bool havePhase=false;
+            for(std::size_t k=0;k<unwrapped.size();++k){
+                auto z=result.paths[path][k];auto angle=std::arg(z)*180/std::numbers::pi;
+                if(std::abs(z)<1e-12){havePhase=false;continue;}
+                accum=havePhase?accum+std::remainder(angle-prev,360.):angle;
+                prev=angle;havePhase=true;unwrapped[k]=accum;
+            }
+            std::size_t prevBin=0;
+            if(lower<=upper)for(int i=0;i<=1600;++i){
+                auto bin=static_cast<std::size_t>(std::llround(lower*std::pow(upper/lower,i/1600.)/step));
+                if(bin<=prevBin||bin>=unwrapped.size())continue;
+                prevBin=bin;auto z=result.paths[path][bin];auto mag=std::abs(z);
+                out<<"stereo_point="<<path<<','<<bin*step<<','<<20*std::log10(std::max(1e-12,mag))<<','<<std::arg(z)*180/std::numbers::pi<<','<<unwrapped[bin]<<','<<z.real()<<','<<z.imag()<<','<<(mag>=1e-12?1:0)<<'\n';
+            }
+        }
+        out<<"stereo_end=1\n";return;
+    }
     if(!linear){
         if(s.imd){
             if(s.imdSweep||s.imdFrequencySweep||s.imdMap){

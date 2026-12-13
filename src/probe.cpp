@@ -214,6 +214,14 @@ public:
     void flushEditorChanges(){if(prepared_){std::vector<double> silence(static_cast<std::size_t>(std::max(1,buffer_.getNumSamples())));process(silence);}}
     void reset() override {flushEditorChanges();instance_->reset();}
     std::size_t latency() const override {return static_cast<std::size_t>(std::max(0,instance_->getLatencySamples()));}
+    bool supportsStereo() const override {return prepared_&&instance_->getTotalNumInputChannels()==2&&instance_->getTotalNumOutputChannels()==2;}
+    void processStereo(std::span<double> l,std::span<double> r) override {
+        if(!supportsStereo()||l.size()!=r.size()||l.empty()||l.size()>preparedSpec_.blockSize)throw std::runtime_error("Invalid VST3 stereo block/layout");
+        buffer_.setSize(2,static_cast<int>(l.size()),false,false,true);
+        for(std::size_t i=0;i<l.size();++i){buffer_.setSample(0,static_cast<int>(i),static_cast<float>(l[i]));buffer_.setSample(1,static_cast<int>(i),static_cast<float>(r[i]));}
+        juce::MidiBuffer midi;instance_->processBlock(buffer_,midi);
+        for(std::size_t i=0;i<l.size();++i){l[i]=buffer_.getSample(0,static_cast<int>(i));r[i]=buffer_.getSample(1,static_cast<int>(i));}
+    }
     void process(std::span<double> block) override {
         buffer_.setSize(buffer_.getNumChannels(),static_cast<int>(block.size()),false,false,true);
         buffer_.clear();

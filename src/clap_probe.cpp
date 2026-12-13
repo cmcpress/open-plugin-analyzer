@@ -305,10 +305,17 @@ public:
         auto* l=static_cast<const clap_plugin_latency_t*>(plugin_->get_extension(plugin_,CLAP_EXT_LATENCY));
         return l?l->get(plugin_):0;
     }
-    void process(std::span<double> block) override {
+    bool supportsStereo() const override {return channels_==2;}
+    void processStereo(std::span<double> l,std::span<double> r) override {
+        if(!supportsStereo()||l.size()!=r.size())throw std::runtime_error("Invalid CLAP stereo block/layout");
+        processChannels(l,r);
+    }
+    void process(std::span<double> block) override {processChannels(block,{});}
+private:
+    void processChannels(std::span<double> block,std::span<double> right){
         if(block.empty()||block.size()>in_[0].size())throw std::runtime_error("Invalid CLAP block size");
         for(uint32_t c=0;c<channels_;++c)for(std::size_t i=0;i<block.size();++i){
-            in_[c][i]=static_cast<float>(block[i]);out_[c][i]=0;
+            in_[c][i]=static_cast<float>(c==1&&!right.empty()?right[i]:block[i]);out_[c][i]=0;
         }
         clap_audio_buffer_t input{},output{};
         input.data32=inPtrs_.data();output.data32=outPtrs_.data();
@@ -319,7 +326,7 @@ public:
         clap_process_status status;
         {AudioScope a(audio_);status=plugin_->process(plugin_,&p);}
         if(status==CLAP_PROCESS_ERROR)throw std::runtime_error("CLAP processing failed");
-        for(std::size_t i=0;i<block.size();++i)block[i]=out_[0][i];
+        for(std::size_t i=0;i<block.size();++i){block[i]=out_[0][i];if(!right.empty())right[i]=out_[1][i];}
         steady_+=static_cast<int64_t>(block.size());service();
     }
 };

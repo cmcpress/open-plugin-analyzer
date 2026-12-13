@@ -1,0 +1,11 @@
+# Development handoff
+
+C++20, JUCE VST3/desktop, native CLAP, isolated workers and atomic editor mailbox. Windows and Linux CI. Keep live refresh opt-in; preserve session lifecycle and background editor isolation. No commercial plugin compatibility or real hardware claims from mathematical fixtures alone.
+
+Baseline: PR #33 (0.1.27) merged following successful four-configuration CI. Feature branch 0.1.28 adds stereo transfer matrix while retaining legacy mono behavior. See ROADMAP.md.
+
+Workflow: branch from main, implement bounded change, add deterministic known-answer and adapter regressions, run CI across all four configurations, inspect artifacts and user-test on Windows before merging. Do not publish untested builds.
+
+Stereo matrix rows represent output, columns input. Index 0 LL, 1 LR (R->L), 2 RL (L->R), 3 RR, 4 MM, 5 MS, 6 SM, 7 SS. M=(L+R)/2, S=(L-R)/2. Signed impulse estimates deterministic linear response; derived M/S paths are valid for linear systems, not independently measured nonlinear behavior. Phase below -240 dB is undefined; CSV includes validity and complex coefficients. Full FFT internally, logarithmically selected actual bins in exported response. Stereo-only mode rejects mono layouts rather than silently duplicating. Stereo null, linked nonlinear tests and hardware stereo matrix remain separate work.
+
+Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Release; cmake --build build --parallel; ctest --test-dir build --output-on-failure. CI also builds plugin adapters and packaged desktop.

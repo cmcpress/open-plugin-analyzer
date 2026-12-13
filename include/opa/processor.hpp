@@ -14,6 +14,8 @@ public:
     virtual void reset()=0;
     // In-place, mono input duplicated by a stereo adapter if needed.
     virtual void process(std::span<double> block)=0;
+    virtual bool supportsStereo() const { return false; }
+    virtual void processStereo(std::span<double>,std::span<double>){throw std::runtime_error("Stereo processing unavailable");}
     virtual std::size_t latency() const=0;
 };
 struct ToneResult { double frequencyHz; double gainDb; double thdRatio; std::size_t latencySamples; };
@@ -134,6 +136,8 @@ public:
     void prepare(ProcessSpec) override {}
     void reset() override {}
     void process(std::span<double> block) override { for(auto& x:block) x*=gain_; }
+    bool supportsStereo() const override {return true;}
+    void processStereo(std::span<double> l,std::span<double> r) override {if(l.size()!=r.size())throw std::invalid_argument("Mismatched stereo blocks");process(l);process(r);}
     std::size_t latency() const override { return 0; }
 };
 }

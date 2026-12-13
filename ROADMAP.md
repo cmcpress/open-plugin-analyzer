@@ -1,0 +1,21 @@
+# OpenPluginAnalyzer roadmap
+
+Goal: open-source plugin and hardware analysis, behavioural capture and independent DSP replication. Measurements must be mathematically validated and reproducible.
+
+## Phase 1 — Measurement confidence
+- [x] Auto refresh opt-in (0.1.26).
+- [x] Mathematical Validation Lab (0.1.27, PR #33).
+- [ ] True stereo: 0.1.28 starts with native two-channel transfer matrix, L/R and derived M/S response and complex CSV. Remaining: stereo null, independent simultaneous stimuli, correlation/width and stereo chains.
+- [ ] Live editable plugin chains, reorder, bypass, without closing editors.
+
+## Phase 2 — Deeper behavioural analysis
+- Frequency × frequency IMD; existing frequency/level maps are distinct.
+- THD frequency × level and individual harmonic maps.
+- Noise, hysteresis, reverb, advanced dynamics.
+- Hardware calibration (interface compensation, absolute level, alignment).
+
+## Phase 3 — Deep Capture
+Select plugin or hardware, sweep controls and excitation ranges, collect frequency/phase, nonlinear response, dynamics/memory, stereo, raw input/output and reproducibility metadata. Export structured, versioned datasets. Hardware controls can be manually stepped. Validate replicas using held-out stimuli and null/error metrics.
+
+## Phase 4 — Replica development
+EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neural Amp Modeler integration, independent DSP code generation and iterative fitting. Distinguish linear transfer measurement from nonlinear/time-varying identification.
