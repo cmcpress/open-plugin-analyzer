@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "opa/probe_measurement.hpp"
+#include "opa/mailbox.hpp"
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -9,12 +10,6 @@
 #include <algorithm>
 #include <optional>
 namespace opa {
-namespace fs=std::filesystem;
-inline void publish(const fs::path& dest,const std::string& text){
-    auto tmp=dest;tmp+=".tmp";
-    {std::ofstream f(tmp,std::ios::binary|std::ios::trunc);f<<text;if(!f)throw std::runtime_error("Mailbox write failed");}
-    fs::rename(tmp,dest);
-}
 // Publish measured cells independently of plugin teardown. A complete result
 // remains readable even when a third-party destructor fails to return.
 inline void emitOfflineMeasurement(Processor& p,bool linear,const ProbeSettings& s,const fs::path& dir){
@@ -87,8 +82,8 @@ public:
         if(imdSweep_){
             try{
                 if(fs::remove(dir_/"stop-measurement")){
-                    auto partial=imdSweep_->output(false);imdSweep_.reset();
-                    publish(response,"ok\n"+partial+"imd_cancelled=1\n");return true;
+                    auto partial=imdSweep_->output(false);
+                    publish(response,"ok\n"+partial+"imd_cancelled=1\n");imdSweep_.reset();return true;
                 }
                 auto previous=imdSweep_->completed();
                 bool done=imdSweep_->advance(p,true);
@@ -114,14 +109,15 @@ public:
         if(!fs::exists(request)||fs::exists(response)){if(!broadbandReady_||fs::exists(dir_/"meter")){broadbandReady_=false;pump(p,now);}return true;}
         std::string mode;
         std::vector<std::string> options;
-        {
-            if(fs::file_size(request)>4096)throw std::runtime_error("Oversized request");
-            std::ifstream f(request);f>>mode;std::string arg;while(f>>arg)options.push_back(arg);
-        }
-        fs::remove(request);
         std::ostringstream out;
         try{
-            if(mode!="linear"&&mode!="tone")throw std::invalid_argument("Unknown session mode");
+            auto message=consumeMailbox(request,4096);
+            if(!message)return true;
+            // Accept CRLF and a UTF-8 BOM from older clients, but never parse incomplete messages.
+            if(message->starts_with("\xef\xbb\xbf"))message->erase(0,3);
+            if(message->empty()||message->back()!='\n')throw std::invalid_argument("Incomplete editor request (missing final newline)");
+            std::istringstream in(*message);in>>mode;std::string arg;while(in>>arg)options.push_back(arg);
+            if(mode!="linear"&&mode!="tone")throw std::invalid_argument("Unknown session mode (request bytes="+std::to_string(message->size())+", token length="+std::to_string(mode.size())+")");
             idleReady_=false;
             auto settings=parseSettings(options);idleSpec_=settings.spec;
             if(mode=="linear"&&settings.broadband){
