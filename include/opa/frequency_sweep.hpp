@@ -19,7 +19,7 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
     if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||
        !spec.blockSize||spec.blockSize>65536||!std::has_single_bit(n)||n<1024||n>1048576||
        !std::isfinite(inputPeak)||inputPeak<=0||inputPeak>1||
-       !std::isfinite(start)||!std::isfinite(stop)||start<1||stop<=start||
+       !std::isfinite(start)||!std::isfinite(stop)||start<1||start>=spec.sampleRate/2||stop<=start||
        divisions<1||divisions>96||basis<0||basis>2)
         throw std::invalid_argument("Invalid harmonic frequency sweep settings");
     // At least ten cycles in each FFT; clamp upper endpoint strictly below Nyquist.

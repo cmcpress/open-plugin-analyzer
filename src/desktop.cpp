@@ -160,16 +160,17 @@ class ResponsePlot final:public Component {
     static Colour traceColour(std::size_t i){const Colour colours[]={Colour(0xffe9ad65),Colour(0xff99aaff),Colour(0xffe08cb3),Colour(0xffb7ce78),Colour(0xff73b6e5)};return colours[i%5];}
     int mode=0;
     double cursorHz=0;
-    double low=std::log10(20.),high=std::log10(20000.);
+    double low=std::log10(20.),high=std::log10(20000.),domainLow=std::log10(20.),domainHigh=std::log10(20000.);
     double dragLow=0,dragHigh=0;
-    void range(double a,double b){double width=std::clamp(b-a,0.15,3.0);low=std::clamp(a,std::log10(20.),std::log10(20000.)-width);high=low+width;repaint();}
+    void range(double a,double b){double full=domainHigh-domainLow;double width=std::clamp(b-a,std::min(.15,full),full);low=std::clamp(a,domainLow,std::max(domainLow,domainHigh-width));high=low+width;repaint();}
     juce::Rectangle<float> plotBounds()const{return getLocalBounds().toFloat().reduced(8).withTrimmedLeft(53).withTrimmedBottom(25).withTrimmedTop(18);}
     double minHz()const{return std::pow(10.,low);}
     double maxHz()const{return std::pow(10.,high);}
     double value(const PlotPoint& p)const{return mode==0?p.db:mode==1?p.phase:p.unwrapped;}
 public:
     void setData(std::vector<PlotPoint> p){comparison.clear();comparisonColours.clear();data=std::move(p);cursorHz=0;repaint();}
-    void setFrequencyMetric(String metric,double floor){frequencyMetric=metric;frequencyFloor=floor;repaint();}
+    void setFrequencyMetric(String metric,double floor){frequencyMetric=metric;frequencyFloor=floor;if(metric.isEmpty())setDomain(20,20000);repaint();}
+    void setDomain(double a,double b){if(a<=0||b<=a)return;auto x=std::log10(a),y=std::log10(b);if(x==domainLow&&y==domainHigh)return;domainLow=x;domainHigh=y;range(x,y);}
     void setStereoScale(bool on){stereoScale=on;repaint();}
     void setComparison(String first,std::vector<PlotPoint> a,bool showA,String second,std::vector<PlotPoint> b,bool showB){
         comparison.clear();comparisonColours.clear();data.clear();cursorHz=0;
@@ -183,13 +184,13 @@ public:
     double magnitudeSpan()const{if(data.empty())return 0;auto limits=std::minmax_element(data.begin(),data.end(),[](auto& a,auto& b){return a.db<b.db;});return limits.second->db-limits.first->db;}
     double heldMagnitudeSpan()const{if(overlays.empty()||overlays.front().points.empty())return 0;auto& points=overlays.front().points;auto limits=std::minmax_element(points.begin(),points.end(),[](auto& a,auto& b){return a.db<b.db;});return limits.second->db-limits.first->db;}
     void setMode(int m){mode=m;repaint();}
-    void setZoom(bool z){if(z)range(2,4);else range(std::log10(20.),std::log10(20000.));}
+    void setZoom(bool z){if(z&&std::max(domainLow,2.)<std::min(domainHigh,4.))range(std::max(domainLow,2.),std::min(domainHigh,4.));else range(domainLow,domainHigh);}
     void hold(String name){if(data.empty())return;if(overlays.size()==5)overlays.erase(overlays.begin());overlays.push_back({std::move(name),data});repaint();}
     void clearHold(){overlays.clear();repaint();}
     void mouseWheelMove(const MouseEvent& e,const MouseWheelDetails& wheel)override{
         auto r=plotBounds();if(!r.contains(e.position)||r.getWidth()<1)return;
         auto f=std::clamp(static_cast<double>((e.position.x-r.getX())/r.getWidth()),0.,1.);
-        auto center=low+f*(high-low),width=std::clamp((high-low)*std::exp(-wheel.deltaY),0.15,3.0);
+        auto center=low+f*(high-low),width=std::clamp((high-low)*std::exp(-wheel.deltaY),std::min(.15,domainHigh-domainLow),domainHigh-domainLow);
         range(center-f*width,center+(1-f)*width);mouseMove(e);
     }
     void mouseDown(const MouseEvent&)override{dragLow=low;dragHigh=high;}
@@ -221,7 +222,7 @@ public:
             g.setColour(Colour(0xff37404a));g.drawHorizontalLine(static_cast<int>(py),r.getX(),r.getRight());
             g.setColour(muted);g.drawText(String(v,0),0,static_cast<int>(py)-7,55,14,Justification::centredRight);
         }
-        for(double f:{20.,50.,100.,200.,500.,1000.,2000.,5000.,10000.,20000.}){
+        for(double f:{1.,2.,5.,10.,20.,50.,100.,200.,500.,1000.,2000.,5000.,10000.,20000.,50000.,100000.}){
             if(f<minHz()||f>maxHz())continue;auto px=x(f);
             g.setColour(Colour(0xff37404a));g.drawVerticalLine(static_cast<int>(px),r.getY(),r.getBottom());
             g.setColour(muted);g.drawText(f>=1000?String(f/1000,0)+"k":String(f,0),static_cast<int>(px)-21,static_cast<int>(r.getBottom())+2,42,17,Justification::centred);
@@ -248,7 +249,7 @@ public:
         if(data.empty()){g.setColour(muted);g.drawText("Run a response measurement to display data",r.toNearestInt(),Justification::centred);}
         else if(cursorHz>0){
             auto it=std::min_element(data.begin(),data.end(),[&](auto& a,auto& b){return std::abs(a.hz-cursorHz)<std::abs(b.hz-cursorHz);});
-            g.setColour(ink);g.drawText(String(it->hz,1)+" Hz  |  "+String(value(*it),2)+(mode==0?" dB":" deg"),r.withY(0).withHeight(18).toNearestInt(),Justification::centredRight);
+            g.setColour(ink);g.drawText(String(it->hz,1)+" Hz  |  "+(std::isfinite(value(*it))?String(value(*it),2)+(mode==0?" dB":" deg"):String("N/A")),r.withY(0).withHeight(18).toNearestInt(),Justification::centredRight);
         }
     }
 };
@@ -1526,6 +1527,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto count=field(r.output,"frequency_sweep_points").getIntValue();
         if(count<2||static_cast<int>(frequencyCurves[first][0].size())!=count||(measuredSweepBasis&&static_cast<int>(frequencyCurves[first+1][0].size())!=count)){clearResult();status.setText("Incomplete frequency sweep",dontSendNotification);return;}
         valid=true;latency=field(r.output,"latency_samples")+" samples";frequency=formatHz(field(r.output,"sample_rate").getDoubleValue());
+        plot.setDomain(frequencyCurves[first][0].front().hz,frequencyCurves[first][0].back().hz);
         measurementMeta["frequency_sweep_basis"]=sweepBasis.getText().toStdString();
         recordResult(r.output);showFrequencySweep();
         status.setText("1D sweep complete | "+String(count)+" frequencies per channel",dontSendNotification);
@@ -2004,6 +2006,16 @@ public:
             formatHz(48000)=="48 kHz"&&formatHz(44100)=="44.1 kHz"&&
             formatHz(9999.76)=="10 kHz"&&formatHz(10000.24)=="10 kHz"&&formatHz(12345)=="12.35 kHz";
     }
+    bool smokeFrequencySweep(Result r){
+        analysis.setSelectedId(3,dontSendNotification);sweepKind.setSelectedId(2,dontSendNotification);sweepBasis.setSelectedId(3,dontSendNotification);refreshLayout();
+        handleFrequencySweep(std::move(r));
+        if(!valid||!exportCsv.isEnabled()||lastTables.empty()||lastTables.front().id!="frequency_sweep"||plot.comparisonCount()!=2)return false;
+        for(int ch:{3,4})for(auto& point:frequencyCurves[ch][2])if(std::abs(point.db+6.020599913)>1e-6)return false;
+        sweepMetric.setSelectedId(3,dontSendNotification);showFrequencySweep();
+        auto image=createComponentSnapshot(getLocalBounds());
+        sweepKind.setSelectedId(1,dontSendNotification);refreshLayout();
+        return !image.isNull();
+    }
     bool smokeStereo(Result r){
         // Exercise the real worker-file reader, parser, every path and CSV at the default FFT.
         if(r.code!=0||r.output.getNumBytesAsUTF8()<=1024*1024||field(r.output,"stereo_end")!="1")return false;
@@ -2324,7 +2336,7 @@ public:
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
-             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000))||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","1000","hammerstein"},15000),20000),6)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","performance"},15000),20000),7)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","imd","60","7000","4"},15000),20000),9)||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo"},15000),20000))||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo-broadband"},15000),20000)))setApplicationReturnValue(1);}
+             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000))||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","1000","hammerstein"},15000),20000),6)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","performance"},15000),20000),7)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","imd","60","7000","4"},15000),20000),9)||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo"},15000),20000))||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo-broadband"},15000),20000))||!view.smokeFrequencySweep(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","frequency-sweep","200","10000","6","2"},15000),20000)))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();
