@@ -4,6 +4,7 @@
 #include "opa/stereo.hpp"
 #include "opa/frequency_sweep.hpp"
 #include "opa/spectrogram.hpp"
+#include "opa/distortion_map.hpp"
 #include <numbers>
 #include <algorithm>
 #include <cmath>
@@ -16,7 +17,7 @@
 #include <locale>
 #include <optional>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool frequencySweep=false; bool spectrogram=false; double spectrogramDuration=6; int spectrogramFft=2048,spectrogramOverlap=4,spectrogramChannel=0; bool spectrogramExp=true; double frequencyStart=20,frequencyStop=20000; int frequencyDivisions=24,frequencyBasis=0; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool frequencySweep=false; bool spectrogram=false; bool distortionMap=false; int mapLow=-60,mapHigh=0,mapStep=5,mapChannel=0; double spectrogramDuration=6; int spectrogramFft=2048,spectrogramOverlap=4,spectrogramChannel=0; bool spectrogramExp=true; double frequencyStart=20,frequencyStop=20000; int frequencyDivisions=24,frequencyBasis=0; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
     if(args.size()<4||(args.size()>6&&args.size()!=11&&args.size()!=9&&args.size()!=15&&args.size()!=10&&args.size()!=13))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
@@ -34,10 +35,19 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
     auto hz=args.size()>=5?number(args[4]):1000;
     if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
-    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo"&&args[5]!="stereo-broadband"&&args[5]!="frequency-sweep"&&args[5]!="spectrogram")throw std::invalid_argument("Unknown measurement option");
+    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo"&&args[5]!="stereo-broadband"&&args[5]!="frequency-sweep"&&args[5]!="spectrogram"&&args[5]!="distortion-map")throw std::invalid_argument("Unknown measurement option");
     ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
     s.stereoBroadband=args.size()>=6&&args[5]=="stereo-broadband";
     s.stereo=s.stereoBroadband||(args.size()>=6&&args[5]=="stereo");
+    s.distortionMap=args.size()>=6&&args[5]=="distortion-map";
+    if(s.distortionMap){
+        if(args.size()!=13)throw std::invalid_argument("Distortion map requires start stop divisions low high step channel");
+        s.frequencyStart=number(args[6]);s.frequencyStop=number(args[7]);s.frequencyDivisions=static_cast<int>(integer(args[8],96));
+        auto low=number(args[9]),high=number(args[10]),channel=number(args[12]);
+        if(low<-100||high>0||low>=high||low!=std::floor(low)||high!=std::floor(high)||channel<0||channel>4||channel!=std::floor(channel))
+            throw std::invalid_argument("Invalid distortion map levels/channel");
+        s.mapLow=static_cast<int>(low);s.mapHigh=static_cast<int>(high);s.mapStep=static_cast<int>(integer(args[11],20));s.mapChannel=static_cast<int>(channel);
+    }
     s.spectrogram=args.size()>=6&&args[5]=="spectrogram";
     if(s.spectrogram){
         if(args.size()!=13)throw std::invalid_argument("Spectrogram requires start stop duration FFT overlap channel curve");
@@ -46,7 +56,7 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
         auto channel=number(args[11]),curve=number(args[12]);
         if(channel<0||channel>4||channel!=std::floor(channel)||(curve!=0&&curve!=1))throw std::invalid_argument("Invalid spectrogram channel/curve");
         s.spectrogramChannel=static_cast<int>(channel);s.spectrogramExp=curve==1;
-    }else if(args.size()==13)throw std::invalid_argument("Unexpected spectrogram options");
+    }else if(args.size()==13&&!s.distortionMap)throw std::invalid_argument("Unexpected spectrogram options");
     s.frequencySweep=args.size()>=6&&args[5]=="frequency-sweep";
     if(s.frequencySweep){
         if(args.size()!=10)throw std::invalid_argument("Frequency sweep requires start stop divisions basis");
@@ -218,6 +228,10 @@ public:
 };
 inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout) {
     out<<std::fixed<<std::setprecision(8);
+    if(s.distortionMap){
+        if(linear)throw std::invalid_argument("Distortion map is an independent mode");
+        emitDistortionMap(p,s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.mapLow,s.mapHigh,s.mapStep,s.mapChannel,out);return;
+    }
     if(s.spectrogram){
         if(linear)throw std::invalid_argument("Spectrogram is an independent mode");
         emitSpectrogram(measureSpectrogram(p,s.spec,s.peak,s.frequencyStart,s.frequencyStop,s.spectrogramDuration,s.spectrogramFft,s.spectrogramOverlap,s.spectrogramChannel,s.spectrogramExp),out);return;

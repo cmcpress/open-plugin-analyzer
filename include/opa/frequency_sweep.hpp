@@ -14,14 +14,11 @@ namespace opa {
 // One coherent tone per point; capture after >=1 second plus reported latency.
 // Ratios are marked unavailable for a missing fundamental, THD additionally
 // requires at least one observable harmonic strictly below Nyquist.
-inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,std::size_t n,
-        double start,double stop,int divisions,int basis,std::ostream& out){
+inline std::set<std::size_t> harmonicFrequencyBins(ProcessSpec spec,std::size_t n,double start,double stop,int divisions){
     if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||
-       !spec.blockSize||spec.blockSize>65536||!std::has_single_bit(n)||n<1024||n>1048576||
-       !std::isfinite(inputPeak)||inputPeak<=0||inputPeak>1||
-       !std::isfinite(start)||!std::isfinite(stop)||start<1||start>=spec.sampleRate/2||stop<=start||
-       divisions<1||divisions>96||basis<0||basis>2)
-        throw std::invalid_argument("Invalid harmonic frequency sweep settings");
+       !std::has_single_bit(n)||n<1024||n>1048576||!std::isfinite(start)||!std::isfinite(stop)||
+       start<1||start>=spec.sampleRate/2||stop<=start||divisions<1||divisions>96)
+        throw std::invalid_argument("Invalid harmonic grid settings");
     // At least ten cycles in each FFT; clamp upper endpoint strictly below Nyquist.
     const double step=spec.sampleRate/n;
     const auto minBin=std::max<std::size_t>(10,static_cast<std::size_t>(std::ceil(start/step)));
@@ -34,6 +31,19 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
         bins.insert(std::clamp(static_cast<std::size_t>(std::llround(hz/step)),minBin,maxBin));
     }
     if(bins.size()>1600)throw std::invalid_argument("Frequency sweep has too many points");
+    return bins;
+}
+inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,std::size_t n,
+        double start,double stop,int divisions,int basis,std::ostream& out,int selectedChannel=-1){
+    if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||
+       !spec.blockSize||spec.blockSize>65536||!std::has_single_bit(n)||n<1024||n>1048576||
+       !std::isfinite(inputPeak)||inputPeak<=0||inputPeak>1||
+       !std::isfinite(start)||!std::isfinite(stop)||start<1||start>=spec.sampleRate/2||stop<=start||
+       divisions<1||divisions>96||basis<0||basis>2)
+        throw std::invalid_argument("Invalid harmonic frequency sweep settings");
+    const auto step=spec.sampleRate/n;
+    const auto bins=harmonicFrequencyBins(spec,n,start,stop,divisions);
+    if(selectedChannel<-1||selectedChannel>4||(selectedChannel>=0&&basis!=(selectedChannel==0?0:selectedChannel<=2?1:2)))throw std::invalid_argument("Invalid selected channel");
     p.prepare(spec);if(basis&&!p.supportsStereo())throw std::runtime_error("Stereo sweep requires a stereo input/output layout");
     auto latency=p.latency();if(latency>spec.sampleRate*10)throw std::runtime_error("Excessive frequency sweep latency");
     auto warm=static_cast<std::size_t>(std::ceil(spec.sampleRate))+latency;
@@ -41,6 +51,7 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
     out<<std::scientific<<std::setprecision(12)<<"frequency_sweep_version=1\nsample_rate="<<spec.sampleRate<<"\nlatency_samples="<<latency<<"\nfrequency_sweep_basis="<<basis<<"\nfrequency_sweep_points="<<bins.size()<<"\nfrequency_sweep_input_peak_dbfs="<<20*std::log10(inputPeak)<<"\n";
     for(int pass=0;pass<(basis?2:1);++pass){
         int channel=basis==0?0:basis==1?pass+1:pass+3;
+        if(selectedChannel>=0&&selectedChannel!=channel)continue;
         for(auto bin:bins){
             p.reset();auto signal=sine(n,bin,inputPeak);
             for(std::size_t offset=0;offset<warm+n;){

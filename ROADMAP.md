@@ -25,3 +25,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - Next: 2D measured chirp/STFT spectrogram, configurable frequency/time resolution and full data export. Keep existing IMD maps and level sweeps.
 
 - 0.1.32: measured 2D harmonic/aliasing spectrogram with native FFT grid CSV/PNG (CI pending); next frequency × level THD and harmonic maps.
+
+- 0.1.33: frequency × input-level THD/THD+N/gain and harmonic maps (CI pending). Next: frequency × frequency IMD (additional mode, retain existing IMD maps), advanced dynamics/noise/hysteresis/reverb.
