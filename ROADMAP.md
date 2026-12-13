@@ -23,3 +23,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 ## Plugindoctor parity additions
 - 0.1.31: 1D harmonic frequency sweep (CI pending).
 - Next: 2D measured chirp/STFT spectrogram, configurable frequency/time resolution and full data export. Keep existing IMD maps and level sweeps.
+
+- 0.1.32: measured 2D harmonic/aliasing spectrogram with native FFT grid CSV/PNG (CI pending); next frequency × level THD and harmonic maps.
