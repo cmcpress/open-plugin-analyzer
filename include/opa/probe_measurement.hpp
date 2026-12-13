@@ -6,6 +6,7 @@
 #include "opa/spectrogram.hpp"
 #include "opa/distortion_map.hpp"
 #include "opa/scope.hpp"
+#include "opa/dynamics_extended.hpp"
 #include <numbers>
 #include <algorithm>
 #include <cmath>
@@ -18,10 +19,10 @@
 #include <locale>
 #include <optional>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool scopeCapture=false; int scopeShape=0,scopeCycles=4,scopeChannel=0; bool frequencySweep=false; bool spectrogram=false; bool distortionMap=false; int mapLow=-60,mapHigh=0,mapStep=5,mapChannel=0; double spectrogramDuration=6; int spectrogramFft=2048,spectrogramOverlap=4,spectrogramChannel=0; bool spectrogramExp=true; double frequencyStart=20,frequencyStop=20000; int frequencyDivisions=24,frequencyBasis=0; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool imdPairMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool scopeCapture=false; int scopeShape=0,scopeCycles=4,scopeChannel=0; bool frequencySweep=false; bool spectrogram=false; bool distortionMap=false; int mapLow=-60,mapHigh=0,mapStep=5,mapChannel=0; double spectrogramDuration=6; int spectrogramFft=2048,spectrogramOverlap=4,spectrogramChannel=0; bool spectrogramExp=true; double frequencyStart=20,frequencyStop=20000; int frequencyDivisions=24,frequencyBasis=0; bool dynamics=false; bool extendedDynamics=false,dynamicsRamp=false; int dynamicsChannel=0; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool imdPairMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
-    if(args.size()<4||(args.size()>6&&args.size()!=11&&args.size()!=9&&args.size()!=15&&args.size()!=10&&args.size()!=13))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
+    if(args.size()<4||(args.size()>6&&args.size()!=11&&args.size()!=9&&args.size()!=15&&args.size()!=10&&args.size()!=13&&args.size()!=12))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
     auto number=[](const std::string& s){
         std::size_t used=0;auto v=std::stod(s,&used);
         if(used!=s.size()||!std::isfinite(v))throw std::invalid_argument("Invalid numeric argument");
@@ -36,7 +37,7 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
     auto hz=args.size()>=5?number(args[4]):1000;
     if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
-    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo"&&args[5]!="stereo-broadband"&&args[5]!="frequency-sweep"&&args[5]!="spectrogram"&&args[5]!="distortion-map"&&args[5]!="imd-pair-map"&&args[5]!="scope")throw std::invalid_argument("Unknown measurement option");
+    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo"&&args[5]!="stereo-broadband"&&args[5]!="frequency-sweep"&&args[5]!="spectrogram"&&args[5]!="distortion-map"&&args[5]!="imd-pair-map"&&args[5]!="scope"&&args[5]!="dynamics-ramp"&&args[5]!="dynamics-step")throw std::invalid_argument("Unknown measurement option");
     ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
     s.scopeCapture=args.size()>=6&&args[5]=="scope";
     if(s.scopeCapture){
@@ -95,6 +96,13 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
            (strategy==3&&(s.imdHigh<=0||s.imdHigh>=rate/2)))
             throw std::invalid_argument("IMD requires valid applicable anchor tones below Nyquist");
     }
+    s.extendedDynamics=args.size()>=6&&(args[5]=="dynamics-ramp"||args[5]=="dynamics-step");
+    s.dynamicsRamp=s.extendedDynamics&&args[5]=="dynamics-ramp";
+    if(s.extendedDynamics){
+        if(args.size()!=12)throw std::invalid_argument("Extended dynamics requires low high settle up/hold down/release channel");
+        s.lowDb=number(args[6]);s.highDb=number(args[7]);s.settle=number(args[8]);s.hold=number(args[9]);s.release=number(args[10]);auto ch=number(args[11]);
+        if(ch<0||ch>4||ch!=std::floor(ch))throw std::invalid_argument("Invalid dynamics channel");s.dynamicsChannel=static_cast<int>(ch);
+    }else if(args.size()==12)throw std::invalid_argument("Unexpected extended dynamics options");
     if(args.size()==11){
         if(!s.dynamics)throw std::invalid_argument("Durations only apply to dynamics");
         s.lowDb=number(args[6]);s.highDb=number(args[7]);s.settle=number(args[8]);s.hold=number(args[9]);s.release=number(args[10]);
@@ -254,6 +262,10 @@ public:
 };
 inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout) {
     out<<std::fixed<<std::setprecision(8);
+    if(s.extendedDynamics){
+        if(linear)throw std::invalid_argument("Extended dynamics is an independent mode");
+        emitDynamicCapture(measureDynamicCapture(p,s.spec,s.frequency,s.lowDb,s.highDb,s.settle,s.hold,s.release,s.dynamicsChannel,s.dynamicsRamp),out);return;
+    }
     if(s.scopeCapture){
         if(linear)throw std::invalid_argument("Scope is an independent mode");
         emitScope(captureScope(p,s.spec,s.frequency,s.peak,s.scopeShape,s.scopeCycles,s.scopeChannel),out);return;

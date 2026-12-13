@@ -25,3 +25,5 @@ Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Releas
 0.1.34: ordered frequency-pair IMD map, 990-pair bound, aggregate ratios and validity, existing incremental worker and partial recovery, cursor and CSV. Quadratic, desktop and editor tests. CI/user validation pending; existing IMD modes and runtime packages retained.
 
 0.1.35: extended band-limited periodic scope and transfer/hysteresis XY, reported latency compensation plus manual display shift, full sample export, mono/L/R/M/S, known-answer delay/filter tests and desktop/live editor regressions. Loop shape is not proof of true hysteresis. Existing measurement modes retained. CI/user testing pending.
+
+0.1.36: continuous dB ramps, configurable steps, per-cycle projections and direct selectable stereo basis, branch overlays and gain/time views; conservative equivalent soft-knee fit with validity criteria, exact CSV cycles. Legacy dynamics unchanged. Tests for linear gain, fitted soft-knee curve, branch disagreement, worker and editor. CI/user verification pending.

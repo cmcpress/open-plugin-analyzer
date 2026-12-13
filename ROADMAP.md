@@ -31,3 +31,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.34: independent frequency-pair IMD map (CI pending); next expanded scope/hysteresis and dynamics.
 
 - 0.1.35: expanded scope and waveform/hysteresis visualization (CI pending); next continuous ascending/descending dynamics ramps.
+
+- 0.1.36: continuous dynamics ramps and independently configurable steps (CI pending); next noise/noise-floor analysis.

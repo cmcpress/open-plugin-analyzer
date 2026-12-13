@@ -195,7 +195,7 @@ void writeValidationReport(std::ostream& out,const std::vector<ValidationRow>& r
     out<<"validation_version=1\nvalidation_total="<<rows.size()<<"\nvalidation_passed="<<std::count_if(rows.begin(),rows.end(),[](auto& r){return r.passed();})<<"\n";
     out<<"validation_header=version,test,sample_rate_hz,block_samples,unit,expected,measured,absolute_error,tolerance,result,diagnostic\n";
     for(auto& r:rows){
-        out<<"validation_row=0.1.35,"<<csvCell(r.test)<<','<<r.rate<<','<<r.block<<','<<csvCell(r.unit)<<',';
+        out<<"validation_row=0.1.36,"<<csvCell(r.test)<<','<<r.rate<<','<<r.block<<','<<csvCell(r.unit)<<',';
         if(r.error.empty()&&std::isfinite(r.measured))out<<r.expected<<','<<r.measured<<','<<std::abs(r.measured-r.expected)<<','<<r.tolerance;
         else out<<",,,";
         auto error=r.error;std::replace(error.begin(),error.end(),'\n',' ');std::replace(error.begin(),error.end(),'\r',' ');
