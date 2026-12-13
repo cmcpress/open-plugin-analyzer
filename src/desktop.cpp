@@ -178,6 +178,8 @@ class TonePlot final:public Component {
 public:
     void clear(){spectrum.clear();harmonics.clear();wave.clear();sweep.clear();curve.clear();envelope.clear();aliases.clear();performance.clear();imdProducts.clear();imdLevels.clear();imdFrequencies.clear();mapColumns.clear();mapCells.clear();mapLevelStep=5;imdLowAxis=false;for(auto& k:kernels)k.clear();repaint();}
     void setMode(int m){mode=m;repaint();}
+    int sweepCount()const{return static_cast<int>(sweep.size());}
+    int aliasCount()const{return static_cast<int>(aliases.size());}
     bool hasData()const{return !spectrum.empty()||!sweep.empty()||!curve.empty()||!performance.empty()||!kernels[0].empty()||!mapCells.empty();}
     void load(const String& output){
         clear();
@@ -302,7 +304,7 @@ public:
         if(points.empty()){g.drawText(mode==8?"No unambiguous folded orders, or no measurement yet":"Run a matching analysis to display measured data",r.toNearestInt(),Justification::centred);return;}
         double xl=isSpec?std::max(1.0,points.front().x):isHarm?0.5:isWave?0:isTransfer?-1:(isEnvelope||isGain)?0:-60;
         double xh=isSpec?points.back().x:isHarm?points.back().x+0.5:isWave?points.back().x:isTransfer?1:(isEnvelope||isGain)?points.back().x:0;
-        double yl=isSpec?-150:isHarm?-150:isSweep?-150:(isCurve||isEnvelope)?-70:isGain?-30:-1;
+        double yl=isSpec?-150:isHarm?-150:isSweep?-200:(isCurve||isEnvelope)?-70:isGain?-30:-1;
         double yh=isSpec?12:isHarm?6:isSweep?12:(isCurve||isEnvelope||isGain)?12:1;
         if(isWave||isTransfer){
             double max=1;for(auto& p:wave)max=std::max({max,std::abs(p.y),std::abs(p.z)});
@@ -339,6 +341,7 @@ public:
                     if(start){path.startNewSubPath(px,py);start=false;}else path.lineTo(px,py);
                 }
                 g.setColour(c);g.strokePath(path,PathStrokeType(1.6f));
+                if(isSweep)for(auto& p:points){auto yy=std::clamp(y(std::clamp(db(second?p.z:p.y),yl,yh)),r.getY()+2.f,r.getBottom()-2.f);g.fillEllipse(x(p.x)-2.f,yy-2.f,4.f,4.f);}
             };
             if(isHarm){for(auto& p:points){
                 g.setColour(p.x==1?accent:Colour(0xffe9ad65));
@@ -403,7 +406,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     File sessionDir;
     bool sessionRunning=false,sessionPending=false,sessionClosing=false;
     int sessionMode=0;
-    double lastRequest=0,imdLastProgress=0,imdLastPaint=0,softCancelAt=0;
+    double lastRequest=0,lastSessionResult=0,imdLastProgress=0,imdLastPaint=0,softCancelAt=0;
     int imdProgressSeen=0,imdRendered=0;
     String imdProgressData;
     File offlineImdDir;
@@ -439,7 +442,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.24 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.25 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -999,6 +1002,17 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             args.add(String(imdResolution.getSelectedId()));args.add(strategy==4?imdSpacing.getText().trim():String("10"));args.add(String(imdStep.getSelectedId()));
         }
     }
+    bool autoRefreshMayRun(){
+#if JUCE_WINDOWS
+        auto* top=getTopLevelComponent();auto hwnd=top?static_cast<HWND>(top->getWindowHandle()):nullptr;
+        if(!hwnd||IsIconic(hwnd))return false;
+        auto owns=[hwnd](HWND h){return h&&(h==hwnd||IsChild(hwnd,h));};
+        POINT cursor{};if(owns(GetForegroundWindow())||(GetCursorPos(&cursor)&&owns(WindowFromPoint(cursor))))return false;
+#else
+        if(isMouseOver(true)||hasKeyboardFocus(true))return false;
+#endif
+        return true;
+    }
     void requestSession(){
         if(analysis.getSelectedId()==8||stageEditing)return;
         if(!sessionRunning||sessionPending||sessionClosing||!sessionDir.getChildFile("ready").existsAsFile())return;
@@ -1129,7 +1143,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             if(!data.startsWith("ok\n")&&!data.startsWith("error\n")){
                 diagnostic("MAILBOX INVALID RESPONSE","bytes="+String(static_cast<int>(message->size())));cancelActive("Invalid editor response");return;
             }
-            sessionPending=false;softCancelAt=0;sessionDir.getChildFile("stop-measurement").deleteFile();
+            sessionPending=false;lastSessionResult=Time::getMillisecondCounterHiRes();softCancelAt=0;sessionDir.getChildFile("stop-measurement").deleteFile();
             auto body=data.fromFirstOccurrenceOf("\n",false,false);
             Result r{data.startsWith("ok\n")?0:1,body};
             diagnosticResult("Session measurement | "+currentPath,r);
@@ -1137,17 +1151,14 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             else if(sessionMode==4)handleDynamics(std::move(r));
             else if(sessionMode>=6)handleAdvanced(std::move(r),sessionMode);
             else if(sessionMode==3){
-                if(r.code==0&&field(r.output,"sweep_end")=="1"){
-                    clearResult();tonePlot.load(r.output);tonePlot.setMode(4);valid=tonePlot.hasData();if(valid)recordResult(r.output);
-                    status.setText("Distortion sweep complete",dontSendNotification);
-                }else{log.setText(r.output,false);status.setText("Sweep failed",dontSendNotification);}
+                handleSweep(std::move(r));
             }else handleMeasurement(std::move(r));
             if(!valid){diagnostic("MEASUREMENT INVALID",currentPath+" | "+status.getText());autoRefresh.setToggleState(false,dontSendNotification);}
             setBusy(true);
             if(sessionMode==9)diagnostic("IMD IDLE","Live editor | measure="+String(measure.isEnabled()?1:0)+" tabs="+String(linearTab.isEnabled()?1:0)+" export="+String(exportCsv.isEnabled()?1:0)+" | "+status.getText());
         }
         if(!stageEditing&&!workflowTest&&(!linear()||linearMethod.getSelectedId()!=1)&&autoRefresh.getToggleState()&&!sessionPending&&!sessionClosing&&analysis.getSelectedId()<=2&&
-            Time::getMillisecondCounterHiRes()-lastRequest>(linear()&&linearMethod.getSelectedId()==3?250:1500))requestSession();
+            autoRefreshMayRun()&&Time::getMillisecondCounterHiRes()-lastSessionResult>(linear()&&linearMethod.getSelectedId()==3?500:1500))requestSession();
     }
     void closeSession(){
         if(!sessionRunning)return;
@@ -1256,11 +1267,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 else if(dyn)handleDynamics(std::move(r));
                 else if(advancedMode>=6)handleAdvanced(std::move(r),advancedMode);
                 else if(sweep){
-                    if(r.code==0&&field(r.output,"sweep_end")=="1"){
-                        tonePlot.load(r.output);tonePlot.setMode(4);valid=tonePlot.hasData();if(valid)recordResult(r.output);
-                        log.setText("Level sweep complete. THD and THD+N measured independently at 13 input levels.",false);
-                        status.setText("Distortion sweep complete",dontSendNotification);
-                    }else{log.setText(r.output,false);status.setText("Sweep failed (status "+String(r.code)+")",dontSendNotification);}
+                    handleSweep(std::move(r));
                 }else handleMeasurement(std::move(r));
             });
         if(progressive){if(busy)startTimer(80);else{offlineImdDir.deleteRecursively();offlineImdDir=File{};}}
@@ -1332,6 +1339,17 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         log.setText("Attack/release = first 63.2% crossing of observed dB gain change. One-cycle resolution; N/A if no measurable change. Static curve uses independent levels; times are estimates, not plugin knob values.",false);
         status.setText("Dynamics measurement complete",dontSendNotification);repaint();
     }
+    void handleSweep(Result r){
+        clearResult();
+        if(r.code!=0||field(r.output,"sweep_end")!="1"){log.setText(r.output,false);status.setText("Sweep failed - see Logs",dontSendNotification);return;}
+        tonePlot.load(r.output);tonePlot.setMode(4);
+        auto n=tonePlot.sweepCount();
+        if(n!=13){diagnostic("SWEEP INVALID","Expected 13 points; decoded "+String(n)+"\n"+r.output);status.setText("Sweep incomplete: "+String(n)+" / 13 points",dontSendNotification);return;}
+        valid=true;frequency=formatHz(toneFrequency.getSelectedId());recordResult(r.output);
+        diagnostic("SWEEP RESULT","Requested tone="+frequency+" | points="+String(n)+"\n"+r.output);
+        log.setText("THD and THD+N at 13 input levels. Display floor -200 dB; CSV contains numerical values.",false);
+        status.setText("Distortion sweep complete | "+frequency+" | 13 points",dontSendNotification);repaint();
+    }
     void handleMeasurement(Result r) {
         log.setText(r.code==0?"Measured spectrum and waveform. THD+N excludes DC and fundamental; residual includes noise and non-harmonic spurs.":r.output,false);
         auto g=field(r.output,"gain_db"),t=field(r.output,"thd_ratio"),l=field(r.output,"latency_samples"),f=field(r.output,"frequency_hz");
@@ -1349,7 +1367,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             thd=String(ratio*100,6)+" %";tonePlot.setMode(8);
             log.setText("Folded orders 2-20: candidate energy relative to fundamental. "+ambiguous+" ambiguous orders excluded. Labels show folded kHz. Not a pure alias/noise separation.",false);
         }
-        status.setText(editorFailure.isEmpty()?"Measurement complete":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
+        if(field(r.output,"alias_end")=="1"&&tonePlot.aliasCount()==0){thd="N/A";status.setText("No eligible folded orders at "+frequency+" - increase tone frequency",dontSendNotification);}
+        else status.setText(editorFailure.isEmpty()?"Measurement complete":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
     }
     void cancelMeasurement(){
         if(offlineImdDir!=File{}&&offlineImdFinalAt==0&&softCancelAt==0){
@@ -1491,7 +1510,7 @@ public:
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.24  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.25  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1713,7 +1732,7 @@ public:
             selectTab(3);testPhase=12;startMeasurement(false);
         }
         if(testPhase==12&&!busy){
-            if(!valid||!measure.isEnabled()||!linearTab.isEnabled()||!exportCsv.isEnabled())return 1;
+            if(!valid||tonePlot.sweepCount()!=13||!measure.isEnabled()||!linearTab.isEnabled()||!exportCsv.isEnabled())return 1;
             testPhase=13;selectTab(2);
         }
         if(testPhase==13&&!busy){
@@ -1775,6 +1794,14 @@ public:
         return valid&&plot.hasData()&&!image.isNull()&&gain.startsWith("-6.021")&&frequency=="48 kHz";
     }
     // Called by the independent window heartbeat even with no measurement timer.
+    bool handleUiKey(const KeyPress& key){
+        if(key.getKeyCode()==KeyPress::F5Key){uiTrace("KEY","F5 Measure");if(measure.isEnabled())startMeasurement(false);return true;}
+        if(key.getKeyCode()==KeyPress::F6Key){uiTrace("KEY","F6 next analysis");if(linearTab.isEnabled())selectTab(analysis.getSelectedId()%9+1);return true;}
+        if(key.getKeyCode()==KeyPress::F7Key){uiTrace("KEY","F7 search");if(search.isEnabled())search.grabKeyboardFocus();return true;}
+        if(key.getKeyCode()==KeyPress::F8Key){uiTrace("KEY","F8 pause refresh");autoRefresh.setToggleState(false,dontSendNotification);return true;}
+        if(key.getKeyCode()==KeyPress::F9Key){uiTrace("KEY","F9 Discover");if(discover.isEnabled())discover.onClick();return true;}
+        return false;
+    }
     void updateUiPulse(const String& renderer){uiPulse.setText(renderer+" | UI "+String(++uiPulseCount),dontSendNotification);}
     void uiTrace(const String& event,const String& extra={}){
         diagnostic("UI "+event,"busy="+String(busy?1:0)+" session="+String(sessionRunning?1:0)+" pending="+String(sessionPending?1:0)+
@@ -1887,10 +1914,32 @@ public:
         plot.setBounds(r.reduced(2));tonePlot.setBounds(plot.getBounds());
     }
 };
-class Window final:public DocumentWindow,private Timer{
+class Window final:public DocumentWindow,private Timer,private KeyListener{
     String previousNativeState,rendererName="Native";
     double lastHeartbeat=0;
     bool rendererOK=true;
+#if JUCE_WINDOWS
+    // Observe only queued mouse messages sent to this window on this GUI thread.
+    // No global hook, no keyboard contents, no event interception or synthesis.
+    inline static Window* nativeObserver=nullptr;
+    HHOOK messageHook=nullptr;
+    unsigned nativeDown=0,nativeUp=0,loggedDown=0,loggedUp=0;
+    static LRESULT CALLBACK observeMessages(int code,WPARAM wp,LPARAM lp){
+        if(code>=0&&wp==PM_REMOVE&&nativeObserver&&lp){
+            auto* m=reinterpret_cast<const MSG*>(lp);
+            auto hwnd=static_cast<HWND>(nativeObserver->getWindowHandle());
+            if(hwnd&&m->hwnd&&(m->hwnd==hwnd||IsChild(hwnd,m->hwnd))){
+                if(m->message==WM_LBUTTONDOWN||m->message==WM_LBUTTONDBLCLK)++nativeObserver->nativeDown;
+                if(m->message==WM_LBUTTONUP)++nativeObserver->nativeUp;
+            }
+        }
+        return CallNextHookEx(nullptr,code,wp,lp);
+    }
+#endif
+    bool keyPressed(const KeyPress& key,Component*)override{
+        if(auto* view=dynamic_cast<MainView*>(getContentComponent()))return view->handleUiKey(key);
+        return false;
+    }
     String nativeState(){
 #if JUCE_WINDOWS
         auto hwnd=static_cast<HWND>(getWindowHandle());
@@ -1918,6 +1967,11 @@ class Window final:public DocumentWindow,private Timer{
         auto* view=dynamic_cast<MainView*>(getContentComponent());if(!view)return;
         auto state=nativeState();auto now=Time::getMillisecondCounterHiRes();
         view->updateUiPulse(rendererName);
+#if JUCE_WINDOWS
+        if(nativeDown!=loggedDown||nativeUp!=loggedUp){
+            view->uiTrace("NATIVE MOUSE","down="+String(nativeDown-loggedDown)+" up="+String(nativeUp-loggedUp));loggedDown=nativeDown;loggedUp=nativeUp;
+        }
+#endif
         if(state!=previousNativeState||now-lastHeartbeat>=5000){
             view->uiTrace(state!=previousNativeState?"WINDOW":"HEARTBEAT",state+" renderer="+rendererName);
             previousNativeState=state;lastHeartbeat=now;
@@ -1948,9 +2002,19 @@ public:
 #else
         setFullScreen(true);
 #endif
+        addKeyListener(this);
+#if JUCE_WINDOWS
+        nativeObserver=this;messageHook=SetWindowsHookExW(WH_GETMESSAGE,&Window::observeMessages,nullptr,GetCurrentThreadId());
+        if(auto* view=dynamic_cast<MainView*>(getContentComponent()))view->uiTrace("NATIVE INPUT",messageHook?"thread message observer active":"thread message observer unavailable");
+#endif
         startTimer(500);
     }
-    ~Window() override{stopTimer();}
+    ~Window() override{
+        stopTimer();removeKeyListener(this);
+#if JUCE_WINDOWS
+        if(messageHook)UnhookWindowsHookEx(messageHook);nativeObserver=nullptr;
+#endif
+    }
     bool softwareRendererReady()const{return rendererOK;}
     bool restoredControlsFit()const{
         auto* content=getContentComponent();return content&&content->getWidth()>=720&&content->getHeight()>=480;
@@ -1985,7 +2049,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.24";}
+    const String getApplicationVersion()override{return "0.1.25";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());
