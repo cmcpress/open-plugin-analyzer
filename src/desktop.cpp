@@ -6,6 +6,7 @@
 #include <set>
 #include <optional>
 #include "opa/measurement_csv.hpp"
+#include "opa/mailbox.hpp"
 #include "opa/null_test.hpp"
 #include "hardware_view.hpp"
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -436,7 +437,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.21 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.22 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -846,6 +847,14 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         scopeTab.setToggleState(analysis.getSelectedId()==1&&toneView.getSelectedId()==3,dontSendNotification);
         dynamicsTab.setToggleState(dyn,dontSendNotification);aliasTab.setToggleState(alias,dontSendNotification);sweepTab.setToggleState(sweep,dontSendNotification);
         hammerTab.setToggleState(hammer,dontSendNotification);perfTab.setToggleState(perf,dontSendNotification);nullTab.setToggleState(nullMode,dontSendNotification);imdTab.setToggleState(imdMode,dontSendNotification);
+        if(imdMode){
+            auto run=imdRun.getSelectedId();auto view=imdView.getSelectedId();
+            if(run==1&&(view<1||view>2))imdView.setSelectedId(1,dontSendNotification);
+            if(run==2&&view!=3)imdView.setSelectedId(3,dontSendNotification);
+            if(run==3&&view!=4)imdView.setSelectedId(4,dontSendNotification);
+            if(run==4&&(view<5||view>7))imdView.setSelectedId(5,dontSendNotification);
+            for(int id=1;id<=7;++id)imdView.setItemEnabled(id,run==1?id<=2:run==2?id==3:run==3?id==4:id>=5);
+        }
         bool freqSweep=imdMode&&imdRun.getSelectedId()>=3;
         int strategy=freqSweep?imdStrategy.getSelectedId():1;
         bool anchors=imdMode&&strategy<=2,low=anchors||(imdMode&&strategy==3),high=anchors||(imdMode&&strategy==4);
@@ -1008,8 +1017,14 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
         }
         auto request=sessionDir.getChildFile("request");
-        if(!request.replaceWithText(String(mode==2?"linear":"tone")+" "+args.joinIntoString(" ")+"\n")){
-            status.setText("Cannot write editor request",dontSendNotification);return;
+        auto message=String(mode==2?"linear":"tone")+" "+args.joinIntoString(" ")+"\n";
+        try{
+            if(request.existsAsFile()||sessionDir.getChildFile("response").existsAsFile())
+                throw std::runtime_error("Previous editor message not yet consumed");
+            opa::publish(std::filesystem::u8path(request.getFullPathName().toStdString()),message.toStdString());
+        }catch(const std::exception& e){
+            status.setText("Cannot write editor request - see Logs",dontSendNotification);
+            diagnostic("MAILBOX WRITE ERROR",String(e.what()));autoRefresh.setToggleState(false,dontSendNotification);return;
         }
         diagnostic("MEASURE REQUEST",currentPath+" | type="+types.getText()+" | "+analysis.getText()+" | "+args.joinIntoString(" "));
         captureMetadata(false);sessionMode=mode;sessionPending=true;lastRequest=Time::getMillisecondCounterHiRes();
@@ -1104,8 +1119,14 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }
         auto response=sessionDir.getChildFile("response");
         if(sessionPending&&response.existsAsFile()){
-            auto data=response.loadFileAsString();
-            if(!response.deleteFile()){status.setText("Cannot consume editor response - Cancel to recover",dontSendNotification);return;}
+            std::optional<std::string> message;
+            try{message=opa::consumeMailbox(std::filesystem::u8path(response.getFullPathName().toStdString()),16*1024*1024);}
+            catch(const std::exception& e){diagnostic("MAILBOX READ ERROR",String(e.what()));cancelActive("Invalid editor response");return;}
+            if(!message)return;
+            auto data=String::fromUTF8(message->data(),static_cast<int>(message->size()));
+            if(!data.startsWith("ok\n")&&!data.startsWith("error\n")){
+                diagnostic("MAILBOX INVALID RESPONSE","bytes="+String(static_cast<int>(message->size())));cancelActive("Invalid editor response");return;
+            }
             sessionPending=false;softCancelAt=0;sessionDir.getChildFile("stop-measurement").deleteFile();
             auto body=data.fromFirstOccurrenceOf("\n",false,false);
             Result r{data.startsWith("ok\n")?0:1,body};
@@ -1443,7 +1464,7 @@ public:
         setLookAndFeel(&theme);
         for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&hardwareButton,&cancelWork})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.21  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.22  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1458,7 +1479,7 @@ public:
         for(auto* l:{&imdLowLabel,&imdHighLabel,&imdRatioLabel})l->setColour(Label::textColourId,muted);
         imdLow.setTooltip("Low frequency in Hz");imdHigh.setTooltip("High frequency in Hz");imdRatio.setTooltip("Low/high linear amplitude ratio");
         imdPreset.onChange=[this]{auto id=imdPreset.getSelectedId();if(id==1){imdLow.setText("60");imdHigh.setText("7000");imdRatio.setText("4");}else if(id==2){imdLow.setText("250",false);imdHigh.setText("8000",false);imdRatio.setText("4",false);}else if(id==3){imdLow.setText("19000",false);imdHigh.setText("20000",false);imdRatio.setText("1",false);}clearResult();};
-        imdRun.addItem("Single pair",1);imdRun.addItem("Level sweep",2);imdRun.addItem("Frequency sweep",3);imdRun.addItem("Frequency x level map",4);imdRun.setSelectedId(1,dontSendNotification);imdRun.onChange=[this]{clearResult();refreshLayout();setBusy(busy);};
+        imdRun.addItem("Single pair",1);imdRun.addItem("Level sweep",2);imdRun.addItem("Frequency sweep",3);imdRun.addItem("Frequency x level map",4);imdRun.setSelectedId(1,dontSendNotification);imdRun.onChange=[this]{clearResult();refreshLayout();setBusy(busy);status.setText("Click Measure to run this analysis",dontSendNotification);};
         imdStrategy.addItem("Original preset span",1);imdStrategy.addItem("Proportional (high axis)",2);imdStrategy.addItem("Fixed low / sweep high",3);imdStrategy.addItem("Fixed high / sweep low",4);imdStrategy.addItem("Nearby tones (low axis)",5);
         imdStrategy.setSelectedId(5,dontSendNotification);imdStrategy.onChange=[this]{clearResult();refreshLayout();setBusy(busy);};
         imdStrategy.setTooltip("Nearby: sweep the low tone and add the spacing to get the high tone. Original preset span retains +/- two octaves.");
@@ -1889,7 +1910,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.21";}
+    const String getApplicationVersion()override{return "0.1.22";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());

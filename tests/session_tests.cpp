@@ -14,6 +14,20 @@ int main(int argc,char** argv){
         if(argc!=2)return 2;
         auto dir=opa::fs::path(argv[1]);opa::fs::remove_all(dir);opa::fs::create_directories(dir);
         opa::EditorSession session(dir);MutableGain p;session.ready();
+        // A half-written staging file is invisible to the worker.
+        {std::ofstream f(dir/"request.tmp");f<<"to";f.flush();if(!session.tick(p)||opa::fs::exists(dir/"response"))return 1;}
+        opa::fs::remove(dir/"request.tmp");
+        // BOM/CRLF compatibility and repeated real file publication/consumption.
+        for(int i=0;i<20;++i){
+            opa::publish(dir/"request",i%2?"\xef\xbb\xbftone 48000 512 4096 -18 1000\r\n":"tone 48000 512 4096 -18 1000\n");
+            if(!session.tick(p))return 1;
+            auto data=opa::consumeMailbox(dir/"response",1024*1024);
+            if(!data||!data->starts_with("ok\n")||data->find("tone_end=1")==std::string::npos)return 1;
+        }
+        opa::publish(dir/"request","to");
+        if(!session.tick(p))return 1;
+        auto malformed=opa::consumeMailbox(dir/"response",1024*1024);
+        if(!malformed||!malformed->starts_with("error\nIncomplete editor request"))return 1;
         for(double gain:{.5,.25}){
             p.gain=gain;opa::publish(dir/"request","tone 48000 512 4096 -18 1000\n");
             if(!session.tick(p))return 1;
