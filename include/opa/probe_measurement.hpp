@@ -17,7 +17,7 @@
 #include <locale>
 #include <optional>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool frequencySweep=false; bool spectrogram=false; bool distortionMap=false; int mapLow=-60,mapHigh=0,mapStep=5,mapChannel=0; double spectrogramDuration=6; int spectrogramFft=2048,spectrogramOverlap=4,spectrogramChannel=0; bool spectrogramExp=true; double frequencyStart=20,frequencyStop=20000; int frequencyDivisions=24,frequencyBasis=0; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool frequencySweep=false; bool spectrogram=false; bool distortionMap=false; int mapLow=-60,mapHigh=0,mapStep=5,mapChannel=0; double spectrogramDuration=6; int spectrogramFft=2048,spectrogramOverlap=4,spectrogramChannel=0; bool spectrogramExp=true; double frequencyStart=20,frequencyStop=20000; int frequencyDivisions=24,frequencyBasis=0; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool imdPairMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
     if(args.size()<4||(args.size()>6&&args.size()!=11&&args.size()!=9&&args.size()!=15&&args.size()!=10&&args.size()!=13))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
@@ -35,7 +35,7 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
     auto hz=args.size()>=5?number(args[4]):1000;
     if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
-    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo"&&args[5]!="stereo-broadband"&&args[5]!="frequency-sweep"&&args[5]!="spectrogram"&&args[5]!="distortion-map")throw std::invalid_argument("Unknown measurement option");
+    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo"&&args[5]!="stereo-broadband"&&args[5]!="frequency-sweep"&&args[5]!="spectrogram"&&args[5]!="distortion-map"&&args[5]!="imd-pair-map")throw std::invalid_argument("Unknown measurement option");
     ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
     s.stereoBroadband=args.size()>=6&&args[5]=="stereo-broadband";
     s.stereo=s.stereoBroadband||(args.size()>=6&&args[5]=="stereo");
@@ -67,19 +67,21 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     s.sweep=args.size()>=6&&args[5]=="sweep";s.dynamics=args.size()>=6&&args[5]=="dynamics";
     s.aliasing=args.size()>=6&&args[5]=="aliasing";
     s.performance=args.size()>=6&&args[5]=="performance";s.hammerstein=args.size()>=6&&args[5]=="hammerstein";s.steady=args.size()>=6&&args[5]=="steady";s.broadband=args.size()>=6&&args[5]=="broadband";
-    s.imd=args.size()>=6&&(args[5]=="imd"||args[5]=="imd-sweep"||args[5]=="imd-frequency-sweep"||args[5]=="imd-map");
-    s.imdSweep=s.imd&&args[5]=="imd-sweep";s.imdFrequencySweep=s.imd&&args[5]=="imd-frequency-sweep";s.imdMap=s.imd&&args[5]=="imd-map";
+    s.imd=args.size()>=6&&(args[5]=="imd"||args[5]=="imd-sweep"||args[5]=="imd-frequency-sweep"||args[5]=="imd-map"||args[5]=="imd-pair-map");
+    s.imdSweep=s.imd&&args[5]=="imd-sweep";s.imdFrequencySweep=s.imd&&args[5]=="imd-frequency-sweep";s.imdMap=s.imd&&args[5]=="imd-map";s.imdPairMap=s.imd&&args[5]=="imd-pair-map";
     if(s.imd){if(args.size()!=9&&args.size()!=15)throw std::invalid_argument("IMD requires low Hz, high Hz, amplitude ratio");s.imdLow=number(args[6]);s.imdHigh=number(args[7]);s.imdRatio=number(args[8]);if(s.imdRatio<.01||s.imdRatio>100)throw std::invalid_argument("IMD requires amplitude ratio 0.01–100");}
     else if(args.size()==9||args.size()==15)throw std::invalid_argument("Unexpected IMD arguments");
     if(args.size()==15){
-        if(!s.imdSweep&&!s.imdFrequencySweep&&!s.imdMap)throw std::invalid_argument("Sweep settings require a sweep");
+        if(!s.imdSweep&&!s.imdFrequencySweep&&!s.imdMap&&!s.imdPairMap)throw std::invalid_argument("Sweep settings require a sweep");
         auto strategy=number(args[9]);if(strategy<0||strategy>4||strategy!=std::floor(strategy))throw std::invalid_argument("Unknown IMD sweep strategy");
         s.imdStrategy=static_cast<int>(strategy);s.imdStart=number(args[10]);s.imdStop=number(args[11]);
         s.imdDivisions=static_cast<int>(integer(args[12],12));s.imdSpacing=number(args[13]);s.imdLevelStep=static_cast<int>(integer(args[14],60));
         if(s.imdStart<1||s.imdStop<=s.imdStart||s.imdStop>192000||s.imdSpacing<=0||s.imdSpacing>192000||60%s.imdLevelStep)
             throw std::invalid_argument("Invalid sweep range, spacing, or level step (must divide 60 dB)");
     }
-    if(s.imd){
+    if(s.imdPairMap&&(args.size()!=15||s.imdStrategy!=4||s.imdStart<1||s.imdStop>=rate/2))
+        throw std::invalid_argument("Frequency-pair map requires shared bounds below Nyquist");
+    if(s.imd&&!s.imdPairMap){
         int strategy=(s.imdMap||s.imdFrequencySweep)?s.imdStrategy:0;
         if((strategy<=1&&(s.imdLow<=0||s.imdHigh<=s.imdLow||s.imdHigh>=rate/2))||
            (strategy==2&&(s.imdLow<=0||s.imdLow>=rate/2))||
@@ -138,18 +140,30 @@ inline void emitImdSummary(const ImdResult& r,const ProbeSettings& s,std::ostrea
     for(auto& q:r.spectrum)out<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
 }
 class ImdSweepJob {
-    struct Point {double low,high,peak,db;int column=0;};
+    struct Point {double low,high,peak,db;int column=0,row=0;};
     ProbeSettings settings_;
     std::vector<Point> points_;
     std::size_t next_=0,ok_=0,skipped_=0;
     std::vector<Point> columns_;
+    std::vector<double> pairAxis_;
     std::ostringstream summary_,rows_;
     std::optional<ImdCapture> capture_;
 public:
     explicit ImdSweepJob(ProbeSettings s):settings_(s){
         summary_.imbue(std::locale::classic());rows_.imbue(std::locale::classic());
         rows_<<std::scientific<<std::setprecision(12);
-        if(s.imdFrequencySweep||s.imdMap){
+        if(s.imdPairMap){
+            for(int i=0;;++i){
+                auto hz=s.imdStart*std::exp2(static_cast<double>(i)/s.imdDivisions);
+                if(hz>=s.imdStop*(1.-1e-12))break;
+                pairAxis_.push_back(hz);
+                if(pairAxis_.size()>44)throw std::invalid_argument("Pair map supports at most 45 frequencies (990 pairs); reduce resolution or range");
+            }
+            pairAxis_.push_back(s.imdStop);
+            for(int row=1;row<static_cast<int>(pairAxis_.size());++row)
+                for(int col=0;col<row;++col)
+                    points_.push_back({pairAxis_[col],pairAxis_[row],s.peak,20*std::log10(s.peak),col,row});
+        }else if(s.imdFrequencySweep||s.imdMap){
             auto add=[&](double lo,double hi){
                 columns_.push_back({lo,hi,s.peak,20*std::log10(s.peak),static_cast<int>(columns_.size())});
                 if(columns_.size()>121)throw std::invalid_argument("Too many frequency columns (maximum 121); reduce resolution or range");
@@ -194,11 +208,14 @@ public:
         auto q=points_[next_];
         try{
             if(q.low<=0||q.high<=q.low||q.high>=settings_.spec.sampleRate/2)throw ImdUnavailable(ImdUnavailableReason::invalidPair,"Tone pair outside ordered Nyquist limits");
-            if(!capture_)capture_.emplace(p,settings_.spec,q.low,q.high,settings_.imdRatio,q.peak,settings_.fftSize,ok_==0);
+            if(!capture_)capture_.emplace(p,settings_.spec,q.low,q.high,settings_.imdRatio,q.peak,settings_.fftSize,ok_==0&&!settings_.imdPairMap);
             while(!capture_->advance(p)){if(incremental)return false;}
             auto r=capture_->finish(p);capture_.reset();
-            if(!ok_)emitImdSummary(r,settings_,summary_);
-            if(settings_.imdMap){
+            if(!ok_&&!settings_.imdPairMap)emitImdSummary(r,settings_,summary_);
+            if(settings_.imdPairMap){
+                std::size_t n2=0,n3=0;for(auto& v:r.products){if(v.order==2)++n2;if(v.order==3)++n3;}
+                rows_<<"imd_pair_cell="<<q.column<<','<<q.row<<','<<r.f1<<','<<r.f2<<','<<r.ratio2<<','<<r.ratio3<<','<<r.total<<','<<n2<<','<<n3<<','<<r.products.size()<<','<<r.excluded<<','<<r.output1<<','<<r.output2<<','<<r.latencySamples<<'\n';
+            }else if(settings_.imdMap){
                 std::size_t n2=0,n3=0;for(auto& v:r.products){if(v.order==2)++n2;if(v.order==3)++n3;}
                 rows_<<"imd_map="<<q.column<<','<<q.db<<','<<r.f1<<','<<r.f2<<','<<r.ratio2<<','<<r.ratio3<<','<<r.total<<','<<n2<<','<<n3<<','<<r.products.size()<<','<<r.excluded<<','<<r.output1<<','<<r.output2<<'\n';
             }else if(settings_.imdFrequencySweep){
@@ -211,6 +228,7 @@ public:
             capture_.reset();
             // Only skip known measurement-domain failures, not processor errors.
             rows_<<"imd_skipped_point="<<q.low<<','<<q.high<<','<<q.db<<','<<static_cast<int>(e.reason)<<'\n';
+            if(settings_.imdPairMap)rows_<<"imd_pair_skipped="<<q.column<<','<<q.row<<','<<static_cast<int>(e.reason)<<'\n';
             if(settings_.imdMap)rows_<<"imd_map_skipped="<<q.column<<','<<q.db<<','<<static_cast<int>(e.reason)<<'\n';
             ++skipped_;
         }
@@ -218,9 +236,10 @@ public:
     }
     std::string output(bool final)const{
         std::ostringstream out;out<<summary_.str()<<"imd_strategy="<<settings_.imdStrategy<<"\nimd_sweep_low_axis="<<(settings_.imdStrategy>=3?1:0)<<"\nimd_level_step="<<settings_.imdLevelStep<<'\n';
+        if(settings_.imdPairMap){out<<std::scientific<<std::setprecision(12)<<"imd_pair_axis_size="<<pairAxis_.size()<<"\ncombined_peak_dbfs="<<20*std::log10(settings_.peak)<<"\nimd_amplitude_ratio="<<settings_.imdRatio<<"\nsample_rate="<<settings_.spec.sampleRate<<"\nimd_pair_fft="<<settings_.fftSize<<"\n";for(std::size_t i=0;i<pairAxis_.size();++i)out<<"imd_pair_axis="<<i<<','<<pairAxis_[i]<<'\n';}
         if(settings_.imdMap){out<<std::scientific<<std::setprecision(12);for(auto& q:columns_)out<<"imd_map_column="<<q.column<<','<<q.low<<','<<q.high<<'\n';}
         out<<rows_.str()
-            <<"imd_sweep_kind="<<(settings_.imdMap?3:settings_.imdFrequencySweep?2:1)<<"\nimd_sweep_completed="<<next_<<"\nimd_sweep_points="<<points_.size()
+            <<"imd_sweep_kind="<<(settings_.imdPairMap?4:settings_.imdMap?3:settings_.imdFrequencySweep?2:1)<<"\nimd_sweep_completed="<<next_<<"\nimd_sweep_points="<<points_.size()
             <<"\nimd_sweep_valid="<<ok_<<"\nimd_sweep_skipped="<<skipped_<<"\nimd_partial="<<(final?0:1)<<'\n';
         if(final)out<<"imd_end=1\n";
         return out.str();
@@ -266,7 +285,7 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
     }
     if(!linear){
         if(s.imd){
-            if(s.imdSweep||s.imdFrequencySweep||s.imdMap){
+            if(s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap){
                 ImdSweepJob job(s);
                 try{while(!job.advance(p)){};}catch(const std::exception& e){out<<job.output(false)<<"imd_error="<<e.what()<<'\n'<<std::flush;throw;}
                 out<<job.output(true);return;

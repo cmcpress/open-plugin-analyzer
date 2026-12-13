@@ -21,6 +21,9 @@ struct CsvTable { std::string id,label,csv; };
 inline std::vector<CsvTable> measurementTables(const std::string& raw,const std::map<std::string,std::string>& metadata){
     struct Schema {std::string id,label;std::vector<std::string> columns;};
     const std::vector<Schema> schemas={
+        {"imd_pair_cell","IMD frequency-pair map",{"low_axis_index","high_axis_index","actual_low_hz","actual_high_hz","second_order_ratio","third_order_ratio","total_ratio","second_order_products","third_order_products","total_products","excluded_products","output_low_peak","output_high_peak","latency_samples"}},
+        {"imd_pair_axis","IMD frequency-pair requested grid",{"axis_index","requested_frequency_hz"}},
+        {"imd_pair_skipped","IMD frequency-pair skipped cells",{"low_axis_index","high_axis_index","reason_code"}},
         {"imd_map","IMD frequency-level map",{"column_index","combined_peak_dbfs","actual_low_hz","actual_high_hz","second_order_ratio","third_order_ratio","total_ratio","second_order_products","third_order_products","total_products","excluded_products","output_low_peak","output_high_peak"}},
         {"imd_map_column","IMD map frequency grid",{"column_index","requested_low_hz","requested_high_hz"}},
         {"imd_map_skipped","IMD map skipped cells",{"column_index","combined_peak_dbfs","reason_code"}},
