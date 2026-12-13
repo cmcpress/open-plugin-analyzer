@@ -437,7 +437,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.22 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.23 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -1367,6 +1367,27 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         diagnostic("WORKER CANCEL",reason+" | "+currentPath);
         status.setText(reason+" - stopping isolated worker",dontSendNotification);cancelWork.setEnabled(false);
     }
+    bool analyzerForeground()const{
+#if JUCE_WINDOWS
+        auto* top=getTopLevelComponent();auto hwnd=top?static_cast<HWND>(top->getWindowHandle()):nullptr;
+        return hwnd&&GetForegroundWindow()==hwnd&&!IsIconic(hwnd);
+#else
+        return false;
+#endif
+    }
+    void restoreLostForeground(bool wasForeground){
+#if JUCE_WINDOWS
+        // Never take focus away from a different active application or restore a minimized window.
+        if(!wasForeground||GetForegroundWindow()!=nullptr)return;
+        auto* top=getTopLevelComponent();auto hwnd=top?static_cast<HWND>(top->getWindowHandle()):nullptr;
+        if(hwnd&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)){
+            auto ok=SetForegroundWindow(hwnd);
+            diagnostic("UI FOREGROUND RECOVERY",String(ok?"accepted":"declined by Windows"));
+        }
+#else
+        (void)wasForeground;
+#endif
+    }
     void launch(String label,StringArray args,int timeout,std::function<void(Result)> done) {
         if(busy)return;
         if(worker.joinable())worker.join();
@@ -1377,14 +1398,15 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         setBusy(true);status.setText(label,dontSendNotification);log.clear();
         diagnostic("WORKER START",label+" | "+currentPath+" | type="+types.getText()+" | timeout_ms="+String(timeout)+"\n"+args.joinIntoString("\n"));
         Component::SafePointer<MainView> safe(this);
-        worker=std::thread([safe,args=std::move(args),timeout,label,done=std::move(done),cancelFile]()mutable{
+        bool wasForeground=analyzerForeground();
+        worker=std::thread([safe,args=std::move(args),timeout,label,done=std::move(done),cancelFile,wasForeground]()mutable{
             auto r=runWorker(args,timeout);
-            MessageManager::callAsync([safe,r=std::move(r),label,done=std::move(done),cancelFile]()mutable{
+            MessageManager::callAsync([safe,r=std::move(r),label,done=std::move(done),cancelFile,wasForeground]()mutable{
                 cancelFile.deleteFile();
                 if(auto* self=safe.getComponent()){
                     self->diagnosticResult(label,r);auto cancelled=self->cancelRequested||r.code==130;auto reason=self->cancelReason;
                     self->busy=false;self->cancelRequested=false;self->softCancelAt=0;self->workerCancel=File{};
-                    if(self->offlineImdDir!=File{}){self->finishOfflineImd(std::move(r),cancelled,reason);return;}
+                    if(self->offlineImdDir!=File{}){self->finishOfflineImd(std::move(r),cancelled,reason);self->restoreLostForeground(wasForeground);return;}
                     // Session callbacks must clean up their mailbox/state; other cancelled operations must not chain new work.
                     if(!cancelled||self->sessionRunning){if(cancelled)r.code=130;done(std::move(r));}
                     else {self->nullRendering=false;self->clearResult();}
@@ -1393,7 +1415,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                         if(!partial)self->clearResult();
                         self->status.setText((reason.isEmpty()?String("Cancelled"):reason)+(partial?" - completed sweep points retained":" - worker stopped; controls restored"),dontSendNotification);
                     }
-                    self->diagnostic("STATUS",self->status.getText());self->setBusy(self->busy);
+                    self->diagnostic("STATUS",self->status.getText());self->setBusy(self->busy);if(!self->busy)self->restoreLostForeground(wasForeground);
                 }
             });
         });
@@ -1464,7 +1486,7 @@ public:
         setLookAndFeel(&theme);
         for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&hardwareButton,&cancelWork})addAndMakeVisible(c);
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.22  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.23  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1528,7 +1550,7 @@ public:
         closeEditor.onClick=[this]{closeSession();};genericParams.onClick=[this]{readParams();};
         autoRefresh.setColour(ToggleButton::textColourId,ink);
         showMeasureEditors.setColour(ToggleButton::textColourId,ink);
-        showMeasureEditors.setTooltip("Compatibility fallback: bring temporary VST3 measurement editors to the front instead of keeping them behind the analyzer.");
+        showMeasureEditors.setTooltip("Compatibility fallback: show temporary VST3 measurement editors on screen instead of parking them outside the visible Windows desktop (behind on Linux).");
         driveMeters.setColour(ToggleButton::textColourId,ink);
         driveMeters.onClick=[this]{
             auto flag=sessionDir.getChildFile("meter");
@@ -1867,7 +1889,9 @@ class Window final:public DocumentWindow,private Timer{
         if(GetCursorPos(&pt)&&GetWindowRect(hwnd,&rect)&&PtInRect(&rect,pt))hit=classify(WindowFromPoint(pt));
         return "foreground="+classify(GetForegroundWindow())+" capture="+(got?classify(info.hwndCapture):String("unknown"))+
             " hit="+hit+" native_enabled="+String(IsWindowEnabled(hwnd)?1:0)+" gui_flags="+String(got?static_cast<int>(info.flags):-1)+
-            " maximized="+String(IsZoomed(hwnd)?1:0);
+            " maximized="+String(IsZoomed(hwnd)?1:0)+" minimized="+String(IsIconic(hwnd)?1:0)+
+            " client="+String(getWidth())+"x"+String(getHeight())+" caption_flags="+
+            String(static_cast<int>(GetWindowLongPtrW(hwnd,GWL_STYLE)&(WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX)));
 #else
         return "active="+String(isActiveWindow()?1:0);
 #endif
@@ -1883,7 +1907,14 @@ class Window final:public DocumentWindow,private Timer{
 public:
     Window():DocumentWindow("OpenPluginAnalyzer",bg,DocumentWindow::allButtons){
         setUsingNativeTitleBar(true);setContentOwned(new MainView(),true);
-        setResizable(true,true);setResizeLimits(1000,640,32768,32768);centreWithSize(1200,760);setVisible(true);
+        setResizable(true,true);
+        // Keep the restored client area within the usable desktop, including
+        // room for the native title bar, borders and taskbar.
+        auto* display=Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        auto work=display?display->userArea:juce::Rectangle<int>(0,0,1280,720);
+        int w=std::max(720,std::min(1200,work.getWidth()-48));
+        int h=std::max(480,std::min(700,work.getHeight()-80));
+        setResizeLimits(std::min(1000,w),std::min(600,h),32768,32768);centreWithSize(w,h);setVisible(true);
 #if JUCE_WINDOWS
         if(auto hwnd=static_cast<HWND>(getWindowHandle()))ShowWindow(hwnd,SW_MAXIMIZE);
 #else
@@ -1892,6 +1923,9 @@ public:
         startTimer(500);
     }
     ~Window() override{stopTimer();}
+    bool restoredControlsFit()const{
+        auto* content=getContentComponent();return content&&content->getWidth()>=720&&content->getHeight()>=480;
+    }
     bool startupMaximised()const{
 #if JUCE_WINDOWS
         auto hwnd=static_cast<HWND>(const_cast<Window*>(this)->getWindowHandle());return hwnd&&IsZoomed(hwnd);
@@ -1903,14 +1937,26 @@ public:
 };
 class App final:public JUCEApplication,private Timer{
     std::unique_ptr<Window> window;
+    int windowTestPhase=0;
     void timerCallback()override{
         auto* view=window?dynamic_cast<MainView*>(window->getContentComponent()):nullptr;
         int result=view?view->workflowTestResult():1;
-        if(result<0)return;stopTimer();bool ok=result==0&&window&&window->startupMaximised();if(!ok&&view)view->reportWorkflowFailure();setApplicationReturnValue(ok?0:1);quit();
+        if(result<0)return;
+#if JUCE_WINDOWS
+        if(result==0&&window){
+            auto hwnd=static_cast<HWND>(window->getWindowHandle());
+            auto style=hwnd?GetWindowLongPtrW(hwnd,GWL_STYLE):0;
+            if(!hwnd||(style&(WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX))!=(WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX))result=1;
+            else if(windowTestPhase==0){if(!window->startupMaximised())result=1;else{ShowWindow(hwnd,SW_RESTORE);windowTestPhase=1;return;}}
+            else if(windowTestPhase==1){if(IsZoomed(hwnd)||IsIconic(hwnd)||!window->restoredControlsFit())result=1;else{ShowWindow(hwnd,SW_MINIMIZE);windowTestPhase=2;return;}}
+            else if(windowTestPhase==2){if(!IsIconic(hwnd))result=1;else{ShowWindow(hwnd,SW_MAXIMIZE);windowTestPhase=3;return;}}
+        }
+#endif
+        stopTimer();bool ok=result==0&&window&&window->startupMaximised();if(!ok&&view)view->reportWorkflowFailure();setApplicationReturnValue(ok?0:1);quit();
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.22";}
+    const String getApplicationVersion()override{return "0.1.23";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());
