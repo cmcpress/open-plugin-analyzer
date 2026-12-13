@@ -54,12 +54,17 @@ Result runWorker(StringArray args, int timeoutMs) {
     {
         FileInputStream stream(output);
         if(stream.openedOk()){
-            constexpr int limit=1024*1024;
-            auto size=static_cast<int>(std::min<int64>(limit,stream.getTotalLength()));
+            // Match the live mailbox bound. Stereo matrices exceed the old 1 MiB limit.
+            constexpr int limit=16*1024*1024;
+            const auto length=stream.getTotalLength();
+            if(length>limit){code=code==0?1:code;result="Worker output exceeds 16 MiB limit ("+String(length)+" bytes)";}
+            else{
+            auto size=static_cast<int>(length);
             std::vector<char> bytes(static_cast<std::size_t>(std::max(0,size))+1);
             auto n=stream.read(bytes.data(),size);if(n>0)result=String::fromUTF8(bytes.data(),n);
-            if(stream.getTotalLength()>limit)result+="\n[worker output truncated]";
-        }else result="Worker output file unavailable";
+            if(n!=size){code=code==0?1:code;result="Incomplete worker output read ("+String(n)+" of "+String(size)+" bytes)";}
+            }
+        }else {code=code==0?1:code;result="Worker output file unavailable";}
     }
     output.deleteFile();return {code,result};
 }
@@ -108,7 +113,7 @@ public:
         }
         exportReport.setEnabled(csv.isNotEmpty());
         exportReport.onClick=[this]{
-            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.28.csv"),"*.csv");
+            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.29.csv"),"*.csv");
             chooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
                 [safe=Component::SafePointer<ValidationPanel>(this)](const FileChooser& fc){
                     if(auto* self=safe.getComponent()){
@@ -508,7 +513,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.28 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.29 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -529,7 +534,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(r.code!=0)output=r.output;
         else{
             for(auto& line:StringArray::fromLines(r.output)){
-                if(line.startsWith("point=")||line.startsWith("wave=")||line.startsWith("spectrum=")||
+                if(line.startsWith("stereo_point=")||line.startsWith("point=")||line.startsWith("wave=")||line.startsWith("spectrum=")||
                    line.startsWith("envelope=")||line.startsWith("harmonic=")||line.startsWith("curve=")||
                    line.startsWith("imd_map=")||line.startsWith("imd_map_column=")||line.startsWith("imd_product=")||line.startsWith("imd_level=")||line.startsWith("imd_frequency=")||line.startsWith("alias=")||line.startsWith("sweep=")||line.startsWith("kernel=")||line.startsWith("perf_block="))continue;
                 output+=line+"\n";
@@ -937,10 +942,15 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             }
         }
         if(std::any_of(stereoPoints.begin(),stereoPoints.end(),[](auto& p){return p.size()<2;})){
-            clearResult();log.setText(r.output,false);status.setText("Stereo measurement unavailable - see Logs/Settings",dontSendNotification);return;
+            String reason=r.code!=0?"Stereo worker failed (exit "+String(r.code)+")":field(r.output,"stereo_end")!="1"?"Incomplete stereo response (missing end marker)":"Incomplete stereo path data";
+            String counts;for(auto& path:stereoPoints)counts+=" "+String(static_cast<int>(path.size()));
+            diagnostic("STEREO INVALID",reason+" | bytes="+String(r.output.getNumBytesAsUTF8())+" | path counts:"+counts);
+            clearResult();log.setText(reason+"\n"+r.output.substring(0,4096),false);status.setText(reason+" - see Logs",dontSendNotification);return;
         }
         latency=field(r.output,"latency_samples")+" samples";frequency=formatHz(field(r.output,"sample_rate").getDoubleValue());
         thd=thdn="N/A";valid=true;measurementMeta["stereo_path_order"]="L->L,R->L,L->R,R->R,M->M,S->M,M->S,S->S";
+        String counts;for(auto& path:stereoPoints)counts+=" "+String(static_cast<int>(path.size()));
+        diagnostic("STEREO RESULT","bytes="+String(r.output.getNumBytesAsUTF8())+" | path counts:"+counts);
         recordResult(r.output);showStereoPath();log.setText("Signed impulse transfer matrix; phase below -240 dB is undefined. M/S paths derived from linear matrix.",false);
         status.setText("Stereo complete - select L/R or M/S path",dontSendNotification);repaint();
     }
@@ -1613,7 +1623,7 @@ public:
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.28  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.29  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1891,6 +1901,21 @@ public:
             noValue.length()==1&&noValue[0]==0x2014&&heading.getText()=="PLUGIN LIBRARY (0)"&&
             formatHz(48000)=="48 kHz"&&formatHz(44100)=="44.1 kHz"&&
             formatHz(9999.76)=="10 kHz"&&formatHz(10000.24)=="10 kHz"&&formatHz(12345)=="12.35 kHz";
+    }
+    bool smokeStereo(Result r){
+        // Exercise the real worker-file reader, parser, every path and CSV at the default FFT.
+        if(r.code!=0||r.output.getNumBytesAsUTF8()<=1024*1024||field(r.output,"stereo_end")!="1")return false;
+        analysis.setSelectedId(10,dontSendNotification);updateView();handleStereo(std::move(r));
+        if(!valid||!exportCsv.isEnabled()||lastCsv.isEmpty()||lastTables.empty()||lastTables.front().id!="stereo_point")return false;
+        for(std::size_t id=0;id<stereoPoints.size();++id){
+            const auto& points=stereoPoints[id];
+            if(points.size()<1000)return false;
+            const bool diagonal=id==0||id==3||id==4||id==7;
+            for(const auto& p:points)if(diagonal?std::abs(p.db+6.020599913)>1e-6:p.db>-200)return false;
+            stereoPath.setSelectedId(static_cast<int>(id+1),dontSendNotification);showStereoPath();
+            if(!plot.hasData())return false;
+        }
+        return !createComponentSnapshot(getLocalBounds()).isNull();
     }
     bool smokeAdvanced(Result r,int mode){
         analysis.setSelectedId(mode,dontSendNotification);updateView();handleAdvanced(std::move(r),mode);
@@ -2175,14 +2200,14 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.28";}
+    const String getApplicationVersion()override{return "0.1.29";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
-             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000))||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","1000","hammerstein"},15000),20000),6)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","performance"},15000),20000),7)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","imd","60","7000","4"},15000),20000),9))setApplicationReturnValue(1);}
+             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000))||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","1000","hammerstein"},15000),20000),6)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","performance"},15000),20000),7)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","imd","60","7000","4"},15000),20000),9)||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo"},15000),20000)))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();
