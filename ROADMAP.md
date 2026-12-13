@@ -35,3 +35,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.36: continuous dynamics ramps and independently configurable steps (CI pending); next noise/noise-floor analysis.
 
 - 0.1.37: noise PSD and driven nonrepeatable measurements (CI pending); next reverb and decay analysis.
+
+- 0.1.38: reverb impulse, energy decay and RT estimates (CI pending); next live stereo plugin chains, then hardware calibration. Noise display and wow/flutter enhancements deferred.
