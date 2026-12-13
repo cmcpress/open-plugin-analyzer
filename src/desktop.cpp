@@ -442,7 +442,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.25 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.26 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -1184,7 +1184,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         StringArray args{isClap?"--session-clap":"--session-vst3",currentPath,String(types.getSelectedId()-1),sessionDir.getFullPathName()};
         if(isClap){appendPluginSettings(args);args.add("--save-state");args.add(file.getFullPathName());}else args.add(file.getFullPathName());
         sessionRunning=true;sessionReady=false;sessionPending=false;sessionClosing=false;lastRequest=0;editorFailure.clear();
-        autoRefresh.setToggleState(!linear()||linearMethod.getSelectedId()!=1,dontSendNotification);
+        autoRefresh.setToggleState(false,dontSendNotification);
         launch("Opening native plugin editor...",supervised(tool(),args,workflowTest?20000:600000),workflowTest?25000:605000,
             [this,key,file,isClap](Result r){
                 auto wasReady=sessionReady;stopTimer();sessionRunning=false;sessionReady=false;sessionPending=false;sessionClosing=false;driveMeters.setToggleState(false,dontSendNotification);
@@ -1510,7 +1510,7 @@ public:
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.25  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.26  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1601,8 +1601,9 @@ public:
         level.setSelectedId(83);
         linearMethod.addItem("Live broadband",3);linearMethod.addItem("Stepped sine",1);linearMethod.addItem("Impulse (fast)",2);linearMethod.setSelectedId(3,dontSendNotification);
         linearMethod.setTooltip("Live broadband measures many frequencies simultaneously. Stepped sine is detailed and manual. Impulse is for linear filters.");
-        autoRefresh.setTooltip("Automatically repeat measurements of the open plugin in Live broadband, Impulse or Harmonic mode. Not available for stepped sine or saved chains.");
-        linearMethod.onChange=[this]{clearResult();plot.clearHold();if(libraryEditorReady()){autoRefresh.setToggleState(linearMethod.getSelectedId()!=1,dontSendNotification);setBusy(busy);requestSession();}else status.setText("Method changed - click Measure",dontSendNotification);};
+        autoRefresh.setToggleState(false,dontSendNotification);
+        autoRefresh.setTooltip("Off by default. Tick to repeat measurements of the open plugin in Live broadband, Impulse or Harmonic mode. Pauses while interacting with the analyzer; unavailable for stepped sine or saved chains.");
+        linearMethod.onChange=[this]{clearResult();plot.clearHold();if(libraryEditorReady()){setBusy(busy);requestSession();}else status.setText("Method changed - click Measure",dontSendNotification);};
         phaseView.addItem("Magnitude",1);phaseView.addItem("Wrapped phase",2);phaseView.addItem("Unwrapped phase",3);phaseView.setSelectedId(1);
         phaseView.onChange=[this]{plot.setMode(phaseView.getSelectedId()-1);};
         for(int v:{20,50,100,200,500,1000,2000,5000,10000,15000,20000})toneFrequency.addItem(formatHz(v)+" tone",v);
@@ -1652,10 +1653,21 @@ public:
     int workflowTestResult(){
         if(Time::getMillisecondCounterHiRes()-testStarted>95000)return 1;
         if(testPhase==-1&&!busy){
-            if(!status.getText().startsWith("Found ")||!discover.isEnabled()||!list.isEnabled()||!linearTab.isEnabled())return 1;
+            if(!status.getText().startsWith("Found ")||!discover.isEnabled()||!list.isEnabled()||!linearTab.isEnabled()||autoRefresh.getToggleState())return 1;
             testPhase=0;addPath(testPlugin);list.selectRow(paths.indexOf(testPlugin));
         }
         if(testPhase==0&&sessionReady&&valid&&!sessionPending){
+            if(autoRefresh.getToggleState()||!autoRefresh.isEnabled())return 1;
+            testPhase=14;linearMethod.setSelectedId(2,dontSendNotification);linearMethod.onChange();
+            if(autoRefresh.getToggleState()||!sessionPending)return 1;
+        }
+        if(testPhase==14&&sessionReady&&valid&&!sessionPending){
+            if(autoRefresh.getToggleState())return 1;
+            testPhase=15;linearMethod.setSelectedId(3,dontSendNotification);linearMethod.onChange();
+            if(autoRefresh.getToggleState()||!sessionPending)return 1;
+        }
+        if(testPhase==15&&sessionReady&&valid&&!sessionPending){
+            if(autoRefresh.getToggleState())return 1;
             if(!plot.hasData()||frequency!="48 kHz"||!gain.startsWith("-6.021")||
                sourceLabel.getText().containsIgnoreCase("internal reference")||!measure.isEnabled())return 1;
             editSelected();chainsOpen=true;refreshLayout();setBusy(busy);
@@ -1738,7 +1750,7 @@ public:
         if(testPhase==13&&!busy){
             return valid&&plot.hasData()&&measure.isEnabled()&&linearTab.isEnabled()?0:1;
         }
-        if(testPhase==0&&!busy&&!sessionRunning)return 1;
+        if((testPhase==0||testPhase==14||testPhase==15)&&!busy&&!sessionRunning)return 1;
         return -1;
     }
     void reportWorkflowFailure(){
@@ -1761,7 +1773,7 @@ public:
     bool smokeStartup(){
         diagnostic("SMOKE TEST","Startup formatting check");
         diagnosticResult("Synthetic failure check",Result{37,"synthetic plugin failure"});
-        return diagnosticFile.existsAsFile()&&diagnosticFile.loadFileAsString().contains("exit=37")&&diagnosticFile.loadFileAsString().contains("synthetic plugin failure")&&gain==noValue&&thd==noValue&&thdn==noValue&&latency==noValue&&frequency==noValue&&
+        return !autoRefresh.getToggleState()&&diagnosticFile.existsAsFile()&&diagnosticFile.loadFileAsString().contains("exit=37")&&diagnosticFile.loadFileAsString().contains("synthetic plugin failure")&&gain==noValue&&thd==noValue&&thdn==noValue&&latency==noValue&&frequency==noValue&&
             noValue.length()==1&&noValue[0]==0x2014&&heading.getText()=="PLUGIN LIBRARY (0)"&&
             formatHz(48000)=="48 kHz"&&formatHz(44100)=="44.1 kHz"&&
             formatHz(9999.76)=="10 kHz"&&formatHz(10000.24)=="10 kHz"&&formatHz(12345)=="12.35 kHz";
@@ -2049,7 +2061,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.25";}
+    const String getApplicationVersion()override{return "0.1.26";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());
