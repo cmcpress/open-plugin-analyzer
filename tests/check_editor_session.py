@@ -27,9 +27,9 @@ with tempfile.TemporaryDirectory(prefix="opa-editor-") as tmp:
             raise RuntimeError("Timeout waiting for " + name)
         try:
             await_file("ready")
-            for mode_request in ("tone", "linear", *("linear broadband",)*12, "tone imd", "tone imd sweep", "tone"):
+            for mode_request in ("tone", "linear", *("linear broadband",)*12, "tone imd", "tone imd sweep", "tone stereo", "tone"):
                 request = root / "request.tmp"
-                request.write_text(mode_request.split()[0] + " 48000 512 16384 -18 1000" + (" broadband" if "broadband" in mode_request else " imd-frequency-sweep 0 0 4 4 1000 2000 1 40 5" if mode_request == "tone imd sweep" else " imd 60 7000 4" if "imd" in mode_request else "") + "\n")
+                request.write_text(mode_request.split()[0] + " 48000 512 16384 -18 1000" + (" stereo" if mode_request == "tone stereo" else " broadband" if "broadband" in mode_request else " imd-frequency-sweep 0 0 4 4 1000 2000 1 40 5" if mode_request == "tone imd sweep" else " imd 60 7000 4" if "imd" in mode_request else "") + "\n")
                 request.rename(root / "request")
                 response = await_file("response")
                 data = response.read_text()
@@ -39,6 +39,17 @@ with tempfile.TemporaryDirectory(prefix="opa-editor-") as tmp:
                     gain = float(next(line.split("=")[1] for line in data.splitlines() if line.startswith("gain_db=")))
                     expected = -6.02059991 if mode == "--session-vst3" else -12.04119983
                     assert abs(gain - expected) < .001, gain
+                elif mode_request == "tone stereo":
+                    assert "stereo_end=1" in data
+                    expected = .5 if mode == "--session-vst3" else .25
+                    seen = set()
+                    for line in data.splitlines():
+                        if line.startswith("stereo_point="):
+                            path, hz, db, phase, unwrapped, re, im, valid = line.split("=")[1].split(",")
+                            path = int(path)
+                            seen.add(path)
+                            assert abs(complex(float(re), float(im)) - (expected if path in (0, 3, 4, 7) else 0)) < 1e-6, line
+                    assert seen == set(range(8)), seen
                 elif mode_request == "tone imd":
                     assert "imd_end=1" in data and "imd_product=" in data
                     total = float(next(line.split("=")[1] for line in data.splitlines() if line.startswith("imd_total_ratio=")))
