@@ -1555,8 +1555,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             s.rate=field(r.output,"sample_rate").getDoubleValue();s.peak=field(r.output,"reverb_peak").getDoubleValue();s.channel=field(r.output,"reverb_channel").getIntValue();s.latency=static_cast<std::size_t>(field(r.output,"latency_samples").getLargeIntValue());
             if(n<1||n>static_cast<int64>(opa::reverbMaxSamples)||hop<1||hop>n||bands<1||bands>10||!std::isfinite(s.rate)||s.rate<8000||s.rate>384000||s.channel<0||s.channel>4||!std::isfinite(s.peak)||s.peak<=0||s.peak>1)throw std::runtime_error("Invalid reverb metadata");
             s.hop=static_cast<std::size_t>(hop);auto raw=r.output.toStdString();s.impulse=opa::decodeReverbRaw(raw,static_cast<std::size_t>(n));
-            String clean;for(auto& line:StringArray::fromLines(r.output)){
-                if(line.startsWith("reverb_raw="))continue;clean+=line+"\n";
+            std::string clean;clean.reserve(1500000);for(auto& line:StringArray::fromLines(r.output)){
+                if(line.startsWith("reverb_raw="))continue;clean+=line.toStdString();clean+='\n';
                 if(!line.startsWith("reverb_fit=")&&!line.startsWith("reverb_decay="))continue;
                 auto row=StringArray::fromTokens(line.fromFirstOccurrenceOf("=",false,false),",","");
                 auto value=[&](int i){auto x=row[i].getDoubleValue();if(!std::isfinite(x))throw std::runtime_error("Non-finite decay data");return x;};
@@ -1570,7 +1570,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             reverbBand.clear(dontSendNotification);for(std::size_t i=0;i<s.bands.size();++i)reverbBand.addItem(i==0?"Broadband":String(s.bands[i].hz,0)+" Hz",static_cast<int>(i+1));reverbBand.setSelectedId(1,dontSendNotification);
             auto fit=[](double x){return x<0?String("N/A"):String(x,3)+" s";};gain=fit(s.bands[0].fit[0].seconds);thd=fit(s.bands[0].fit[1].seconds);thdn=fit(s.bands[0].fit[2].seconds);latency=String(static_cast<int>(s.latency))+" samples";frequency=formatHz(s.rate);
             auto desc=String(n/s.rate,2)+" s | "+String(bands)+" bands | "+String(n)+" samples";measurementMeta["analysis"]="Reverb impulse and decay";measurementMeta.erase("requested_tone_hz");measurementMeta.erase("fft_samples");measurementMeta["reverb_method"]="single impulse; latency compensated; uncorrected Schroeder integration; approximate octave bands";
-            reverbPlot.setData(std::move(s));updateReverbDisplay();valid=true;recordResult(clean);reverbRaw.setEnabled(true);status.setText("Reverb complete | "+desc,dontSendNotification);diagnostic("REVERB RESULT",desc);
+            reverbPlot.setData(std::move(s));updateReverbDisplay();valid=true;recordResult(String::fromUTF8(clean.c_str()));reverbRaw.setEnabled(true);status.setText("Reverb complete | "+desc,dontSendNotification);diagnostic("REVERB RESULT",desc);
             log.setText("Single measured impulse at selected amplitude, reported latency removed. Backward energy integration; no noise subtraction. EDT fits 0 to -10 dB, T20 -5 to -25, T30 -5 to -35; all extrapolated to 60 dB. N/A for insufficient range, tail margin or linearity. Approximate octave filters can limit very short decay. Use wet-only and enough capture time. Raw CSV retains every float32 output sample.",false);repaint();
         }catch(const std::exception& ex){clearResult();status.setText("Reverb invalid: "+String(ex.what()),dontSendNotification);diagnostic("REVERB INVALID",String(ex.what()));}
     }

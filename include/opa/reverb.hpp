@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
+#include <functional>
 #include <limits>
 #include <numbers>
 #include <ostream>
