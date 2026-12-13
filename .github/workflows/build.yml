@@ -43,6 +43,12 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Stage executable
         run: cmake --install build --config Release --prefix dist
+      - name: Check runtime-only staging (Windows)
+        if: runner.os == 'Windows' && matrix.vst3 == 'ON'
+        run: cmake -DROOT=dist -DWINDOWS_PACKAGE=ON -P tests/check_runtime_package.cmake
+      - name: Check runtime-only staging (Linux)
+        if: runner.os == 'Linux' && matrix.vst3 == 'ON'
+        run: cmake -DROOT=dist -P tests/check_runtime_package.cmake
       - name: Desktop smoke test (Linux)
         if: runner.os == 'Linux' && matrix.vst3 == 'ON'
         run: |
@@ -80,12 +86,17 @@ jobs:
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath unpacked
           $app = Get-ChildItem unpacked -Filter OpenPluginAnalyzer.exe -Recurse | Select-Object -First 1
           if (-not $app) { throw "Missing application in ZIP" }
+          $root = $app.Directory.Parent.FullName
+          cmake "-DROOT=$root" -DWINDOWS_PACKAGE=ON -P tests/check_runtime_package.cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $p = Start-Process -FilePath $app.FullName -ArgumentList '--smoke-test' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "ZIP smoke test failed: $($p.ExitCode)" }
           $installer = Get-ChildItem packages -Filter '*.exe' | Select-Object -First 1
           $destination = Join-Path $env:RUNNER_TEMP 'OPA-install-test'
           $p = Start-Process -FilePath $installer.FullName -ArgumentList @('/S',"/D=$destination") -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          cmake "-DROOT=$destination" -DWINDOWS_PACKAGE=ON -DALLOW_UNINSTALL=ON -P tests/check_runtime_package.cmake
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $p = Start-Process -FilePath "$destination\bin\OpenPluginAnalyzer.exe" -ArgumentList '--smoke-test' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Installed application failed: $($p.ExitCode)" }
       - name: Create Linux packages
@@ -100,6 +111,7 @@ jobs:
           tar -xzf packages/*.tar.gz -C unpacked
           app="$(find unpacked -type f -name OpenPluginAnalyzer -print -quit)"
           test -n "$app"
+          cmake "-DROOT=$(dirname "$(dirname "$app")")" -P tests/check_runtime_package.cmake
           export APP="$app"
           xvfb-run -a sh -c 'openbox >/tmp/opa-wm.log 2>&1 & sleep 1; "$APP" --smoke-test'
           xvfb-run -a sh -c 'openbox >/tmp/opa-wm.log 2>&1 & sleep 1; APPIMAGE_EXTRACT_AND_RUN=1 packages/OpenPluginAnalyzer-linux-x86_64.AppImage --smoke-test'

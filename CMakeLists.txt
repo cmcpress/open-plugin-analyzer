@@ -20,8 +20,12 @@ if(MINGW)
 endif()
 if(OPA_WITH_VST3)
   include(FetchContent)
-  FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.8 GIT_SHALLOW TRUE)
+  # Build JUCE as a private dependency, not as a separately installed SDK.
+  # SOURCE_SUBDIR suppresses the implicit add_subdirectory; the explicit
+  # EXCLUDE_FROM_ALL also excludes JUCE install rules on CMake 3.22+.
+  FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.8 GIT_SHALLOW TRUE SOURCE_SUBDIR opa-private-dependency)
   FetchContent_MakeAvailable(JUCE)
+  add_subdirectory("${juce_SOURCE_DIR}" "${juce_BINARY_DIR}" EXCLUDE_FROM_ALL)
   juce_add_console_app(opa_probe PRODUCT_NAME "opa_probe")
   target_sources(opa_probe PRIVATE src/probe.cpp)
   target_compile_definitions(opa_probe PRIVATE OPA_WITH_VST3=1 JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
