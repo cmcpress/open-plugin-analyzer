@@ -33,3 +33,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.35: expanded scope and waveform/hysteresis visualization (CI pending); next continuous ascending/descending dynamics ramps.
 
 - 0.1.36: continuous dynamics ramps and independently configurable steps (CI pending); next noise/noise-floor analysis.
+
+- 0.1.37: noise PSD and driven nonrepeatable measurements (CI pending); next reverb and decay analysis.

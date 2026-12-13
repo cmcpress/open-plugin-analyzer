@@ -27,3 +27,5 @@ Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Releas
 0.1.35: extended band-limited periodic scope and transfer/hysteresis XY, reported latency compensation plus manual display shift, full sample export, mono/L/R/M/S, known-answer delay/filter tests and desktop/live editor regressions. Loop shape is not proof of true hysteresis. Existing measurement modes retained. CI/user testing pending.
 
 0.1.36: continuous dB ramps, configurable steps, per-cycle projections and direct selectable stereo basis, branch overlays and gain/time views; conservative equivalent soft-knee fit with validity criteria, exact CSV cycles. Legacy dynamics unchanged. Tests for linear gain, fitted soft-knee curve, branch disagreement, worker and editor. CI/user verification pending.
+
+0.1.37: dedicated Noise tab with averaged one-sided Hann PSD, silent AC/RMS/DC, coherent driven variance and carrier ratio, seven-level sweep, peak candidates and CSV, one selected stereo basis. Analytical hum, white-noise and deterministic distortion cancellation tests plus desktop/session checks. CI/user testing pending.
