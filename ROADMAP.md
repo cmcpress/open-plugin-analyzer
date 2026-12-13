@@ -37,3 +37,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.37: noise PSD and driven nonrepeatable measurements (CI pending); next reverb and decay analysis.
 
 - 0.1.38: reverb impulse, energy decay and RT estimates (CI pending); next live stereo plugin chains, then hardware calibration. Noise display and wow/flutter enhancements deferred.
+
+- 0.1.39: mixed-format stereo-preserving chains, selected-chain analysis and configuration persistence (CI pending); persistent live multistage editing and true stereo null still open; next hardware calibration.

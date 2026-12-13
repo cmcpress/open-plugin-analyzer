@@ -3,6 +3,9 @@
 #include "opa/probe_measurement.hpp"
 #include "opa/editor_session.hpp"
 #include "opa/null_test.hpp"
+#ifdef OPA_MIXED_CHAIN
+#include "opa/clap_chain.hpp"
+#endif
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -338,6 +341,43 @@ int main(int argc,char** argv)
             opa::emitOfflineMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())),imdProgress);return 0;
         }
 #ifdef OPA_WITH_VST3
+        if(mode=="--mixed-chain-tone"||mode=="--mixed-chain-linear"||mode=="--mixed-chain-capture"){
+            bool capture=mode=="--mixed-chain-capture",linear=mode=="--mixed-chain-linear";
+            auto stageStart=std::find(a.begin()+1,a.end(),"--stage");
+            auto first=static_cast<std::size_t>(stageStart-a.begin());
+            if(first<6||(a.size()-first)%5||(a.size()-first)/5>6||(capture&&first!=8))throw std::invalid_argument("Invalid mixed chain arguments");
+            auto settings=opa::parseSettings(std::vector<std::string>(a.begin()+1,capture?a.begin()+6:stageStart));
+            juce::ScopedJuceInitialiser_GUI gui;juce::AudioPluginFormatManager manager;
+            auto* format=new juce::VST3PluginFormat();manager.addFormat(format);
+#ifdef OPA_MIXED_CHAIN
+            opa::ClapModuleCache modules; // outlives all stage instances
+#endif
+            opa::SerialChain chain;std::vector<Vst3Processor*> vstStages;
+            for(std::size_t i=first;i<a.size();i+=5){
+                if(a[i]!="--stage"||(a[i+4]!="0"&&a[i+4]!="1"))throw std::invalid_argument("Invalid chain stage");
+                if(a[i+4]=="1")continue;
+                std::size_t used=0;auto index=std::stoi(a[i+2],&used);if(index<0||used!=a[i+2].size())throw std::runtime_error("Invalid chain index");
+                auto path=stateFile(a[i+1]);juce::File state;
+                if(a[i+3]!="-"){state=stateFile(a[i+3]);if(!state.existsAsFile())throw std::runtime_error("Chain state file missing");}
+                if(path.hasFileExtension("clap")){
+#ifdef OPA_MIXED_CHAIN
+                    chain.add(opa::makeClapChainStage(modules,std::filesystem::u8path(a[i+1]),static_cast<unsigned>(index),a[i+3]=="-"?std::filesystem::path{}:std::filesystem::u8path(a[i+3])));
+#else
+                    throw std::runtime_error("Mixed chain requires CLAP-enabled build");
+#endif
+                }else if(path.hasFileExtension("vst3")){
+                    juce::OwnedArray<juce::PluginDescription> types;format->findAllTypesForFile(types,path.getFullPathName());
+                    if(index>=types.size())throw std::runtime_error("Invalid VST3 chain index");
+                    juce::String error;auto plugin=manager.createPluginInstance(*types[index],settings.spec.sampleRate,static_cast<int>(settings.spec.blockSize),error);
+                    if(!plugin)throw std::runtime_error("Chain plugin "+a[i+1]+": "+error.toStdString());
+                    auto stage=std::make_unique<Vst3Processor>(std::move(plugin),state);vstStages.push_back(stage.get());chain.add(std::move(stage));
+                }else throw std::runtime_error("Unsupported chain format");
+            }
+            renderWithEditors(vstStages,settings.spec,headless||vstStages.empty(),showEditors,[&]{
+                if(capture){auto input=opa::readNullAudio(std::filesystem::u8path(a[6]));opa::writeNullAudio(std::filesystem::u8path(a[7]),opa::captureNull(chain,settings.spec,input));std::cout<<"capture_end=1\n";}
+                else opa::emitOfflineMeasurement(chain,linear,settings,imdProgress);
+            });return 0;
+        }
         if(mode=="--chain-vst3"||mode=="--steady-chain-vst3"||mode=="--broadband-chain-vst3"||mode=="--capture-vst3"){
             bool capture=mode=="--capture-vst3";std::size_t first=capture?8:6;
             if(a.size()<first||(a.size()-first)%5!=0||(a.size()-first)/5>6)throw std::invalid_argument("Expected rate block fft dBFS frequency followed by --stage path index state|- bypass");

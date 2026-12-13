@@ -115,7 +115,7 @@ struct HammersteinResult {
 // Polynomial impulse identification of generalized Hammerstein branches 1..7.
 // Scaled input u=x/inputPeak; branch kernels represent output for powers of u.
 HammersteinResult measureHammerstein(Processor&,ProcessSpec,double inputPeak,std::size_t fftSize=65536);
-// Serial mono measurement chain. Owns its stages; bypassed stages are not processed.
+// Serial measurement chain; stereo path preserves both channels through every stage. Owns its stages; bypassed stages are not processed.
 class SerialChain final:public Processor {
     struct Stage {std::unique_ptr<Processor> processor;bool bypass=false;};
     std::vector<Stage> stages_;
@@ -127,6 +127,8 @@ public:
     void prepare(ProcessSpec s)override{for(auto& stage:stages_)if(!stage.bypass)stage.processor->prepare(s);}
     void reset()override{for(auto& stage:stages_)if(!stage.bypass)stage.processor->reset();}
     void process(std::span<double> b)override{for(auto& stage:stages_)if(!stage.bypass)stage.processor->process(b);}
+    bool supportsStereo()const override{for(auto& stage:stages_)if(!stage.bypass&&!stage.processor->supportsStereo())return false;return true;}
+    void processStereo(std::span<double> l,std::span<double> r)override{if(l.size()!=r.size()||!supportsStereo())throw std::runtime_error("Every active chain stage must support stereo I/O");for(auto& stage:stages_)if(!stage.bypass)stage.processor->processStereo(l,r);}
     std::size_t latency()const override{std::size_t result=0;for(auto& stage:stages_)if(!stage.bypass){auto n=stage.processor->latency();if(n>static_cast<std::size_t>(-1)-result)throw std::runtime_error("Chain latency overflow");result+=n;}return result;}
 };
 class ReferenceGain final : public Processor {

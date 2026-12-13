@@ -392,6 +392,22 @@ public:
     bool failed()const{return failed_;}
 };
 #endif
+#ifdef OPA_CLAP_CHAIN_LIBRARY
+#include "opa/clap_chain.hpp"
+namespace opa {
+std::unique_ptr<Processor> makeClapChainStage(ClapModuleCache& cache,const fs::path& raw,unsigned index,const fs::path& state){
+    auto path=fs::absolute(raw).lexically_normal();
+    auto& entry=cache[path];if(!entry)entry=std::make_shared<Module>(path);
+    auto module=std::static_pointer_cast<Module>(entry);
+    if(index>=module->factory->get_plugin_count(module->factory))throw std::runtime_error("Invalid CLAP chain index");
+    auto* desc=module->factory->get_plugin_descriptor(module->factory,index);
+    if(!desc||!desc->id||!clap_version_is_compatible(desc->clap_version))throw std::runtime_error("Invalid CLAP chain descriptor");
+    auto p=std::make_unique<ClapProcessor>(*module,desc->id);
+    if(!state.empty())p->loadState(state);
+    return p;
+}
+}
+#else
 #ifdef _WIN32
 int wmain(int argc,wchar_t** argv)
 #else
@@ -490,3 +506,5 @@ int main(int argc,char** argv)
         opa::emitOfflineMeasurement(p,mode=="--linear-clap",opa::parseSettings(options),imdProgress);
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
+
+#endif // OPA_CLAP_CHAIN_LIBRARY
