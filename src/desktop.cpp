@@ -71,6 +71,68 @@ String field(const String& s,const String& key) {
         if(line.startsWith(key+"="))return line.fromFirstOccurrenceOf("=",false,false).trim();
     return {};
 }
+class ValidationPanel final:public Component{
+    Label summary,notice;
+    TextEditor report;
+    TextButton exportReport{"Export CSV"};
+    String csv;
+    std::unique_ptr<FileChooser> chooser;
+public:
+    ValidationPanel(const Result& result){
+        for(auto* c:std::initializer_list<Component*>{&summary,&notice,&report,&exportReport})addAndMakeVisible(c);
+        summary.setColour(Label::textColourId,ink);summary.setFont(19.f);
+        notice.setColour(Label::textColourId,muted);notice.setText("Built-in mathematical references only - not commercial plugin or hardware certification.",dontSendNotification);
+        report.setMultiLine(true,false);report.setReadOnly(true);report.setScrollbarsShown(true);
+        report.setColour(TextEditor::backgroundColourId,panel);report.setColour(TextEditor::textColourId,ink);
+        String rows;int count=0,passed=0;
+        auto header=field(result.output,"validation_header");
+        auto expected=field(result.output,"validation_total").getIntValue();
+        for(auto& line:StringArray::fromLines(result.output)){
+            if(!line.startsWith("validation_row="))continue;
+            auto row=line.fromFirstOccurrenceOf("=",false,false);
+            auto cells=StringArray::fromTokens(row,",","\"");
+            if(cells.size()!=11)continue;
+            ++count;if(cells[9]=="PASS")++passed;
+            csv+=row+"\n";
+            rows+=cells[9]+" | "+cells[1].unquoted()+" | "+String(cells[2].getDoubleValue(),0)+" Hz / "+cells[3]+" samples\n";
+            if(cells[9]=="ERROR")rows+="  "+cells[10].unquoted()+"\n";
+            else rows+="  Expected "+cells[5]+"  measured "+cells[6]+"  tolerance "+cells[8]+" "+cells[4].unquoted()+"\n";
+        }
+        bool complete=field(result.output,"validation_end")=="1"&&header.isNotEmpty()&&expected>0&&count==expected&&passed==field(result.output,"validation_passed").getIntValue();
+        if(!complete){csv.clear();summary.setText("Validation report incomplete (worker status "+String(result.code)+")",dontSendNotification);report.setText(result.output,false);}
+        else {
+            csv=header+"\n"+csv;
+            summary.setText(String(passed)+" / "+String(count)+" checks passed"+(passed==count&&result.code==0?" - PASS":" - REVIEW REQUIRED"),dontSendNotification);
+            report.setText(rows,false);
+        }
+        exportReport.setEnabled(csv.isNotEmpty());
+        exportReport.onClick=[this]{
+            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.27.csv"),"*.csv");
+            chooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
+                [safe=Component::SafePointer<ValidationPanel>(this)](const FileChooser& fc){
+                    if(auto* self=safe.getComponent()){
+                        auto f=fc.getResult();if(f==File{})return;
+                        if(!f.hasFileExtension("csv"))f=f.withFileExtension("csv");
+                        self->notice.setText(f.replaceWithText(String::charToString(0xfeff)+self->csv,false,false,"\r\n")?"Validation report saved":"Validation export failed",dontSendNotification);
+                    }
+                });
+        };
+    }
+    void paint(Graphics& g)override{g.fillAll(bg);}
+    void resized()override{
+        auto r=getLocalBounds().reduced(12);summary.setBounds(r.removeFromTop(32));notice.setBounds(r.removeFromTop(28));
+        auto bottom=r.removeFromBottom(36);exportReport.setBounds(bottom.removeFromRight(140).reduced(2));
+        report.setBounds(r.reduced(0,4));
+    }
+};
+class ValidationWindow final:public DocumentWindow{
+public:
+    explicit ValidationWindow(const Result& result):DocumentWindow("Validation Lab",bg,DocumentWindow::closeButton){
+        setUsingNativeTitleBar(true);setContentOwned(new ValidationPanel(result),true);
+        setResizable(true,false);setResizeLimits(560,360,1600,1200);centreWithSize(850,540);setVisible(true);
+    }
+    void closeButtonPressed()override{setVisible(false);}
+};
 String formatHz(double hz){
     if(!std::isfinite(hz)||hz<=0)return noValue;
     const bool kilo=hz>=1000;
@@ -371,7 +433,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     TextButton editPlugin{"Open plugin UI"},applyParam{"Apply value"},resetSettings{"Reset settings"},closeEditor{"Close plugin UI"},genericParams{"CLAP params"};
     ToggleButton autoRefresh{"Auto refresh"},driveMeters{"Drive meters"},showMeasureEditors{"Show measurement editors"};
     TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"},openLogs{"Logs"};
-    TextButton hardwareButton{"Hardware capture"};
+    TextButton hardwareButton{"Hardware capture"},validationButton{"Validation Lab"};
+    std::unique_ptr<ValidationWindow> validationWindow;
     std::unique_ptr<opa::HardwareWindow> hardwareWindow;
     TextButton chainsButton{"Chains"},addStage{"Add selected"},bypassStage{"Bypass"},removeStage{"Remove"},compareChains{"Measure chains"},editStage{"Edit selected stage"};
     ComboBox chainChoice,stageChoice;
@@ -442,7 +505,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.26 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.27 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -710,7 +773,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!chains[0].empty())measureChain(0,!chains[1].empty());else measureChain(1,false);
     }
     void setBusy(bool b) {
-        bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||(libraryEditorReady()&&!sessionPending));showMeasureEditors.setEnabled(!b); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
+        bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||(libraryEditorReady()&&!sessionPending));showMeasureEditors.setEnabled(!b);validationButton.setEnabled(!b); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing&&!sessionPending));search.setEnabled(!b||(libraryEditorReady()&&!sessionPending));types.setEnabled(!b&&types.getNumItems()>1);
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing&&!stageEditing));
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
@@ -1506,11 +1569,11 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&hardwareButton,&cancelWork})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&hardwareButton,&validationButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.26  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.27  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1550,6 +1613,15 @@ public:
         stageChoice.setTextWhenNothingSelected("No stages");chainSummary.setColour(Label::textColourId,muted);
         chainChoice.onChange=[this]{refreshChain();};stageChoice.onChange=[this]{refreshChain();};
         cancelWork.onClick=[this]{cancelMeasurement();};cancelWork.setEnabled(false);cancelWork.setTooltip("Stops the isolated worker. Unsaved editor changes may be lost.");
+        validationButton.setTooltip("Run mathematical reference checks. Close any plugin editor before running.");
+        validationButton.onClick=[this]{
+            if(busy)return;
+            launch("Running Validation Lab...",supervised("opa",{"--validate"},120000),125000,[this](Result r){
+                auto total=field(r.output,"validation_total"),passed=field(r.output,"validation_passed");
+                status.setText(field(r.output,"validation_end")=="1"?"Validation Lab: "+passed+" / "+total+" passed":"Validation Lab incomplete - see report",dontSendNotification);
+                validationWindow=std::make_unique<ValidationWindow>(r);
+            });
+        };
         hardwareButton.onClick=[this]{if(!hardwareWindow||!hardwareWindow->isVisible())hardwareWindow=std::make_unique<opa::HardwareWindow>();else hardwareWindow->toFront(true);};
         chainsButton.onClick=[this]{chainsOpen=!chainsOpen;chainsButton.setToggleState(chainsOpen,dontSendNotification);refreshChain();refreshLayout();setBusy(busy);};
         addStage.onClick=[this]{addChainStage();};bypassStage.onClick=[this]{changeStage(false);};removeStage.onClick=[this]{changeStage(true);};
@@ -1823,7 +1895,7 @@ public:
     void mouseDown(const MouseEvent& e) override{
         auto* c=e.eventComponent;
         // Log analyzer controls, never text contents or clicks in other applications.
-        for(auto* target:{&discover,&browse,&advanced,&chainsButton,&hardwareButton,&measure,&cancelWork,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&exportCsv,&editPlugin,&closeEditor,&openLogs}){
+        for(auto* target:{&discover,&browse,&advanced,&chainsButton,&hardwareButton,&validationButton,&measure,&cancelWork,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&exportCsv,&editPlugin,&closeEditor,&openLogs}){
             if(c==target||(c&&target->isParentOf(c))){uiTrace("CLICK",target->getButtonText());return;}
         }
         if(c==&list||(c&&list.isParentOf(c)))uiTrace("CLICK","Plugin library");
@@ -1835,7 +1907,7 @@ public:
         else if(c==&list||(c&&list.isParentOf(c)))uiTrace("RELEASE","Plugin library");
     }
     ~MainView() override {
-        removeMouseListener(this);hardwareWindow.reset();diagnostic("STOP","Application closing");stopTimer();if(busy&&workerCancel!=File{})workerCancel.replaceWithText("cancel\n");
+        removeMouseListener(this);validationWindow.reset();hardwareWindow.reset();diagnostic("STOP","Application closing");stopTimer();if(busy&&workerCancel!=File{})workerCancel.replaceWithText("cancel\n");
         presetChooser.reset();exportChooser.reset();chooser.reset();
         if(worker.joinable())worker.join();
         stateDirectory.deleteRecursively();
@@ -1866,7 +1938,7 @@ public:
         heading.setBounds(left.removeFromTop(24));
         auto buttons=left.removeFromTop(32);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         search.setBounds(left.removeFromTop(32).reduced(2));
-        chainsButton.setBounds(left.removeFromTop(30).reduced(2));hardwareButton.setBounds(left.removeFromTop(30).reduced(2));
+        chainsButton.setBounds(left.removeFromTop(30).reduced(2));auto labs=left.removeFromTop(30);hardwareButton.setBounds(labs.removeFromLeft(labs.getWidth()/2).reduced(2));validationButton.setBounds(labs.reduced(2));
         if(chainsOpen){
             chainSummary.setBounds(left.removeFromTop(22).reduced(2));
             auto select=left.removeFromTop(30);chainChoice.setBounds(select.removeFromLeft(95).reduced(2));addStage.setBounds(select.reduced(2));
@@ -2061,7 +2133,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.26";}
+    const String getApplicationVersion()override{return "0.1.27";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());

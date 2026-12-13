@@ -10,7 +10,7 @@ int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--validate"){
         auto rows=opa::runValidationLab();
         opa::writeValidationReport(std::cout,rows);
-        return !rows.empty()&&std::all_of(rows.begin(),rows.end(),[](auto& r){return r.passed();})?0:1;
+        return rows.size()==152&&std::all_of(rows.begin(),rows.end(),[](auto& r){return r.passed();})?0:1;
     }
     constexpr std::size_t n=65536, bin=1365;
     constexpr double rate=48000;
