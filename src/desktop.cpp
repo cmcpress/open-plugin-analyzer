@@ -113,7 +113,7 @@ public:
         }
         exportReport.setEnabled(csv.isNotEmpty());
         exportReport.onClick=[this]{
-            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.29.csv"),"*.csv");
+            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.30.csv"),"*.csv");
             chooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
                 [safe=Component::SafePointer<ValidationPanel>(this)](const FileChooser& fc){
                     if(auto* self=safe.getComponent()){
@@ -151,6 +151,9 @@ class ResponsePlot final:public Component {
     struct Trace{String name;std::vector<PlotPoint> points;};
     std::vector<PlotPoint> data;
     std::vector<Trace> overlays;
+    std::vector<Trace> comparison;
+    bool stereoScale=false;
+    std::vector<Colour> comparisonColours;
     static Colour traceColour(std::size_t i){const Colour colours[]={Colour(0xffe9ad65),Colour(0xff99aaff),Colour(0xffe08cb3),Colour(0xffb7ce78),Colour(0xff73b6e5)};return colours[i%5];}
     int mode=0;
     double cursorHz=0;
@@ -162,8 +165,16 @@ class ResponsePlot final:public Component {
     double maxHz()const{return std::pow(10.,high);}
     double value(const PlotPoint& p)const{return mode==0?p.db:mode==1?p.phase:p.unwrapped;}
 public:
-    void setData(std::vector<PlotPoint> p){data=std::move(p);cursorHz=0;repaint();}
-    void clear(){data.clear();cursorHz=0;repaint();}
+    void setData(std::vector<PlotPoint> p){comparison.clear();comparisonColours.clear();data=std::move(p);cursorHz=0;repaint();}
+    void setStereoScale(bool on){stereoScale=on;repaint();}
+    void setComparison(String first,std::vector<PlotPoint> a,bool showA,String second,std::vector<PlotPoint> b,bool showB){
+        comparison.clear();comparisonColours.clear();data.clear();cursorHz=0;
+        if(showA){data=a;comparison.push_back({first,std::move(a)});comparisonColours.push_back(accent);}
+        if(showB){if(data.empty())data=b;comparison.push_back({second,std::move(b)});comparisonColours.push_back(traceColour(0));}
+        repaint();
+    }
+    std::size_t comparisonCount()const{return comparison.size();}
+    void clear(){data.clear();comparison.clear();comparisonColours.clear();cursorHz=0;repaint();}
     bool hasData()const{return !data.empty();}
     double magnitudeSpan()const{if(data.empty())return 0;auto limits=std::minmax_element(data.begin(),data.end(),[](auto& a,auto& b){return a.db<b.db;});return limits.second->db-limits.first->db;}
     double heldMagnitudeSpan()const{if(overlays.empty()||overlays.front().points.empty())return 0;auto& points=overlays.front().points;auto limits=std::minmax_element(points.begin(),points.end(),[](auto& a,auto& b){return a.db<b.db;});return limits.second->db-limits.first->db;}
@@ -191,10 +202,10 @@ public:
     void mouseExit(const MouseEvent&)override{cursorHz=0;repaint();}
     void paint(Graphics& g)override{
         g.fillAll(panel);auto r=plotBounds();if(r.getWidth()<20||r.getHeight()<20)return;
-        double lo=mode==0?-24:-180,hi=mode==0?24:180;
+        double lo=mode==0?(stereoScale?-6:-24):-180,hi=mode==0?(stereoScale?6:24):180;
         if(mode!=1){
             auto bounds=[&](const std::vector<PlotPoint>& series){for(auto& p:series)if(p.hz>=minHz()&&p.hz<=maxHz()){lo=std::min(lo,value(p));hi=std::max(hi,value(p));}};
-            bounds(data);for(auto& trace:overlays)bounds(trace.points);
+            bounds(data);for(auto& trace:overlays)bounds(trace.points);for(auto& trace:comparison)bounds(trace.points);
             double step=mode==0?6:180;lo=std::floor(lo/step)*step;hi=std::ceil(hi/step)*step;
         }
         auto x=[&](double f){return r.getX()+r.getWidth()*static_cast<float>(std::log(f/minHz())/std::log(maxHz()/minHz()));};
@@ -220,8 +231,12 @@ public:
                     else line.lineTo(x(p.hz),y(v));previous=v;
                 }g.setColour(colour);g.strokePath(line,PathStrokeType(1.8f));
             };
-            for(std::size_t i=0;i<overlays.size();++i)draw(overlays[i].points,traceColour(i));draw(data,accent);
+            for(std::size_t i=0;i<overlays.size();++i)draw(overlays[i].points,traceColour(i));
+            if(comparison.empty())draw(data,accent);else for(std::size_t i=0;i<comparison.size();++i)draw(comparison[i].points,comparisonColours[i]);
             if(cursorHz>0){g.setColour(muted);g.drawVerticalLine(static_cast<int>(x(cursorHz)),r.getY(),r.getBottom());}
+        }
+        if(!comparison.empty()){
+            int yLabel=20;for(std::size_t i=0;i<comparison.size();++i){g.setColour(comparisonColours[i]);g.drawFittedText(comparison[i].name,r.toNearestInt().withY(yLabel).withHeight(14).removeFromRight(210),Justification::centredRight,1);yLabel+=15;}
         }
         if(!overlays.empty()){
             int yLabel=20;for(std::size_t i=0;i<overlays.size();++i){g.setColour(traceColour(i));g.drawFittedText(overlays[i].name,r.toNearestInt().withY(yLabel).withHeight(14).removeFromRight(210),Justification::centredRight,1);yLabel+=14;}
@@ -438,7 +453,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     ListBox list{"Plugins",this};
     TextButton editPlugin{"Open plugin UI"},applyParam{"Apply value"},resetSettings{"Reset settings"},closeEditor{"Close plugin UI"},genericParams{"CLAP params"};
     ToggleButton autoRefresh{"Auto refresh"},driveMeters{"Drive meters"},showMeasureEditors{"Show measurement editors"};
-    ComboBox stereoPath;
+    ComboBox stereoPath,stereoMethod;
+    ToggleButton stereoFirst{"First"},stereoSecond{"Second"};
+    static String stereoName(int id){const char* names[]={"Left (L -> L)","Right -> Left","Left -> Right","Right (R -> R)","Mid (M -> M)","Side -> Mid","Mid -> Side","Side (S -> S)"};return names[id];}
     std::array<std::vector<PlotPoint>,8> stereoPoints;
     TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"},openLogs{"Logs"};
     TextButton hardwareButton{"Hardware capture"},validationButton{"Validation Lab"};
@@ -513,7 +530,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.29 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.30 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -806,7 +823,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(chainsOpen&&linear()&&!sessionRunning){measure.setButtonText("Measure chains");measure.setEnabled(!b&&(!chains[0].empty()||!chains[1].empty()));}
         else measure.setButtonText(analysis.getSelectedId()==8?"Null test":"Measure plugin");
         if(analysis.getSelectedId()==8){measure.setEnabled(!b&&(!chains[0].empty()||!chains[1].empty()));reference.setEnabled(false);}
-        linearMethod.setEnabled(!b||(libraryEditorReady()&&!sessionPending));
+        linearMethod.setEnabled(!b||(libraryEditorReady()&&!sessionPending));stereoMethod.setEnabled(!b||(libraryEditorReady()&&!sessionPending));
         nullSignal.setEnabled(!b);nullDuration.setEnabled(!b);nullImport.setEnabled(!b);nullAlign.setEnabled(!b);nullMatch.setEnabled(!b);nullRepeat.setEnabled(!b);nullExport.setEnabled(!b&&nullResult.has_value()&&valid);
         if(changed)uiTrace("BUSY CHANGE");
     }
@@ -916,16 +933,21 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         plot.setData(std::move(points));recordResult(r.output);status.setText(editorFailure.isEmpty()?(method=="broadband"?"Live broadband":method=="stepped_sine"?"Stepped sine":"Impulse")+String(" complete | span ")+String(spanDb,2)+" dB":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
     }
     void showStereoPath(){
-        auto id=stereoPath.getSelectedId()-1;
-        if(id<0||id>=8)return;
-        auto points=stereoPoints[static_cast<std::size_t>(id)];
-        if(phaseView.getSelectedId()!=1)points.erase(std::remove_if(points.begin(),points.end(),[](const auto& p){return p.db<=-240.;}),points.end());
-        plot.setData(std::move(points));
-        auto& allPoints=stereoPoints[static_cast<std::size_t>(id)];
-        if(!allPoints.empty()){
-            auto it=std::min_element(allPoints.begin(),allPoints.end(),[](auto& a,auto& b){return std::abs(a.hz-1000)<std::abs(b.hz-1000);});
-            gain=String(it->db,2)+" dB";
-        }
+        const int selected=stereoPath.getSelectedId();
+        int a=selected-1,b=-1;
+        if(selected==9){a=0;b=3;}else if(selected==10){a=4;b=7;}else if(selected==11){a=1;b=2;}else if(selected==12){a=5;b=6;}
+        if(a<0||a>=8)return;
+        stereoFirst.setVisible(b>=0);stereoSecond.setVisible(b>=0);
+        stereoFirst.setButtonText(stereoName(a));if(b>=0)stereoSecond.setButtonText(stereoName(b));
+        auto pointsFor=[&](int id){
+            auto points=stereoPoints[static_cast<std::size_t>(id)];
+            if(phaseView.getSelectedId()!=1)points.erase(std::remove_if(points.begin(),points.end(),[](const auto& p){return p.db<=-240.;}),points.end());
+            return points;
+        };
+        if(b<0)plot.setData(pointsFor(a));
+        else plot.setComparison(stereoName(a),pointsFor(a),stereoFirst.getToggleState(),stereoName(b),pointsFor(b),stereoSecond.getToggleState());
+        auto gainAt=[&](int id){auto& points=stereoPoints[static_cast<std::size_t>(id)];if(points.empty())return String("--");auto it=std::min_element(points.begin(),points.end(),[](auto& x,auto& y){return std::abs(x.hz-1000)<std::abs(y.hz-1000);});return String(it->db,2)+" dB";};
+        if(valid){gain=b<0?gainAt(a):gainAt(a)+" / "+gainAt(b);diagnostic("STEREO VIEW",stereoPath.getText()+" | 1 kHz "+gain);}
         repaint();
     }
     void handleStereo(Result r){
@@ -951,8 +973,15 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         thd=thdn="N/A";valid=true;measurementMeta["stereo_path_order"]="L->L,R->L,L->R,R->R,M->M,S->M,M->S,S->S";
         String counts;for(auto& path:stereoPoints)counts+=" "+String(static_cast<int>(path.size()));
         diagnostic("STEREO RESULT","bytes="+String(r.output.getNumBytesAsUTF8())+" | path counts:"+counts);
-        recordResult(r.output);showStereoPath();log.setText("Signed impulse transfer matrix; phase below -240 dB is undefined. M/S paths derived from linear matrix.",false);
-        status.setText("Stereo complete - select L/R or M/S path",dontSendNotification);repaint();
+                auto method=field(r.output,"stereo_method");measurementMeta["stereo_method"]=method.toStdString();
+        for(int id=0;id<8;++id){
+            const auto& points=stereoPoints[static_cast<std::size_t>(id)];
+            String detail=stereoName(id);
+            for(double hz:{100.,1000.,10000.}){auto it=std::min_element(points.begin(),points.end(),[&](auto& a,auto& b){return std::abs(a.hz-hz)<std::abs(b.hz-hz);});detail+=" | "+String(hz,0)+" Hz: "+String(it->db,3)+" dB";}
+            diagnostic("STEREO PATH",detail);
+        }
+        recordResult(r.output);showStereoPath();log.setText(method=="direct_broadband"?"Direct broadband L/R and M/S excitation; peak per driven physical channel. Nonlinear responses are stimulus-dependent.":"Signed impulse transfer matrix; M/S paths derived from linear matrix. Phase below -240 dB is undefined.",false);
+        status.setText(method=="direct_broadband"?"Stereo broadband complete":"Stereo impulse complete",dontSendNotification);repaint();
     }
     void updateView(){
         bool nullMode=analysis.getSelectedId()==8,imdMode=analysis.getSelectedId()==9,stereoMode=analysis.getSelectedId()==10;
@@ -981,7 +1010,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         imdSpacing.setVisible(freqSweep&&strategy==5);imdSpacingLabel.setVisible(freqSweep&&strategy==5);
         imdStep.setVisible(imdMode&&(imdRun.getSelectedId()==2||imdRun.getSelectedId()==4));
         for(auto* c:std::initializer_list<Component*>{&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport})c->setVisible(nullMode);
-        plot.setVisible(lin||stereoMode);tonePlot.setVisible(!lin&&!stereoMode);phaseView.setVisible(lin||stereoMode);linearMethod.setVisible(lin);stereoPath.setVisible(stereoMode);
+        plot.setVisible(lin||stereoMode);tonePlot.setVisible(!lin&&!stereoMode);phaseView.setVisible(lin||stereoMode);linearMethod.setVisible(lin);stereoPath.setVisible(stereoMode);stereoMethod.setVisible(stereoMode);plot.setStereoScale(stereoMode);stereoFirst.setVisible(stereoMode&&stereoPath.getSelectedId()>=9);stereoSecond.setVisible(stereoMode&&stereoPath.getSelectedId()>=9);
         analysis.setVisible(false);types.setVisible(types.getNumItems()>1);
         for(auto* c:std::initializer_list<Component*>{&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage})c->setVisible(chainsOpen);
         inspect.setVisible(advancedOpen);reference.setVisible(advancedOpen);showMeasureEditors.setVisible(advancedOpen);
@@ -989,7 +1018,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         genericParams.setVisible(advancedOpen&&clap());paramChoice.setVisible(advancedOpen&&clap());paramValue.setVisible(advancedOpen&&clap());applyParam.setVisible(advancedOpen&&clap());
         resetSettings.setVisible(advancedOpen);rate.setVisible(true);level.setVisible(true);
         block.setVisible(advancedOpen);fftSize.setVisible(advancedOpen);toneFrequency.setVisible((!lin&&!dyn&&!hammer&&!perf&&!imdMode)||advancedOpen);
-        hold.setVisible(lin);clearHold.setVisible(lin);zoom.setVisible(lin);
+        hold.setVisible(lin);clearHold.setVisible(lin);zoom.setVisible(lin||stereoMode);
         toneView.setVisible(!stereoMode&&!lin&&!sweep&&!dyn&&!alias&&!hammer&&!perf&&!nullMode&&!imdMode);
         dynamicsView.setVisible(dyn);stepHigh.setVisible(dyn);stepDuration.setVisible(dyn);
         tonePlot.setMode(imdMode?(imdView.getSelectedId()==1?0:imdView.getSelectedId()==2?12:imdView.getSelectedId()==3?13:imdView.getSelectedId()==4?14:imdView.getSelectedId()+10):nullMode?11:perf?10:hammer?9:alias?8:dyn?4+dynamicsView.getSelectedId():sweep?4:toneView.getSelectedId()-1);
@@ -1134,7 +1163,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(mode==5)args.add("aliasing");
         if(mode==6)args.add("hammerstein");
         if(mode==7)args.add("performance");
-        if(mode==10)args.add("stereo");
+        if(mode==10)args.add(stereoMethod.getSelectedId()==1?"stereo-broadband":"stereo");
         if(mode==9){appendImd(args);imdProgressSeen=imdRendered=0;imdLastPaint=softCancelAt=0;imdProgressData.clear();sessionDir.getChildFile("stop-measurement").deleteFile();imdLastProgress=Time::getMillisecondCounterHiRes();
             for(int i=1;i<=1000;++i)sessionDir.getChildFile("imd-progress-"+String(i)).deleteFile();
             clearResult();
@@ -1234,7 +1263,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 }
                 if(now-imdLastProgress>30000||now-lastRequest>(imdRun.getSelectedId()==4?540000:180000)){cancelActive("IMD sweep timed out");return;}
             }
-            double limit=sessionMode==9?(imdRun.getSelectedId()==1?30000:imdRun.getSelectedId()==4?540000:180000):sessionMode==4?300000:sessionMode==3||sessionMode==6||sessionMode==2&&linearMethod.getSelectedId()==1?120000:30000;
+            double limit=sessionMode==9?(imdRun.getSelectedId()==1?30000:imdRun.getSelectedId()==4?540000:180000):sessionMode==4?300000:sessionMode==3||sessionMode==6||sessionMode==10||sessionMode==2&&linearMethod.getSelectedId()==1?120000:30000;
             if(now-lastRequest>limit){cancelActive("Measurement timed out");return;}
             if(sessionMode==9&&now-lastRequest>1000&&imdProgressSeen==0&&softCancelAt==0)status.setText("IMD running ("+String((now-lastRequest)/1000.,1)+" s) - Cancel if needed",dontSendNotification);
         }
@@ -1359,7 +1388,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         bool sweep=analysis.getSelectedId()==3,dyn=analysis.getSelectedId()==4;
         if(sweep)args.add("sweep");
         if(analysis.getSelectedId()==5)args.add("aliasing");
-        auto advancedMode=analysis.getSelectedId();if(advancedMode==6)args.add("hammerstein");if(advancedMode==7)args.add("performance");if(advancedMode==9)appendImd(args);if(advancedMode==10)args.add("stereo");
+        auto advancedMode=analysis.getSelectedId();if(advancedMode==6)args.add("hammerstein");if(advancedMode==7)args.add("performance");if(advancedMode==9)appendImd(args);if(advancedMode==10)args.add(stereoMethod.getSelectedId()==1?"stereo-broadband":"stereo");
         if(dyn){
             args.add("dynamics");args.add("-36");args.add(String(stepHigh.getSelectedId()-101));
             auto seconds=stepDuration.getSelectedId();args.add(String(seconds));args.add(String(seconds));args.add(String(seconds*2));
@@ -1372,7 +1401,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             offlineImdSeen=imdRendered=-1;offlineImdSnapshot.clear();offlineImdFinalAt=imdLastPaint=0;offlineImdProgressAt=Time::getMillisecondCounterHiRes();
             args.add("--imd-progress-dir");args.add(offlineImdDir.getFullPathName());
         }
-        int timeout=dyn?300000:advancedMode==9&&imdRun.getSelectedId()!=1?(imdRun.getSelectedId()==4?540000:180000):sweep||advancedMode==6||(isLinear&&linearMethod.getSelectedId()==1)?120000:30000;
+        int timeout=dyn?300000:advancedMode==9&&imdRun.getSelectedId()!=1?(imdRun.getSelectedId()==4?540000:180000):sweep||advancedMode==6||advancedMode==10||(isLinear&&linearMethod.getSelectedId()==1)?120000:30000;
         launch("Measuring in isolated worker...",supervised(ref?"opa_probe":tool(),args,timeout),timeout+5000,
             [this,isLinear,sweep,dyn,advancedMode](Result r){
                 if(isLinear)handleResponse(std::move(r));
@@ -1619,11 +1648,11 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&stereoPath,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&hardwareButton,&validationButton,&cancelWork})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&hardwareButton,&validationButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.29  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.30  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1728,8 +1757,14 @@ public:
         linearMethod.onChange=[this]{clearResult();plot.clearHold();if(libraryEditorReady()){setBusy(busy);requestSession();}else status.setText("Method changed - click Measure",dontSendNotification);};
         phaseView.addItem("Magnitude",1);phaseView.addItem("Wrapped phase",2);phaseView.addItem("Unwrapped phase",3);phaseView.setSelectedId(1);
         phaseView.onChange=[this]{plot.setMode(phaseView.getSelectedId()-1);if(analysis.getSelectedId()==10)showStereoPath();};
-        int pathId=1;for(auto* name:{"L -> L","R -> L","L -> R","R -> R","M -> M","S -> M","M -> S","S -> S"})stereoPath.addItem(name,pathId++);
-        stereoPath.setSelectedId(1,dontSendNotification);stereoPath.onChange=[this]{if(analysis.getSelectedId()==10)showStereoPath();};
+        stereoPath.addItem("L/R responses",9);stereoPath.addItem("M/S responses",10);stereoPath.addItem("L/R crosstalk",11);stereoPath.addItem("M/S leakage",12);stereoPath.addSeparator();
+        for(int id=0;id<8;++id)stereoPath.addItem(stereoName(id),id+1);
+        stereoPath.setSelectedId(10,dontSendNotification);stereoPath.onChange=[this]{if(analysis.getSelectedId()==10){stereoFirst.setToggleState(true,dontSendNotification);stereoSecond.setToggleState(true,dontSendNotification);showStereoPath();}};
+        stereoFirst.setToggleState(true,dontSendNotification);stereoSecond.setToggleState(true,dontSendNotification);
+        stereoFirst.onClick=stereoSecond.onClick=[this]{showStereoPath();};
+        stereoMethod.addItem("Direct broadband",1);stereoMethod.addItem("Signed impulse",2);stereoMethod.setSelectedId(1,dontSendNotification);
+        stereoMethod.setTooltip("Broadband directly excites L, R, Mid and Side in separate runs. Impulse derives M/S from the L/R matrix.");
+        stereoMethod.onChange=[this]{clearResult();status.setText("Stereo method changed - click Measure",dontSendNotification);};
         for(int v:{20,50,100,200,500,1000,2000,5000,10000,15000,20000})toneFrequency.addItem(formatHz(v)+" tone",v);
         toneFrequency.setSelectedId(1000);
         toneView.addItem("Spectrum",1);toneView.addItem("Harmonics",2);toneView.addItem("Oscilloscope",3);toneView.addItem("Transfer XY",4);
@@ -1915,6 +1950,11 @@ public:
             stereoPath.setSelectedId(static_cast<int>(id+1),dontSendNotification);showStereoPath();
             if(!plot.hasData())return false;
         }
+        stereoPath.setSelectedId(10,dontSendNotification);showStereoPath();
+        if(plot.comparisonCount()!=2||!plot.hasData())return false;
+        stereoFirst.setToggleState(false,dontSendNotification);showStereoPath();
+        if(plot.comparisonCount()!=1||!plot.hasData())return false;
+        stereoFirst.setToggleState(true,dontSendNotification);showStereoPath();
         return !createComponentSnapshot(getLocalBounds()).isNull();
     }
     bool smokeAdvanced(Result r,int mode){
@@ -2037,7 +2077,11 @@ public:
         auto display=r.removeFromTop(32);
         toneView.setBounds(display.withWidth(155).reduced(2));dynamicsView.setBounds(display.withWidth(155).reduced(2));
         stepHigh.setBounds(display.withTrimmedLeft(155).withWidth(125).reduced(2));stepDuration.setBounds(display.withTrimmedLeft(280).withWidth(100).reduced(2));
-        phaseView.setBounds(display.removeFromLeft(150).reduced(2));stereoPath.setBounds(display.withWidth(136).reduced(2));linearMethod.setBounds(display.removeFromLeft(136).reduced(2));hold.setBounds(display.removeFromLeft(85).reduced(2));clearHold.setBounds(display.removeFromLeft(85).reduced(2));zoom.setBounds(display.removeFromLeft(70).reduced(2));
+        phaseView.setBounds(display.removeFromLeft(150).reduced(2));
+        if(analysis.getSelectedId()==10){
+            stereoPath.setBounds(display.removeFromLeft(165).reduced(2));stereoMethod.setBounds(display.removeFromLeft(155).reduced(2));zoom.setBounds(display.removeFromLeft(65).reduced(2));
+            auto toggles=r.removeFromTop(26);stereoFirst.setBounds(toggles.removeFromLeft(175).reduced(2));stereoSecond.setBounds(toggles.removeFromLeft(175).reduced(2));
+        }else{linearMethod.setBounds(display.removeFromLeft(136).reduced(2));hold.setBounds(display.removeFromLeft(85).reduced(2));clearHold.setBounds(display.removeFromLeft(85).reduced(2));zoom.setBounds(display.removeFromLeft(70).reduced(2));}
         if(analysis.getSelectedId()==9){
             auto first=r.removeFromTop(32);
             imdRun.setBounds(first.removeFromLeft(180).reduced(2));
@@ -2200,14 +2244,14 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.29";}
+    const String getApplicationVersion()override{return "0.1.30";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
-             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000))||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","1000","hammerstein"},15000),20000),6)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","performance"},15000),20000),7)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","imd","60","7000","4"},15000),20000),9)||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo"},15000),20000)))setApplicationReturnValue(1);}
+             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000))||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","1000","hammerstein"},15000),20000),6)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","performance"},15000),20000),7)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","imd","60","7000","4"},15000),20000),9)||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo"},15000),20000))||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo-broadband"},15000),20000)))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();

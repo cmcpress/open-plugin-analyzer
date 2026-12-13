@@ -11,3 +11,5 @@ Stereo matrix rows represent output, columns input. Index 0 LL, 1 LR (R->L), 2 R
 Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Release; cmake --build build --parallel; ctest --test-dir build --output-on-failure. CI also builds plugin adapters and packaged desktop.
 
 0.1.29: user log for CrushStation showed exit 0 and stereo data but desktop rejection. Root cause: 1 MiB offline transport cap. Raised to 16 MiB, reject incomplete reads, log path counts, add end-to-end default FFT stereo desktop smoke test. Await CI and Windows user verification.
+
+0.1.30: paired L/R and M/S views, crosstalk/leakage pairs, direct periodic broadband excitation of four input configurations, per-trace visibility, method metadata, numerical per-path diagnostics. Tests cover distinct Mid/Side filtering and nonlinear direct excitation, desktop paired display and both worker methods. Commercial plugin validation remains pending.

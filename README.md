@@ -201,3 +201,6 @@ CLI: `opa_probe --vst3 PATH 0 48000 512 65536 -18 1000 stereo` or `opa_clap_prob
 
 ### Stereo desktop transport fix (0.1.29)
 The previous 1 MiB offline worker-output cap truncated default stereo matrices before the end marker. The desktop now permits up to 16 MiB (matching the live mailbox), explicitly rejects oversized/incomplete reads, omits large stereo rows from diagnostic logs and reports path counts and response size. The desktop smoke test exercises an actual default 65536-point stereo worker response larger than 1 MiB, all eight paths and CSV export availability.
+
+### Stereo paired views and direct broadband (0.1.30)
+Stereo defaults to direct broadband and the M/S responses view. Choose L/R responses, M/S responses, L/R crosstalk, M/S leakage or any individual path. Paired traces have separate visibility toggles. Direct broadband independently drives L only, R only, L=R and L=-R, measures both outputs, and decodes M/S directly; peak is per driven physical channel. FFT setting controls the period; two settling periods plus reported latency precede capture. Nonlinear/time-varying responses are stimulus-dependent, not a single linear transfer matrix. Signed impulse remains available for linear matrix measurements. CSV includes the method; logs include path values near 100 Hz, 1 kHz and 10 kHz.

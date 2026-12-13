@@ -14,7 +14,7 @@
 #include <locale>
 #include <optional>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool stereo=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
     if(args.size()<4||(args.size()>6&&args.size()!=11&&args.size()!=9&&args.size()!=15))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
@@ -32,9 +32,10 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
     auto hz=args.size()>=5?number(args[4]):1000;
     if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
-    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo")throw std::invalid_argument("Unknown measurement option");
+    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo"&&args[5]!="stereo-broadband")throw std::invalid_argument("Unknown measurement option");
     ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
-    s.stereo=args.size()>=6&&args[5]=="stereo";
+    s.stereoBroadband=args.size()>=6&&args[5]=="stereo-broadband";
+    s.stereo=s.stereoBroadband||(args.size()>=6&&args[5]=="stereo");
     s.sweep=args.size()>=6&&args[5]=="sweep";s.dynamics=args.size()>=6&&args[5]=="dynamics";
     s.aliasing=args.size()>=6&&args[5]=="aliasing";
     s.performance=args.size()>=6&&args[5]=="performance";s.hammerstein=args.size()>=6&&args[5]=="hammerstein";s.steady=args.size()>=6&&args[5]=="steady";s.broadband=args.size()>=6&&args[5]=="broadband";
@@ -201,8 +202,8 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
     out<<std::fixed<<std::setprecision(8);
     if(s.stereo){
         if(linear)throw std::invalid_argument("Stereo is an independent measurement mode");
-        auto result=measureStereoResponse(p,s.spec,s.peak,s.fftSize);
-        out<<std::scientific<<std::setprecision(12)<<"stereo_version=1\nlatency_samples="<<result.latencySamples<<"\nsample_rate="<<s.spec.sampleRate<<"\n";
+        auto result=s.stereoBroadband?measureStereoBroadband(p,s.spec,s.peak,s.fftSize):measureStereoResponse(p,s.spec,s.peak,s.fftSize);
+        out<<std::scientific<<std::setprecision(12)<<"stereo_version=1\nstereo_method="<<(s.stereoBroadband?"direct_broadband":"signed_impulse")<<"\nlatency_samples="<<result.latencySamples<<"\nsample_rate="<<s.spec.sampleRate<<"\n";
         const auto step=s.spec.sampleRate/s.fftSize,upper=std::min(20000.,s.spec.sampleRate/2),lower=std::max(step,20.);
         for(unsigned path=0;path<8;++path){
             std::vector<double> unwrapped(result.paths[path].size());

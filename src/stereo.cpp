@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <stdexcept>
+#include <numbers>
 namespace opa {
 StereoResponse measureStereoResponse(Processor& p,ProcessSpec s,double peak,std::size_t n){
     if(!std::isfinite(s.sampleRate)||s.sampleRate<8000||s.sampleRate>384000||
@@ -44,6 +45,62 @@ StereoResponse measureStereoResponse(Processor& p,ProcessSpec s,double peak,std:
         result.paths[6][k]=(a+b-c-d)*.5;
         result.paths[7][k]=(a-b-c+d)*.5;
         for(auto& path:result.paths)if(!std::isfinite(path[k].real())||!std::isfinite(path[k].imag()))throw std::runtime_error("Non-finite transfer function");
+    }
+    return result;
+}
+
+StereoResponse measureStereoBroadband(Processor& p,ProcessSpec s,double peak,std::size_t n){
+    if(!std::isfinite(s.sampleRate)||s.sampleRate<8000||s.sampleRate>384000||
+       !s.blockSize||s.blockSize>65536||!std::has_single_bit(n)||n<64||n>1048576||
+       !std::isfinite(peak)||peak<=0||peak>1)throw std::invalid_argument("Invalid stereo broadband settings");
+    p.prepare(s);
+    if(!p.supportsStereo())throw std::runtime_error("True stereo requires a matching stereo input/output layout");
+    StereoResponse result;result.sampleRate=s.sampleRate;result.latencySamples=p.latency();
+    if(result.latencySamples>s.sampleRate*10)throw std::runtime_error("Excessive stereo latency");
+    // Same low-crest-factor periodic excitation as the mono broadband measurement.
+    std::vector<double> re(n),im(n),signal(n);
+    for(std::size_t k=1;k<n/2;++k){
+        auto phase=std::numbers::pi*static_cast<double>(k)*(k-1)/(n/2);
+        re[k]=re[n-k]=std::cos(phase);im[k]=std::sin(phase);im[n-k]=-im[k];
+    }
+    re[n/2]=1.;
+    auto a=fft(re),b=fft(im);double max=0;
+    for(std::size_t i=0;i<n;++i){signal[i]=(a[i].real()+b[i].imag())/n;max=std::max(max,std::abs(signal[i]));}
+    if(max<=0)throw std::runtime_error("Empty stereo broadband excitation");
+    for(auto& x:signal)x*=peak/max;
+    auto in=fft(signal);
+    const auto settle=((result.latencySamples+n-1)/n+2)*n;
+    std::vector<double> l(s.blockSize),r(s.blockSize),left(n),right(n);
+    for(unsigned input=0;input<4;++input){
+        // L only, R only, identical L/R (Mid), opposite L/R (Side).
+        p.reset();
+        for(std::size_t offset=0;offset<settle+n;){
+            auto count=std::min(s.blockSize,settle+n-offset);
+            for(std::size_t j=0;j<count;++j){
+                auto x=signal[(offset+j)%n];
+                l[j]=input==1?0.:x;r[j]=input==0?0.:input==3?-x:x;
+            }
+            p.processStereo({l.data(),count},{r.data(),count});
+            for(std::size_t j=0;j<count;++j){
+                if(!std::isfinite(l[j])||!std::isfinite(r[j]))throw std::runtime_error("Non-finite stereo broadband output");
+                if(offset+j>=settle){
+                    auto k=offset+j-settle;
+                    left[k]=input<2?l[j]:(l[j]+r[j])*.5;
+                    right[k]=input<2?r[j]:(l[j]-r[j])*.5;
+                }
+            }
+            offset+=count;
+        }
+        if(p.latency()!=result.latencySamples)throw std::runtime_error("Plugin latency changed during stereo broadband measurement");
+        auto x=fft(left),y=fft(right);x.resize(n/2+1);y.resize(n/2+1);
+        x[0]=y[0]=0.;
+        for(std::size_t k=1;k<=n/2;++k){
+            if(std::abs(in[k])<1e-12)throw std::runtime_error("Insufficient stereo broadband input energy");
+            x[k]/=in[k];y[k]/=in[k];
+            if(!std::isfinite(x[k].real())||!std::isfinite(x[k].imag())||!std::isfinite(y[k].real())||!std::isfinite(y[k].imag()))throw std::runtime_error("Non-finite stereo broadband response");
+        }
+        auto index=input<2?input:input+2;
+        result.paths[index]=std::move(x);result.paths[index+2]=std::move(y);
     }
     return result;
 }
