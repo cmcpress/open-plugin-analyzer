@@ -27,9 +27,9 @@ with tempfile.TemporaryDirectory(prefix="opa-editor-") as tmp:
             raise RuntimeError("Timeout waiting for " + name)
         try:
             await_file("ready")
-            for mode_request in ("tone", "linear", *("linear broadband",)*12, "tone imd", "tone imd sweep", "tone imd pair map", "tone stereo", "tone stereo-broadband", "tone frequency-sweep", "tone spectrogram", "tone distortion-map", "tone"):
+            for mode_request in ("tone", "linear", *("linear broadband",)*12, "tone imd", "tone imd sweep", "tone imd pair map", "tone stereo", "tone stereo-broadband", "tone frequency-sweep", "tone spectrogram", "tone distortion-map", "tone scope", "tone"):
                 request = root / "request.tmp"
-                request.write_text(mode_request.split()[0] + " 48000 512 16384 -18 1000" + (" imd-pair-map 0 0 1 4 500 1000 3 10 5" if mode_request == "tone imd pair map" else " distortion-map 500 1000 3 -20 0 10 3" if mode_request == "tone distortion-map" else " spectrogram 20 20000 2 1024 4 3 1" if mode_request == "tone spectrogram" else " frequency-sweep 500 2000 6 2" if mode_request == "tone frequency-sweep" else " stereo-broadband" if mode_request == "tone stereo-broadband" else " stereo" if mode_request == "tone stereo" else " broadband" if "broadband" in mode_request else " imd-frequency-sweep 0 0 4 4 1000 2000 1 40 5" if mode_request == "tone imd sweep" else " imd 60 7000 4" if "imd" in mode_request else "") + "\n")
+                request.write_text(mode_request.split()[0] + " 48000 512 16384 -18 1000" + (" scope 2 4 3" if mode_request == "tone scope" else " imd-pair-map 0 0 1 4 500 1000 3 10 5" if mode_request == "tone imd pair map" else " distortion-map 500 1000 3 -20 0 10 3" if mode_request == "tone distortion-map" else " spectrogram 20 20000 2 1024 4 3 1" if mode_request == "tone spectrogram" else " frequency-sweep 500 2000 6 2" if mode_request == "tone frequency-sweep" else " stereo-broadband" if mode_request == "tone stereo-broadband" else " stereo" if mode_request == "tone stereo" else " broadband" if "broadband" in mode_request else " imd-frequency-sweep 0 0 4 4 1000 2000 1 40 5" if mode_request == "tone imd sweep" else " imd 60 7000 4" if "imd" in mode_request else "") + "\n")
                 request.rename(root / "request")
                 response = await_file("response")
                 data = response.read_text()
@@ -39,6 +39,12 @@ with tempfile.TemporaryDirectory(prefix="opa-editor-") as tmp:
                     gain = float(next(line.split("=")[1] for line in data.splitlines() if line.startswith("gain_db=")))
                     expected = -6.02059991 if mode == "--session-vst3" else -12.04119983
                     assert abs(gain - expected) < .001, gain
+                elif mode_request == "tone scope":
+                    assert "scope_end=1" in data and "scope_samples=192" in data
+                    rows = [line.split("=",1)[1].split(",") for line in data.splitlines() if line.startswith("scope_sample=")]
+                    assert len(rows) == 192
+                    expected = .5 if mode == "--session-vst3" else .25
+                    assert all(abs(float(row[3]) - expected * float(row[2])) < 1e-6 for row in rows)
                 elif mode_request == "tone distortion-map":
                     assert "distortion_map_end=1" in data
                     rows = [line.split("=", 1)[1].split(",") for line in data.splitlines() if line.startswith("distortion_map_cell=")]

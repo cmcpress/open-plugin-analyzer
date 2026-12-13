@@ -14,6 +14,7 @@
 #include "spectrogram_view.hpp"
 #include "distortion_map_view.hpp"
 #include "imd_pair_view.hpp"
+#include "scope_view.hpp"
 #include <fstream>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <string>
@@ -118,7 +119,7 @@ public:
         }
         exportReport.setEnabled(csv.isNotEmpty());
         exportReport.onClick=[this]{
-            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.34.csv"),"*.csv");
+            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.35.csv"),"*.csv");
             chooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
                 [safe=Component::SafePointer<ValidationPanel>(this)](const FileChooser& fc){
                     if(auto* self=safe.getComponent()){
@@ -548,6 +549,15 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     std::map<String,std::map<String,String>> overrides;
     File stateDirectory=File::getSpecialLocation(File::tempDirectory).getChildFile("opa-"+Uuid().toString());
     ComboBox linearMethod,types,analysis,rate,block,fftSize,level,phaseView,toneFrequency,toneView,dynamicsView,stepHigh,stepDuration;
+    ComboBox scopeShape,scopeCycles,scopeChannel;
+    Slider scopeDelay;
+    ToggleButton scopeInput{"Input"},scopeOutput{"Output"};
+    TextButton scopeReset{"Reset shift"};
+    opa::ScopeView scopePlot;
+    bool extendedScope()const{return analysis.getSelectedId()==1&&toneView.getSelectedId()>=5;}
+    void appendScope(StringArray& args)const{args.add("scope");args.add(String(scopeShape.getSelectedId()-1));args.add(String(scopeCycles.getSelectedId()));args.add(String(scopeChannel.getSelectedId()-1));}
+    void updateScopeDisplay(){scopePlot.setDisplay(toneView.getSelectedId()==6,static_cast<int>(scopeDelay.getValue()),scopeInput.getToggleState(),scopeOutput.getToggleState());}
+
     TextButton hold{"Hold trace"},clearHold{"Clear hold"},zoom{"Zoom"};
     ResponsePlot plot;
     TonePlot tonePlot;
@@ -568,7 +578,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.34 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.35 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -589,7 +599,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(r.code!=0)output=r.output;
         else{
             for(auto& line:StringArray::fromLines(r.output)){
-                if(line.startsWith("imd_pair_cell=")||line.startsWith("imd_pair_axis=")||line.startsWith("imd_pair_skipped=")||line.startsWith("distortion_map_cell=")||line.startsWith("distortion_map_harmonic=")||line.startsWith("distortion_map_frequency=")||line.startsWith("spectrogram_row=")||line.startsWith("frequency_sweep=")||line.startsWith("frequency_harmonic=")||line.startsWith("stereo_point=")||line.startsWith("point=")||line.startsWith("wave=")||line.startsWith("spectrum=")||
+                if(line.startsWith("scope_sample=")||line.startsWith("imd_pair_cell=")||line.startsWith("imd_pair_axis=")||line.startsWith("imd_pair_skipped=")||line.startsWith("distortion_map_cell=")||line.startsWith("distortion_map_harmonic=")||line.startsWith("distortion_map_frequency=")||line.startsWith("spectrogram_row=")||line.startsWith("frequency_sweep=")||line.startsWith("frequency_harmonic=")||line.startsWith("stereo_point=")||line.startsWith("point=")||line.startsWith("wave=")||line.startsWith("spectrum=")||
                    line.startsWith("envelope=")||line.startsWith("harmonic=")||line.startsWith("curve=")||
                    line.startsWith("imd_map=")||line.startsWith("imd_map_column=")||line.startsWith("imd_product=")||line.startsWith("imd_level=")||line.startsWith("imd_frequency=")||line.startsWith("alias=")||line.startsWith("sweep=")||line.startsWith("kernel=")||line.startsWith("perf_block="))continue;
                 output+=line+"\n";
@@ -848,7 +858,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         exportCsv.setEnabled(lastCsv.isNotEmpty()||spectrogramPlot.hasData());spectrogramPng.setEnabled(spectrogramPlot.hasData());
         savePreset.setEnabled(!b&&types.getSelectedId()>0);loadPreset.setEnabled(!b&&types.getSelectedId()>0);
         driveMeters.setEnabled(sessionRunning&&!sessionClosing&&sessionDir.getChildFile("ready").existsAsFile());
-        closeEditor.setEnabled(sessionRunning&&!sessionClosing);autoRefresh.setEnabled(sessionRunning&&!sessionClosing&&!stageEditing&&analysis.getSelectedId()<=2&&(!linear()||linearMethod.getSelectedId()!=1));
+        closeEditor.setEnabled(sessionRunning&&!sessionClosing);autoRefresh.setEnabled(sessionRunning&&!sessionClosing&&!stageEditing&&analysis.getSelectedId()<=2&&!extendedScope()&&(!linear()||linearMethod.getSelectedId()!=1));
         if(!autoRefresh.isEnabled())autoRefresh.setToggleState(false,dontSendNotification);
         genericParams.setEnabled(!b&&types.getSelectedId()>0&&clap());
         if(sessionRunning&&!sessionClosing){
@@ -862,7 +872,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         else measure.setButtonText(analysis.getSelectedId()==8?"Null test":"Measure plugin");
         if(analysis.getSelectedId()==8){measure.setEnabled(!b&&(!chains[0].empty()||!chains[1].empty()));reference.setEnabled(false);}
         linearMethod.setEnabled(!b||(libraryEditorReady()&&!sessionPending));stereoMethod.setEnabled(!b||(libraryEditorReady()&&!sessionPending));
-        for(auto* control:std::initializer_list<Component*>{&sweepKind,&sweepDensity,&sweepBasis,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&mapDensity,&mapLow,&mapHigh,&mapStep})control->setEnabled(!b||(libraryEditorReady()&&!sessionPending));
+        for(auto* control:std::initializer_list<Component*>{&sweepKind,&sweepDensity,&sweepBasis,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&mapDensity,&mapLow,&mapHigh,&mapStep,&scopeShape,&scopeCycles,&scopeChannel,&toneView})control->setEnabled(!b||(libraryEditorReady()&&!sessionPending));
         nullSignal.setEnabled(!b);nullDuration.setEnabled(!b);nullImport.setEnabled(!b);nullAlign.setEnabled(!b);nullMatch.setEnabled(!b);nullRepeat.setEnabled(!b);nullExport.setEnabled(!b&&nullResult.has_value()&&valid);
         if(changed)uiTrace("BUSY CHANGE");
     }
@@ -886,7 +896,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(busy&&(!sessionReady||sessionPending||sessionClosing))return;
         if(analysis.getSelectedId()!=id){if(id==10||analysis.getSelectedId()==10||id==3||analysis.getSelectedId()==3)plot.clearHold();analysis.setSelectedId(id,dontSendNotification);clearResult();}
         if(id==8){chainsOpen=true;chainsButton.setToggleState(true,dontSendNotification);}
-        if(id==1)toneView.setSelectedId(scope?3:1,dontSendNotification);
+        if(id==1){if(extendedScope()!=scope)clearResult();toneView.setSelectedId(scope?5:1,dontSendNotification);}
         if(id==5&&toneFrequency.getSelectedId()<5000)toneFrequency.setSelectedId(10000,dontSendNotification);
         refreshLayout();
         if(id<=2||id==5){
@@ -895,7 +905,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }else status.setText(id==8?"Choose A or B, add selected plugin, then run Null test":"Click Measure to run this analysis",dontSendNotification);
         setBusy(busy);
     }
-    void clearResult(){imdPairPlot.clear();distortionMapPlot.clear();spectrogramPlot.clear();spectrogramPng.setEnabled(false);for(auto& channel:frequencyCurves)for(auto& points:channel)points.clear();for(auto& path:stereoPoints)path.clear();nullResult.reset();nullExport.setEnabled(false);setSource("No measurement yet");lastCsv.clear();lastTables.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
+    void clearResult(){scopePlot.clear();imdPairPlot.clear();distortionMapPlot.clear();spectrogramPlot.clear();spectrogramPng.setEnabled(false);for(auto& channel:frequencyCurves)for(auto& points:channel)points.clear();for(auto& path:stereoPoints)path.clear();nullResult.reset();nullExport.setEnabled(false);setSource("No measurement yet");lastCsv.clear();lastTables.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
     bool linear()const{return analysis.getSelectedId()==2;}
     StringArray settings()const{return {String(rate.getSelectedId()),String(block.getSelectedId()),String(fftSize.getSelectedId()),String(level.getSelectedId()-101),String(toneFrequency.getSelectedId())};}
     void captureMetadata(bool ref){
@@ -1050,8 +1060,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         bool nullMode=analysis.getSelectedId()==8,imdMode=analysis.getSelectedId()==9,stereoMode=analysis.getSelectedId()==10;
         bool lin=linear(), sweep=analysis.getSelectedId()==3, dyn=analysis.getSelectedId()==4, alias=analysis.getSelectedId()==5, hammer=analysis.getSelectedId()==6, perf=analysis.getSelectedId()==7;
         linearTab.setToggleState(lin,dontSendNotification);
-        harmonicTab.setToggleState(analysis.getSelectedId()==1&&toneView.getSelectedId()!=3,dontSendNotification);
-        scopeTab.setToggleState(analysis.getSelectedId()==1&&toneView.getSelectedId()==3,dontSendNotification);
+        harmonicTab.setToggleState(analysis.getSelectedId()==1&&toneView.getSelectedId()<=2,dontSendNotification);
+        scopeTab.setToggleState(analysis.getSelectedId()==1&&toneView.getSelectedId()>=3,dontSendNotification);
         dynamicsTab.setToggleState(dyn,dontSendNotification);aliasTab.setToggleState(alias,dontSendNotification);sweepTab.setToggleState(sweep,dontSendNotification);
         hammerTab.setToggleState(hammer,dontSendNotification);perfTab.setToggleState(perf,dontSendNotification);nullTab.setToggleState(nullMode,dontSendNotification);imdTab.setToggleState(imdMode,dontSendNotification);stereoTab.setToggleState(stereoMode,dontSendNotification);
         if(imdMode){
@@ -1074,8 +1084,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         imdSpacing.setVisible(freqSweep&&strategy==5);imdSpacingLabel.setVisible(freqSweep&&strategy==5);
         imdStep.setVisible(imdMode&&(imdRun.getSelectedId()==2||imdRun.getSelectedId()==4));imdPairFloor.setVisible(pairMap);imdPairTop.setVisible(pairMap);imdPairPlot.setVisible(pairMap);if(pairMap)updatePairDisplay();
         for(auto* c:std::initializer_list<Component*>{&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport})c->setVisible(nullMode);
-        bool fs=frequencySweepSelected(),sp=spectrogramSelected(),dm=distortionMapSelected();
-        distortionMapPlot.setVisible(dm);spectrogramPlot.setVisible(sp);plot.setVisible(lin||stereoMode||fs);tonePlot.setVisible(!lin&&!stereoMode&&!fs&&!sp&&!dm&&!pairMap);if(!fs){plot.setFrequencyMetric({},-200);plot.setMode(phaseView.getSelectedId()-1);}else{plot.setMode(0);plot.setFrequencyMetric(sweepMetric.getText(),-static_cast<double>(sweepFloor.getSelectedId()));}
+        bool fs=frequencySweepSelected(),sp=spectrogramSelected(),dm=distortionMapSelected(),sc=extendedScope();
+        scopePlot.setVisible(sc);for(auto* control:std::initializer_list<Component*>{&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeReset})control->setVisible(sc);scopeInput.setVisible(sc&&toneView.getSelectedId()==5);scopeOutput.setVisible(sc&&toneView.getSelectedId()==5);if(sc)updateScopeDisplay();
+        distortionMapPlot.setVisible(dm);spectrogramPlot.setVisible(sp);plot.setVisible(lin||stereoMode||fs);tonePlot.setVisible(!lin&&!stereoMode&&!fs&&!sp&&!dm&&!pairMap&&!sc);if(!fs){plot.setFrequencyMetric({},-200);plot.setMode(phaseView.getSelectedId()-1);}else{plot.setMode(0);plot.setFrequencyMetric(sweepMetric.getText(),-static_cast<double>(sweepFloor.getSelectedId()));}
         sweepKind.setVisible(sweep);for(auto* control:std::initializer_list<Component*>{&sweepDensity,&sweepBasis})control->setVisible(fs);sweepMetric.setVisible(fs||dm);sweepFloor.setVisible(fs||sp||dm);sweepStart.setVisible(fs||sp||dm);sweepStop.setVisible(fs||sp||dm);for(auto* control:std::initializer_list<Component*>{&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramAxis,&spectrogramPng,&spectrogramReset})control->setVisible(sp);spectrogramChannel.setVisible(sp||dm);spectrogramTop.setVisible(sp||dm);for(auto* control:std::initializer_list<Component*>{&mapDensity,&mapLow,&mapHigh,&mapStep})control->setVisible(dm);phaseView.setVisible(lin||stereoMode);linearMethod.setVisible(lin);stereoPath.setVisible(stereoMode);stereoMethod.setVisible(stereoMode);plot.setStereoScale(stereoMode);stereoFirst.setVisible(stereoMode&&stereoPath.getSelectedId()>=9);stereoSecond.setVisible(stereoMode&&stereoPath.getSelectedId()>=9);
         analysis.setVisible(false);types.setVisible(types.getNumItems()>1);
         for(auto* c:std::initializer_list<Component*>{&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage})c->setVisible(chainsOpen);
@@ -1226,6 +1237,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto mode=analysis.getSelectedId();
         if(mode==2&&linearMethod.getSelectedId()==1)args.add("steady");
         if(mode==2&&linearMethod.getSelectedId()==3)args.add("broadband");
+        if(mode==1&&extendedScope())appendScope(args);
         if(mode==3)appendSweep(args);
         if(mode==5)args.add("aliasing");
         if(mode==6)args.add("hammerstein");
@@ -1365,7 +1377,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             setBusy(true);
             if(sessionMode==9)diagnostic("IMD IDLE","Live editor | measure="+String(measure.isEnabled()?1:0)+" tabs="+String(linearTab.isEnabled()?1:0)+" export="+String(exportCsv.isEnabled()?1:0)+" | "+status.getText());
         }
-        if(!stageEditing&&!workflowTest&&(!linear()||linearMethod.getSelectedId()!=1)&&autoRefresh.getToggleState()&&!sessionPending&&!sessionClosing&&analysis.getSelectedId()<=2&&
+        if(!stageEditing&&!workflowTest&&(!linear()||linearMethod.getSelectedId()!=1)&&autoRefresh.getToggleState()&&!sessionPending&&!sessionClosing&&analysis.getSelectedId()<=2&&!extendedScope()&&
             autoRefreshMayRun()&&Time::getMillisecondCounterHiRes()-lastSessionResult>(linear()&&linearMethod.getSelectedId()==3?500:1500))requestSession();
     }
     void closeSession(){
@@ -1453,6 +1465,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(isLinear&&linearMethod.getSelectedId()==1)args.add("steady");
         if(isLinear&&linearMethod.getSelectedId()==3)args.add("broadband");
         bool sweep=analysis.getSelectedId()==3,dyn=analysis.getSelectedId()==4;
+        if(extendedScope())appendScope(args);
         if(sweep)appendSweep(args);
         if(analysis.getSelectedId()==5)args.add("aliasing");
         auto advancedMode=analysis.getSelectedId();if(advancedMode==6)args.add("hammerstein");if(advancedMode==7)args.add("performance");if(advancedMode==9)appendImd(args);if(advancedMode==10)args.add(stereoMethod.getSelectedId()==1?"stereo-broadband":"stereo");
@@ -1650,7 +1663,29 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         log.setText("THD and THD+N at 13 input levels. Display floor -200 dB; CSV contains numerical values.",false);
         status.setText("Distortion sweep complete | "+frequency+" | 13 points",dontSendNotification);repaint();
     }
+    void handleScope(Result r){
+        if(r.code!=0||field(r.output,"scope_end")!="1"){clearResult();status.setText("Scope capture failed - see Logs",dontSendNotification);log.setText(r.output.substring(0,4096),false);return;}
+        try{
+            opa::ScopeCapture s;s.rate=field(r.output,"sample_rate").getDoubleValue();s.hz=field(r.output,"frequency_hz").getDoubleValue();s.latency=static_cast<std::size_t>(field(r.output,"latency_samples").getLargeIntValue());s.shape=field(r.output,"scope_shape").getIntValue();s.cycles=field(r.output,"scope_cycles").getIntValue();s.channel=field(r.output,"scope_channel").getIntValue();s.peak=field(r.output,"scope_peak").getDoubleValue();s.period=static_cast<std::size_t>(field(r.output,"scope_period_samples").getLargeIntValue());
+            auto count=field(r.output,"scope_samples").getLargeIntValue();
+            if(count<3||count>131072||!std::isfinite(s.rate)||s.rate<8000||s.rate>384000||!std::isfinite(s.hz)||s.hz<=0||s.hz>=s.rate/2||s.cycles<1||s.cycles>8||s.period<3||s.period>131072||static_cast<std::size_t>(count)!=s.period*s.cycles||s.shape<0||s.shape>3||s.channel<0||s.channel>4)throw std::runtime_error("Invalid scope metadata");
+            s.input.reserve(static_cast<std::size_t>(count));s.output.reserve(static_cast<std::size_t>(count));
+            for(auto& line:StringArray::fromLines(r.output))if(line.startsWith("scope_sample=")){
+                auto row=StringArray::fromTokens(line.fromFirstOccurrenceOf("=",false,false),",","");
+                if(row.size()!=4||row[0].getLargeIntValue()!=static_cast<int64>(s.input.size())||s.input.size()>=static_cast<std::size_t>(count))throw std::runtime_error("Invalid scope sample index");
+                auto x=row[2].getDoubleValue(),y=row[3].getDoubleValue();if(!std::isfinite(x)||!std::isfinite(y))throw std::runtime_error("Invalid scope amplitude");s.input.push_back(x);s.output.push_back(y);
+            }
+            if(s.input.size()!=static_cast<std::size_t>(count))throw std::runtime_error("Incomplete scope data");
+            auto maxShift=std::min(2048,static_cast<int>(count)-2);scopeDelay.setRange(-maxShift,maxShift,1);scopeDelay.setValue(0,dontSendNotification);
+            latency=String(static_cast<int>(s.latency))+" samples";frequency=formatHz(s.hz);gain=thd=thdn="N/A";
+            measurementMeta["analysis"]="Scope waveform / transfer";measurementMeta["scope_shape"]=opa::ScopeView::shapeName(s.shape);measurementMeta["scope_channel"]=opa::ScopeView::channelName(s.channel);measurementMeta["scope_export_alignment"]="reported latency compensated; display shift not applied";
+            scopePlot.setData(std::move(s));updateScopeDisplay();valid=true;recordResult(r.output);
+            status.setText("Scope complete | "+String(count)+" samples | "+frequency,dontSendNotification);
+            log.setText("Band-limited periodic stimulus (up to 128 Fourier terms). Output aligned by reported latency; manual shift is display only. XY loops can also result from ordinary phase response or delay, not necessarily hysteresis. CSV exports every aligned sample.",false);repaint();
+        }catch(const std::exception& ex){clearResult();status.setText("Scope invalid: "+String(ex.what()),dontSendNotification);diagnostic("SCOPE INVALID",String(ex.what()));}
+    }
     void handleMeasurement(Result r) {
+        if(extendedScope()){handleScope(std::move(r));return;}
         log.setText(r.code==0?"Measured spectrum and waveform. THD+N excludes DC and fundamental; residual includes noise and non-harmonic spurs.":r.output,false);
         auto g=field(r.output,"gain_db"),t=field(r.output,"thd_ratio"),l=field(r.output,"latency_samples"),f=field(r.output,"frequency_hz");
         if(r.code!=0||g.isEmpty()||t.isEmpty()||l.isEmpty()||f.isEmpty()||field(r.output,"tone_end")!="1"){
@@ -1806,11 +1841,11 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&validationButton,&cancelWork})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&validationButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.34  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.35  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -1957,9 +1992,22 @@ public:
         spectrogramPng.onClick=[this]{exportSpectrogram(true);};spectrogramReset.onClick=[this]{spectrogramPlot.resetZoom();};spectrogramPng.setEnabled(false);
         for(int v:{20,50,100,200,500,1000,2000,5000,10000,15000,20000})toneFrequency.addItem(formatHz(v)+" tone",v);
         toneFrequency.setSelectedId(1000);
-        toneView.addItem("Spectrum",1);toneView.addItem("Harmonics",2);toneView.addItem("Oscilloscope",3);toneView.addItem("Transfer XY",4);
+        toneView.addItem("Spectrum",1);toneView.addItem("Harmonics",2);toneView.addItem("Oscilloscope",3);toneView.addItem("Transfer XY (legacy)",4);toneView.addItem("Waveform scope",5);toneView.addItem("Transfer / hysteresis",6);
         toneView.setSelectedId(1);
-        toneView.onChange=[this]{updateView();};
+        toneView.onChange=[this]{
+            if(extendedScope()!=scopePlot.hasData()&&(valid||extendedScope()))clearResult();
+            refreshLayout();setBusy(busy);
+            if(!valid)status.setText("Click Measure to capture selected view",dontSendNotification);
+        };
+        for(int shape=0;shape<4;++shape)scopeShape.addItem(opa::ScopeView::shapeName(shape),shape+1);scopeShape.setSelectedId(1,dontSendNotification);
+        for(int n:{1,2,4,8})scopeCycles.addItem(String(n)+" cycles",n);scopeCycles.setSelectedId(4,dontSendNotification);
+        for(int ch=0;ch<5;++ch)scopeChannel.addItem(opa::ScopeView::channelName(ch),ch+1);scopeChannel.setSelectedId(1,dontSendNotification);
+        auto scopeChanged=[this]{clearResult();status.setText("Scope settings changed - click Measure",dontSendNotification);};
+        scopeShape.onChange=scopeCycles.onChange=scopeChannel.onChange=scopeChanged;
+        scopeDelay.setSliderStyle(Slider::LinearHorizontal);scopeDelay.setTextBoxStyle(Slider::TextBoxRight,false,62,22);scopeDelay.setRange(-2048,2048,1);scopeDelay.setValue(0,dontSendNotification);scopeDelay.setTooltip("Output shift in samples, positive reads later output; display only");
+        scopeDelay.onValueChange=[this]{updateScopeDisplay();};scopeReset.onClick=[this]{scopeDelay.setValue(0,sendNotificationSync);};
+        scopeInput.setToggleState(true,dontSendNotification);scopeOutput.setToggleState(true,dontSendNotification);
+        scopeInput.onClick=scopeOutput.onClick=[this]{updateScopeDisplay();};
         dynamicsView.addItem("Static curve",1);dynamicsView.addItem("Step envelope",2);dynamicsView.addItem("Gain vs time",3);dynamicsView.setSelectedId(1);
         dynamicsView.onChange=[this]{tonePlot.setMode(4+dynamicsView.getSelectedId());};
         for(int v:{-24,-18,-12,-6,0})stepHigh.addItem(String(v)+" dBFS high",101+v);
@@ -2194,6 +2242,12 @@ public:
         auto image=createComponentSnapshot(getLocalBounds());
         return valid&&tonePlot.hasData()&&!image.isNull()&&gain.startsWith("-6.02")&&thd=="N/A"&&thdn=="N/A";
     }
+    bool smokeScope(Result r){
+        analysis.setSelectedId(1,dontSendNotification);toneView.setSelectedId(5,dontSendNotification);refreshLayout();handleMeasurement(std::move(r));
+        if(!valid||!scopePlot.hasData()||scopePlot.data().input.size()!=192||!exportCsv.isEnabled()||lastTables.empty()||lastTables.front().id!="scope_sample")return false;
+        for(std::size_t i=0;i<scopePlot.data().input.size();++i)if(std::abs(scopePlot.data().output[i]-.5*scopePlot.data().input[i])>1e-6)return false;
+        toneView.setSelectedId(6,dontSendNotification);refreshLayout();auto image=createComponentSnapshot(getLocalBounds());toneView.setSelectedId(1,dontSendNotification);refreshLayout();return !image.isNull();
+    }
     bool smokeTone(Result r) {
         analysis.setSelectedId(1,dontSendNotification);updateView();
         handleMeasurement(std::move(r));
@@ -2299,6 +2353,9 @@ public:
         toneView.setBounds(display.withWidth(155).reduced(2));dynamicsView.setBounds(display.withWidth(155).reduced(2));
         stepHigh.setBounds(display.withTrimmedLeft(155).withWidth(125).reduced(2));stepDuration.setBounds(display.withTrimmedLeft(280).withWidth(100).reduced(2));
         phaseView.setBounds(display.removeFromLeft(150).reduced(2));
+        if(extendedScope()){
+            auto row=r.removeFromTop(30);scopeShape.setBounds(row.removeFromLeft(120).reduced(2));scopeCycles.setBounds(row.removeFromLeft(105).reduced(2));scopeChannel.setBounds(row.removeFromLeft(135).reduced(2));scopeDelay.setBounds(row.removeFromLeft(215).reduced(2));scopeReset.setBounds(row.removeFromLeft(95).reduced(2));scopeInput.setBounds(row.removeFromLeft(65));scopeOutput.setBounds(row.removeFromLeft(75));
+        }
         if(analysis.getSelectedId()==3){
             sweepKind.setBounds(display.withX(r.getX()).withWidth(160).reduced(2));
             if(frequencySweepSelected()){
@@ -2340,7 +2397,7 @@ public:
         }
         sourceLabel.setBounds(r.removeFromTop(20).reduced(3,0));
         if(advancedOpen){auto extra=r.removeFromBottom(30);inspect.setBounds(extra.removeFromLeft(115).reduced(2));reference.setBounds(extra.removeFromLeft(110).reduced(2));showMeasureEditors.setBounds(extra.removeFromLeft(220).reduced(2));log.setBounds(r.removeFromBottom(58).reduced(2));}
-        plot.setBounds(r.reduced(2));tonePlot.setBounds(plot.getBounds());spectrogramPlot.setBounds(plot.getBounds());distortionMapPlot.setBounds(plot.getBounds());imdPairPlot.setBounds(plot.getBounds());
+        plot.setBounds(r.reduced(2));tonePlot.setBounds(plot.getBounds());spectrogramPlot.setBounds(plot.getBounds());distortionMapPlot.setBounds(plot.getBounds());imdPairPlot.setBounds(plot.getBounds());scopePlot.setBounds(plot.getBounds());
     }
 };
 class Window final:public DocumentWindow,private Timer,private KeyListener{
@@ -2478,14 +2535,14 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.34";}
+    const String getApplicationVersion()override{return "0.1.35";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());
              auto result=runWorker(supervised("opa_probe",{"--reference"},15000),20000);
              auto value=field(result.output,"gain_db");
              auto linearResult=runWorker(supervised("opa_probe",{"--linear-reference","48000","127","16384","-18"},15000),20000);
-             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000))||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","1000","hammerstein"},15000),20000),6)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","performance"},15000),20000),7)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","imd","60","7000","4"},15000),20000),9)||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo"},15000),20000))||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo-broadband"},15000),20000))||!view.smokeFrequencySweep(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","frequency-sweep","200","10000","6","2"},15000),20000))||!view.smokeSpectrogram(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","spectrogram","20","20000","6","2048","4","0","1"},15000),20000))||!view.smokeDistortionMap(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","distortion-map","500","2000","3","-20","0","10","0"},15000),20000))||!view.smokeImdPairMap(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","imd-pair-map","0","0","1","4","500","1000","3","10","5"},15000),20000)))setApplicationReturnValue(1);}
+             if(!startupOK||image.isNull()||result.code!=0||value.isEmpty()||std::abs(value.getDoubleValue()+6.02059991)>0.000001||!view.smokeResponse(std::move(linearResult))||!view.smokeTone(std::move(result))||!view.smokeDynamics(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","dynamics","-36","-6","0.1","0.1","0.2"},15000),20000))||!view.smokeAlias(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","10000","aliasing"},15000),20000))||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-6","1000","hammerstein"},15000),20000),6)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","performance"},15000),20000),7)||!view.smokeAdvanced(runWorker(supervised("opa_probe",{"--reference","48000","512","16384","-18","1000","imd","60","7000","4"},15000),20000),9)||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo"},15000),20000))||!view.smokeStereo(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","stereo-broadband"},15000),20000))||!view.smokeFrequencySweep(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","frequency-sweep","200","10000","6","2"},15000),20000))||!view.smokeSpectrogram(runWorker(supervised("opa_probe",{"--reference","48000","512","65536","-18","1000","spectrogram","20","20000","6","2048","4","0","1"},15000),20000))||!view.smokeDistortionMap(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","distortion-map","500","2000","3","-20","0","10","0"},15000),20000))||!view.smokeImdPairMap(runWorker(supervised("opa_probe",{"--reference","48000","512","4096","-18","1000","imd-pair-map","0","0","1","4","500","1000","3","10","5"},15000),20000))||!view.smokeScope(runWorker(supervised("opa_probe",{"--reference","48000","127","4096","-18","1000","scope","2","4","3"},15000),20000)))setApplicationReturnValue(1);}
             quit();return;
         }
         window=std::make_unique<Window>();

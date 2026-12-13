@@ -5,6 +5,7 @@
 #include "opa/frequency_sweep.hpp"
 #include "opa/spectrogram.hpp"
 #include "opa/distortion_map.hpp"
+#include "opa/scope.hpp"
 #include <numbers>
 #include <algorithm>
 #include <cmath>
@@ -17,7 +18,7 @@
 #include <locale>
 #include <optional>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool frequencySweep=false; bool spectrogram=false; bool distortionMap=false; int mapLow=-60,mapHigh=0,mapStep=5,mapChannel=0; double spectrogramDuration=6; int spectrogramFft=2048,spectrogramOverlap=4,spectrogramChannel=0; bool spectrogramExp=true; double frequencyStart=20,frequencyStop=20000; int frequencyDivisions=24,frequencyBasis=0; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool imdPairMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool scopeCapture=false; int scopeShape=0,scopeCycles=4,scopeChannel=0; bool frequencySweep=false; bool spectrogram=false; bool distortionMap=false; int mapLow=-60,mapHigh=0,mapStep=5,mapChannel=0; double spectrogramDuration=6; int spectrogramFft=2048,spectrogramOverlap=4,spectrogramChannel=0; bool spectrogramExp=true; double frequencyStart=20,frequencyStop=20000; int frequencyDivisions=24,frequencyBasis=0; bool dynamics=false; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool imdPairMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
     if(args.size()<4||(args.size()>6&&args.size()!=11&&args.size()!=9&&args.size()!=15&&args.size()!=10&&args.size()!=13))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
@@ -35,8 +36,14 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(rate<8000||rate>384000||db < -100||db>0)throw std::invalid_argument("Unsupported sample rate or level");
     auto hz=args.size()>=5?number(args[4]):1000;
     if(hz<=0||hz>=rate/2)throw std::invalid_argument("Tone frequency must be below Nyquist");
-    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo"&&args[5]!="stereo-broadband"&&args[5]!="frequency-sweep"&&args[5]!="spectrogram"&&args[5]!="distortion-map"&&args[5]!="imd-pair-map")throw std::invalid_argument("Unknown measurement option");
+    if(args.size()>=6&&args[5]!="sweep"&&args[5]!="dynamics"&&args[5]!="aliasing"&&args[5]!="performance"&&args[5]!="hammerstein"&&args[5]!="steady"&&args[5]!="broadband"&&args[5]!="imd"&&args[5]!="imd-sweep"&&args[5]!="imd-frequency-sweep"&&args[5]!="imd-map"&&args[5]!="stereo"&&args[5]!="stereo-broadband"&&args[5]!="frequency-sweep"&&args[5]!="spectrogram"&&args[5]!="distortion-map"&&args[5]!="imd-pair-map"&&args[5]!="scope")throw std::invalid_argument("Unknown measurement option");
     ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
+    s.scopeCapture=args.size()>=6&&args[5]=="scope";
+    if(s.scopeCapture){
+        if(args.size()!=9)throw std::invalid_argument("Scope requires shape cycles channel");
+        auto shape=number(args[6]),ch=number(args[8]);if(shape<0||shape>3||shape!=std::floor(shape)||ch<0||ch>4||ch!=std::floor(ch))throw std::invalid_argument("Invalid scope shape or channel");
+        s.scopeShape=static_cast<int>(shape);s.scopeCycles=static_cast<int>(integer(args[7],8));s.scopeChannel=static_cast<int>(ch);
+    }
     s.stereoBroadband=args.size()>=6&&args[5]=="stereo-broadband";
     s.stereo=s.stereoBroadband||(args.size()>=6&&args[5]=="stereo");
     s.distortionMap=args.size()>=6&&args[5]=="distortion-map";
@@ -70,7 +77,7 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     s.imd=args.size()>=6&&(args[5]=="imd"||args[5]=="imd-sweep"||args[5]=="imd-frequency-sweep"||args[5]=="imd-map"||args[5]=="imd-pair-map");
     s.imdSweep=s.imd&&args[5]=="imd-sweep";s.imdFrequencySweep=s.imd&&args[5]=="imd-frequency-sweep";s.imdMap=s.imd&&args[5]=="imd-map";s.imdPairMap=s.imd&&args[5]=="imd-pair-map";
     if(s.imd){if(args.size()!=9&&args.size()!=15)throw std::invalid_argument("IMD requires low Hz, high Hz, amplitude ratio");s.imdLow=number(args[6]);s.imdHigh=number(args[7]);s.imdRatio=number(args[8]);if(s.imdRatio<.01||s.imdRatio>100)throw std::invalid_argument("IMD requires amplitude ratio 0.01–100");}
-    else if(args.size()==9||args.size()==15)throw std::invalid_argument("Unexpected IMD arguments");
+    else if((args.size()==9&&!s.scopeCapture)||args.size()==15)throw std::invalid_argument("Unexpected IMD arguments");
     if(args.size()==15){
         if(!s.imdSweep&&!s.imdFrequencySweep&&!s.imdMap&&!s.imdPairMap)throw std::invalid_argument("Sweep settings require a sweep");
         auto strategy=number(args[9]);if(strategy<0||strategy>4||strategy!=std::floor(strategy))throw std::invalid_argument("Unknown IMD sweep strategy");
@@ -247,6 +254,10 @@ public:
 };
 inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout) {
     out<<std::fixed<<std::setprecision(8);
+    if(s.scopeCapture){
+        if(linear)throw std::invalid_argument("Scope is an independent mode");
+        emitScope(captureScope(p,s.spec,s.frequency,s.peak,s.scopeShape,s.scopeCycles,s.scopeChannel),out);return;
+    }
     if(s.distortionMap){
         if(linear)throw std::invalid_argument("Distortion map is an independent mode");
         emitDistortionMap(p,s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.mapLow,s.mapHigh,s.mapStep,s.mapChannel,out);return;

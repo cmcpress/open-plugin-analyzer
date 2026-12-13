@@ -48,6 +48,7 @@ inline std::vector<CsvTable> measurementTables(const std::string& raw,const std:
         {"envelope","Dynamics envelope",{"time_ms","input_peak_dbfs","output_fundamental_dbfs","gain_db"}},
         {"spectrum","Spectrum",{"frequency_hz","peak_dbfs_per_bin"}},
         {"harmonic","Harmonics",{"order","frequency_hz","peak_dbfs","relative_dbc"}},
+        {"scope_sample","Scope input and latency-aligned output",{"sample_index","time_ms","input_amplitude","output_amplitude"}},
         {"wave","Waveform / transfer",{"time_ms","input_amplitude","output_amplitude"}}
     };
     using Row=std::vector<std::string>;

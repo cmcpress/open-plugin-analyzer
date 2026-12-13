@@ -23,3 +23,5 @@ Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Releas
 0.1.33: new frequency × level distortion map with shared coherent harmonic engine, independently selected mono/L/R/M/S path, configurable frequency/level grid and FFT, THD/THD+N/gain/H2–H20, explicit unavailable cells, measured values and validity CSV. 3000-cell limit; initial synchronous worker computation (no partial recovery). Numerical polynomial, desktop and editor regressions. Existing IMD implementation untouched. CI/user validation pending.
 
 0.1.34: ordered frequency-pair IMD map, 990-pair bound, aggregate ratios and validity, existing incremental worker and partial recovery, cursor and CSV. Quadratic, desktop and editor tests. CI/user validation pending; existing IMD modes and runtime packages retained.
+
+0.1.35: extended band-limited periodic scope and transfer/hysteresis XY, reported latency compensation plus manual display shift, full sample export, mono/L/R/M/S, known-answer delay/filter tests and desktop/live editor regressions. Loop shape is not proof of true hysteresis. Existing measurement modes retained. CI/user testing pending.
