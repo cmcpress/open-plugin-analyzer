@@ -26,7 +26,7 @@ inline NoiseCapture measureNoise(Processor& p,ProcessSpec s,std::size_t n,int av
        !std::isfinite(hz)||hz<=0||hz>=s.sampleRate/2||!std::isfinite(peakLevel)||peakLevel<=0||peakLevel>1||
        !std::isfinite(settle)||settle<.1||settle>5)
         throw std::invalid_argument("Invalid noise capture settings");
-    NoiseCapture r;r.rate=s.sampleRate;r.n=n;r.averages=averages;r.channel=ch;r.driven=driven;r.inputDb=20*std::log10(peakLevel);
+    NoiseCapture r;r.rate=s.sampleRate;r.n=n;r.averages=averages;r.channel=ch;r.driven=driven;r.inputDb=driven?20*std::log10(peakLevel):-300.;
     auto bin=std::clamp<std::size_t>(static_cast<std::size_t>(std::llround(hz*n/s.sampleRate)),1,n/2-1);
     r.hz=driven?bin*s.sampleRate/n:0;
     auto signal=driven?sine(n,bin,peakLevel):std::vector<double>(n,0.);

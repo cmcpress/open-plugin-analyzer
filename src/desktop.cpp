@@ -552,7 +552,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     File stateDirectory=File::getSpecialLocation(File::tempDirectory).getChildFile("opa-"+Uuid().toString());
     ComboBox linearMethod,types,analysis,rate,block,fftSize,level,phaseView,toneFrequency,toneView,dynamicsView,stepHigh,stepDuration;
     ComboBox scopeShape,scopeCycles,scopeChannel;
-    ComboBox noiseMode,noiseAverages,noiseChannel,noiseSettle,noiseView,noiseFloor;
+    ComboBox noiseMode,noiseAverages,noiseChannel,noiseSettle,noiseView,noiseFloor,noiseFft;
     opa::NoiseView noisePlot;
     bool noiseSelected()const{return analysis.getSelectedId()==11;}
     void appendNoise(StringArray& args)const{args.add("noise");args.add(String(noiseMode.getSelectedId()-1));args.add(String(noiseAverages.getSelectedId()));args.add(String(noiseChannel.getSelectedId()-1));args.add(String(noiseSettle.getSelectedId()/10.,1));}
@@ -891,7 +891,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         else measure.setButtonText(analysis.getSelectedId()==8?"Null test":"Measure plugin");
         if(analysis.getSelectedId()==8){measure.setEnabled(!b&&(!chains[0].empty()||!chains[1].empty()));reference.setEnabled(false);}
         linearMethod.setEnabled(!b||(libraryEditorReady()&&!sessionPending));stereoMethod.setEnabled(!b||(libraryEditorReady()&&!sessionPending));
-        for(auto* control:std::initializer_list<Component*>{&sweepKind,&sweepDensity,&sweepBasis,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&mapDensity,&mapLow,&mapHigh,&mapStep,&scopeShape,&scopeCycles,&scopeChannel,&toneView,&dynamicsRun,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle})control->setEnabled(!b||(libraryEditorReady()&&!sessionPending));
+        for(auto* control:std::initializer_list<Component*>{&sweepKind,&sweepDensity,&sweepBasis,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&mapDensity,&mapLow,&mapHigh,&mapStep,&scopeShape,&scopeCycles,&scopeChannel,&toneView,&dynamicsRun,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseFft})control->setEnabled(!b||(libraryEditorReady()&&!sessionPending));
         nullSignal.setEnabled(!b);nullDuration.setEnabled(!b);nullImport.setEnabled(!b);nullAlign.setEnabled(!b);nullMatch.setEnabled(!b);nullRepeat.setEnabled(!b);nullExport.setEnabled(!b&&nullResult.has_value()&&valid);
         if(changed)uiTrace("BUSY CHANGE");
     }
@@ -926,14 +926,14 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void clearResult(){noisePlot.clear();dynamicPlot.clear();scopePlot.clear();imdPairPlot.clear();distortionMapPlot.clear();spectrogramPlot.clear();spectrogramPng.setEnabled(false);for(auto& channel:frequencyCurves)for(auto& points:channel)points.clear();for(auto& path:stereoPoints)path.clear();nullResult.reset();nullExport.setEnabled(false);setSource("No measurement yet");lastCsv.clear();lastTables.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
     bool linear()const{return analysis.getSelectedId()==2;}
-    StringArray settings()const{return {String(rate.getSelectedId()),String(block.getSelectedId()),String(fftSize.getSelectedId()),String(level.getSelectedId()-101),String(toneFrequency.getSelectedId())};}
+    StringArray settings()const{return {String(rate.getSelectedId()),String(block.getSelectedId()),String(noiseSelected()?noiseFft.getSelectedId():fftSize.getSelectedId()),String(level.getSelectedId()-101),String(toneFrequency.getSelectedId())};}
     void captureMetadata(bool ref){
         setSource(ref?"INTERNAL REFERENCE - not the selected plugin":types.getText()+"  |  "+(clap()?"CLAP":"VST3"));
         measurementMeta={{"plugin",ref?"Internal reference gain":currentPath.toStdString()},
             {"type",ref?"Reference":types.getText().toStdString()},
             {"analysis",analysis.getText().toStdString()},
             {"sample_rate_hz",std::to_string(rate.getSelectedId())},{"block_samples",std::to_string(block.getSelectedId())},
-            {"fft_samples",std::to_string(fftSize.getSelectedId())},{"requested_peak_dbfs",std::to_string(level.getSelectedId()-101)},
+            {"fft_samples",std::to_string(noiseSelected()?noiseFft.getSelectedId():fftSize.getSelectedId())},{"requested_peak_dbfs",std::to_string(level.getSelectedId()-101)},
             {"requested_tone_hz",std::to_string(toneFrequency.getSelectedId())},
             {"created_at",Time::getCurrentTime().toISO8601(true).toStdString()}};
         if(!ref)measurementMeta["state_source"]=(sessionRunning?String("Live editor settings"):libraryStateDescription(pluginKey())).toStdString();
@@ -1104,7 +1104,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         imdStep.setVisible(imdMode&&(imdRun.getSelectedId()==2||imdRun.getSelectedId()==4));imdPairFloor.setVisible(pairMap);imdPairTop.setVisible(pairMap);imdPairPlot.setVisible(pairMap);if(pairMap)updatePairDisplay();
         for(auto* c:std::initializer_list<Component*>{&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport})c->setVisible(nullMode);
         bool fs=frequencySweepSelected(),sp=spectrogramSelected(),dm=distortionMapSelected(),sc=extendedScope(),ed=extendedDynamics(),nz=noiseSelected();
-        noisePlot.setVisible(nz);for(auto* control:std::initializer_list<Component*>{&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor})control->setVisible(nz);
+        noisePlot.setVisible(nz);for(auto* control:std::initializer_list<Component*>{&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft})control->setVisible(nz);
         dynamicPlot.setVisible(ed);dynamicsRun.setVisible(dyn);for(auto* control:std::initializer_list<Component*>{&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel})control->setVisible(ed);
         scopePlot.setVisible(sc);for(auto* control:std::initializer_list<Component*>{&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeReset})control->setVisible(sc);scopeInput.setVisible(sc&&toneView.getSelectedId()==5);scopeOutput.setVisible(sc&&toneView.getSelectedId()==5);if(sc)updateScopeDisplay();
         distortionMapPlot.setVisible(dm);spectrogramPlot.setVisible(sp);plot.setVisible(lin||stereoMode||fs);tonePlot.setVisible(!lin&&!stereoMode&&!fs&&!sp&&!dm&&!pairMap&&!sc&&!ed&&!nz);if(!fs){plot.setFrequencyMetric({},-200);plot.setMode(phaseView.getSelectedId()-1);}else{plot.setMode(0);plot.setFrequencyMetric(sweepMetric.getText(),-static_cast<double>(sweepFloor.getSelectedId()));}
@@ -1115,7 +1115,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         log.setVisible(advancedOpen);
         genericParams.setVisible(advancedOpen&&clap());paramChoice.setVisible(advancedOpen&&clap());paramValue.setVisible(advancedOpen&&clap());applyParam.setVisible(advancedOpen&&clap());
         resetSettings.setVisible(advancedOpen);rate.setVisible(true);level.setVisible(!dm&&!ed&&(!nz||noiseMode.getSelectedId()==2));
-        block.setVisible(advancedOpen);fftSize.setVisible(advancedOpen||dm||pairMap||nz);toneFrequency.setVisible(nz?noiseMode.getSelectedId()!=1:ed||(!sp&&!dm&&((!lin&&!dyn&&!hammer&&!perf&&!imdMode)||advancedOpen)));
+        block.setVisible(advancedOpen);fftSize.setVisible(!nz&&(advancedOpen||dm||pairMap));toneFrequency.setVisible(nz?noiseMode.getSelectedId()!=1:ed||(!sp&&!dm&&((!lin&&!dyn&&!hammer&&!perf&&!imdMode)||advancedOpen)));
         hold.setVisible(lin||(fs&&sweepBasis.getSelectedId()==1));clearHold.setVisible(lin||fs);zoom.setVisible(lin||stereoMode||fs);
         toneView.setVisible(!stereoMode&&!lin&&!sweep&&!dyn&&!alias&&!hammer&&!perf&&!nullMode&&!imdMode&&!nz);
         dynamicsView.setVisible(dyn&&!ed);stepHigh.setVisible(dyn&&!ed);stepDuration.setVisible(dyn&&!ed);
@@ -1900,7 +1900,7 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noisePlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&validationButton,&cancelWork})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&nullSignal,&nullDuration,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&validationButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
@@ -2068,6 +2068,7 @@ public:
         scopeInput.setToggleState(true,dontSendNotification);scopeOutput.setToggleState(true,dontSendNotification);
         scopeInput.onClick=scopeOutput.onClick=[this]{updateScopeDisplay();};
         noiseMode.addItem("Silent input",1);noiseMode.addItem("Driven noise",2);noiseMode.addItem("Noise vs input level",3);noiseMode.setSelectedId(1,dontSendNotification);
+        for(int n:{1024,2048,4096,8192,16384,32768,65536})noiseFft.addItem("FFT "+String(n),n);noiseFft.setSelectedId(16384,dontSendNotification);
         for(int n:{4,8,16,32,64})noiseAverages.addItem(String(n)+" averages",n);noiseAverages.setSelectedId(16,dontSendNotification);
         for(int ch=0;ch<5;++ch)noiseChannel.addItem(opa::ScopeView::channelName(ch),ch+1);noiseChannel.setSelectedId(1,dontSendNotification);
         for(int t:{1,5,10,20,50})noiseSettle.addItem("Settle "+String(t/10.,1)+" s",t);noiseSettle.setSelectedId(10,dontSendNotification);
@@ -2076,7 +2077,7 @@ public:
         configureNoise();
         auto noiseChanged=[this]{clearResult();status.setText("Noise settings changed - click Measure",dontSendNotification);};
         noiseMode.onChange=[this,configureNoise,noiseChanged]{configureNoise();noiseChanged();refreshLayout();setBusy(busy);};
-        noiseAverages.onChange=noiseChannel.onChange=noiseSettle.onChange=noiseChanged;
+        noiseAverages.onChange=noiseChannel.onChange=noiseSettle.onChange=noiseFft.onChange=noiseChanged;
         noiseView.onChange=noiseFloor.onChange=[this]{updateNoiseDisplay();};
         dynamicsRun.addItem("Legacy dynamics",1);dynamicsRun.addItem("Continuous ramp",2);dynamicsRun.addItem("Configurable step",3);dynamicsRun.setSelectedId(1,dontSendNotification);
         dynamicView.addItem("Transfer curve",1);dynamicView.addItem("Input / output time",2);dynamicView.addItem("Gain vs time",3);dynamicView.setSelectedId(1,dontSendNotification);
@@ -2450,7 +2451,8 @@ public:
         auto config=r.removeFromTop(32);
         rate.setBounds(config.removeFromLeft(104).reduced(2));if(level.isVisible())level.setBounds(config.removeFromLeft(100).reduced(2));
         if(toneFrequency.isVisible())toneFrequency.setBounds(config.removeFromLeft(112).reduced(2));
-        if(advancedOpen){block.setBounds(config.removeFromLeft(112).reduced(2));fftSize.setBounds(config.removeFromLeft(112).reduced(2));}else if(distortionMapSelected()||pairMapSelected()||noiseSelected())fftSize.setBounds(config.removeFromLeft(112).reduced(2));
+        if(advancedOpen){block.setBounds(config.removeFromLeft(112).reduced(2));fftSize.setBounds(config.removeFromLeft(112).reduced(2));}else if(distortionMapSelected()||pairMapSelected())fftSize.setBounds(config.removeFromLeft(112).reduced(2));
+        if(noiseSelected())noiseFft.setBounds(config.removeFromLeft(112).reduced(2));
         auto display=r.removeFromTop(32);
         toneView.setBounds(display.withWidth(155).reduced(2));dynamicsView.setBounds(display.withWidth(155).reduced(2));
         if(analysis.getSelectedId()==4){

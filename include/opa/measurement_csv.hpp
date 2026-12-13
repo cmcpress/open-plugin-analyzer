@@ -44,7 +44,7 @@ inline std::vector<CsvTable> measurementTables(const std::string& raw,const std:
         {"frequency_sweep","1D harmonic frequency sweep",{"channel","actual_frequency_hz","fundamental_gain_db","thd_ratio","thdn_ratio","thd_valid","carrier_valid","observable_harmonics"}},
         {"frequency_harmonic","1D individual harmonics",{"channel","actual_input_frequency_hz","harmonic_order","output_frequency_hz","peak_dbfs","relative_dbc","relative_valid"}},
         {"sweep","Distortion sweep",{"input_peak_dbfs","thd_ratio","thdn_ratio","gain_db"}},
-        {"noise_summary","Noise measurements",{"requested_input_peak_dbfs","output_ac_or_nonrepeatable_rms","output_rms_dbfs","output_dc","output_carrier_peak","carrier_to_nonrepeatable_db","ratio_valid"}},
+        {"noise_summary","Noise measurements",{"input_peak_dbfs_silence_floor_minus300","output_ac_or_nonrepeatable_rms","output_rms_dbfs","output_dc","output_carrier_peak","carrier_to_nonrepeatable_db","ratio_valid"}},
         {"noise_psd","Noise power spectral density",{"frequency_hz","power_per_hz","dbfs_per_hz","dbfs_per_bin"}},
         {"noise_peak","Spectral peak candidates",{"frequency_hz","dbfs_per_hz"}},
         {"dynamic_sample","Continuous dynamics capture",{"time_ms","segment","input_fundamental_dbfs","output_fundamental_dbfs","gain_db"}},
