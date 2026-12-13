@@ -439,12 +439,14 @@ int main(int argc,char** argv)
         ClapProcessor p(m,desc->id);
         std::vector<std::string> options;
         int firstOption=4;
-        fs::path savePath,loadPath;
+        fs::path savePath,loadPath,imdProgress;
         std::vector<std::pair<clap_id,double>> paramChanges;
         if(mode=="--session-clap"){if(argc<5)throw std::invalid_argument("Missing session directory");firstOption=5;}
         for(int i=firstOption;i<argc;++i){
             auto arg=utf8(fs::path(argv[i]));
-            if(arg=="--state"||arg=="--save-state"){
+            if(arg=="--imd-progress-dir"){
+                if(i+1>=argc||!imdProgress.empty())throw std::invalid_argument("Invalid IMD progress directory");imdProgress=fs::path(argv[++i]);
+            }else if(arg=="--state"||arg=="--save-state"){
                 if(i+1>=argc)throw std::invalid_argument("Missing state path");
                 auto& target=arg=="--state"?loadPath:savePath;
                 if(!target.empty())throw std::invalid_argument("Duplicate state option");
@@ -478,6 +480,6 @@ int main(int argc,char** argv)
             throw std::runtime_error("CLAP GUI requires desktop build");
 #endif
         }
-        opa::emitMeasurement(p,mode=="--linear-clap",opa::parseSettings(options));
+        opa::emitOfflineMeasurement(p,mode=="--linear-clap",opa::parseSettings(options),imdProgress);
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

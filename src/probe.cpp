@@ -297,11 +297,16 @@ int main(int argc,char** argv)
         if(a.empty())throw std::invalid_argument("Missing probe mode");
         auto mode=a[0];
         bool headless=false,showEditors=false;
+        std::filesystem::path imdProgress;
+        if(auto flag=std::find(a.begin()+1,a.end(),"--imd-progress-dir");flag!=a.end()){
+            if(flag+1==a.end())throw std::invalid_argument("Missing IMD progress directory");
+            imdProgress=std::filesystem::u8path(*(flag+1));a.erase(flag,flag+2);
+        }
         if(auto flag=std::find(a.begin()+1,a.end(),"--show-measurement-editors");flag!=a.end()){showEditors=true;a.erase(flag);}
         if(auto flag=std::find(a.begin()+1,a.end(),"--headless");flag!=a.end()){headless=true;a.erase(flag);}
         if(mode=="--reference"||mode=="--linear-reference"){
             opa::ReferenceGain gain(0.5);
-            opa::emitMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())));return 0;
+            opa::emitOfflineMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())),imdProgress);return 0;
         }
 #ifdef OPA_WITH_VST3
         if(mode=="--chain-vst3"||mode=="--steady-chain-vst3"||mode=="--broadband-chain-vst3"||mode=="--capture-vst3"){
@@ -402,7 +407,7 @@ int main(int argc,char** argv)
                 auto snapshot=captureParameters(p.instance());p.flushEditorChanges();
                 saveState(p.instance(),file,snapshot);std::cout<<"state_saved=1\n";return 0;
             }
-            renderWithEditors({&p},settings.spec,headless,showEditors,[&]{opa::emitMeasurement(p,mode=="--linear-vst3",settings);});return 0;
+            renderWithEditors({&p},settings.spec,headless,showEditors,[&]{opa::emitOfflineMeasurement(p,mode=="--linear-vst3",settings,imdProgress);});return 0;
         }
 #endif
         throw std::invalid_argument("Usage: opa_probe --reference | --linear-reference | --scan PATH | --vst3 PATH [INDEX] | --linear-vst3 PATH [INDEX]; measurement commands accept rate block fft dBFS");
