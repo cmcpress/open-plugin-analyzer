@@ -92,6 +92,24 @@ static void saveState(juce::AudioPluginInstance& plugin,const juce::File& file,c
 }
 class EditorWindow final : public juce::DocumentWindow {
     bool background_;
+#if JUCE_WINDOWS
+    static bool outsideDesktop(HWND hwnd){
+        RECT r{};if(!GetWindowRect(hwnd,&r))return false;
+        RECT desktop{GetSystemMetrics(SM_XVIRTUALSCREEN),GetSystemMetrics(SM_YVIRTUALSCREEN),0,0};
+        desktop.right=desktop.left+GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        desktop.bottom=desktop.top+GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        RECT overlap{};return !IntersectRect(&overlap,&r,&desktop);
+    }
+    static bool parkWindow(HWND hwnd,bool frameChanged=false){
+        RECT r{};if(!GetWindowRect(hwnd,&r))return false;
+        if(!frameChanged&&outsideDesktop(hwnd))return true;
+        // A mapped editor remains attached, without covering another app or
+        // repeatedly moving the analyzer's foreground/Z-order.
+        int x=GetSystemMetrics(SM_XVIRTUALSCREEN)-(r.right-r.left)-64;
+        int y=GetSystemMetrics(SM_YVIRTUALSCREEN);
+        return SetWindowPos(hwnd,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|(frameChanged?SWP_FRAMECHANGED:0))!=0;
+    }
+#endif
     void configureBackground(){
         if(!background_)return;
         setWantsKeyboardFocus(false);
@@ -104,8 +122,8 @@ class EditorWindow final : public juce::DocumentWindow {
         SetLastError(0);
         if(!SetWindowLongPtrW(hwnd,GWL_EXSTYLE,(style|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW)&~static_cast<LONG_PTR>(WS_EX_APPWINDOW))&&GetLastError()!=0)
             throw std::runtime_error("Cannot set background measurement window style");
-        if(!SetWindowPos(hwnd,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_FRAMECHANGED))
-            throw std::runtime_error("Cannot lower measurement window");
+        if(!parkWindow(hwnd,true))
+            throw std::runtime_error("Cannot position measurement window offscreen");
 #endif
     }
 public:
@@ -113,7 +131,7 @@ public:
         if(!background_)return;
 #if JUCE_WINDOWS
         auto hwnd=static_cast<HWND>(getWindowHandle());
-        if(hwnd)SetWindowPos(hwnd,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        if(hwnd&&!parkWindow(hwnd))throw std::runtime_error("Cannot keep measurement window offscreen");
 #else
         toBack();
 #endif
@@ -123,7 +141,7 @@ public:
         auto hwnd=static_cast<HWND>(getWindowHandle());
         if(!hwnd)return false;
         auto style=GetWindowLongPtrW(hwnd,GWL_EXSTYLE);
-        return (style&WS_EX_NOACTIVATE)!=0&&(style&WS_EX_TOOLWINDOW)!=0&&(style&WS_EX_APPWINDOW)==0&&IsWindowVisible(hwnd)&&!IsIconic(hwnd);
+        return (style&WS_EX_NOACTIVATE)!=0&&(style&WS_EX_TOOLWINDOW)!=0&&(style&WS_EX_APPWINDOW)==0&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&outsideDesktop(hwnd);
 #else
         return isVisible()&&isOnDesktop();
 #endif
@@ -252,6 +270,9 @@ static void renderWithEditors(const std::vector<Vst3Processor*>& stages,opa::Pro
     // and process silent blocks before the actual measurement.
     OfflineEditorRun job([&]{for(auto& window:windows)window->keepBehind();for(auto* p:stages)p->flushEditorChanges();},[&]{
         std::cout<<"measurement_windows_background="<<!showEditors<<'\n';
+#if JUCE_WINDOWS
+        std::cout<<"measurement_windows_offscreen="<<!showEditors<<'\n';
+#endif
         if(!showEditors){for(auto& window:windows){window->keepBehind();if(!window->backgroundStyleOK())throw std::runtime_error("Measurement editor is not attached as a visible background window");}}
         for(auto* p:stages)reportParameters("editor_ready",captureParameters(p->instance()));
         render();
