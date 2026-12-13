@@ -19,3 +19,7 @@ Select plugin or hardware, sweep controls and excitation ranges, collect frequen
 
 ## Phase 4 — Replica development
 EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neural Amp Modeler integration, independent DSP code generation and iterative fitting. Distinguish linear transfer measurement from nonlinear/time-varying identification.
+
+## Plugindoctor parity additions
+- 0.1.31: 1D harmonic frequency sweep (CI pending).
+- Next: 2D measured chirp/STFT spectrogram, configurable frequency/time resolution and full data export. Keep existing IMD maps and level sweeps.

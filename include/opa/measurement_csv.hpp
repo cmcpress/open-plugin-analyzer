@@ -35,6 +35,8 @@ inline std::vector<CsvTable> measurementTables(const std::string& raw,const std:
         {"kernel","Hammerstein orders 1-7",{"polynomial_order","frequency_hz","scaled_magnitude_db","phase_deg"}},
         {"perf_block","Performance blocks",{"block_index","elapsed_us"}},
         {"alias","Alias candidates",{"harmonic_order","unfolded_frequency_hz","folded_frequency_hz","relative_dbc"}},
+        {"frequency_sweep","1D harmonic frequency sweep",{"channel","actual_frequency_hz","fundamental_gain_db","thd_ratio","thdn_ratio","thd_valid","carrier_valid","observable_harmonics"}},
+        {"frequency_harmonic","1D individual harmonics",{"channel","actual_input_frequency_hz","harmonic_order","output_frequency_hz","peak_dbfs","relative_dbc","relative_valid"}},
         {"sweep","Distortion sweep",{"input_peak_dbfs","thd_ratio","thdn_ratio","gain_db"}},
         {"curve","Dynamics curve",{"input_peak_dbfs","output_fundamental_dbfs","gain_db"}},
         {"envelope","Dynamics envelope",{"time_ms","input_peak_dbfs","output_fundamental_dbfs","gain_db"}},
