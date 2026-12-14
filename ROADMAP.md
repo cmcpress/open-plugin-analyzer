@@ -43,3 +43,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.40: stereo null and persistent VST3 chain sessions (CI pending); persistent CLAP multi-editor and live unsaved A/B null deferred; next hardware calibration.
 
 - 0.1.41: live-chain usability and stereo display follow-up; next hardware calibration.
+
+- 0.1.42: expanded hardware calibration and reusable route profiles (CI pending). Full hardware matrix, nonlinear correction and advanced hardware capture deferred. Next Deep Capture.

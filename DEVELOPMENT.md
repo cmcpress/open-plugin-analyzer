@@ -37,3 +37,5 @@ Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Releas
 0.1.40: true stereo null capture and linked gain fit, per-basis metrics/CSV, interleaved float WAV export, persistent VST3 chain worker with multi-editor windows and all-stage save on close. Legacy mono and mixed-format offline workflows retained. Persistent CLAP GUI and live unsaved A/B null deferred. Analytical asymmetric stereo/null/transport/WAV regression. CI/user validation pending.
 
 0.1.41: explicit live-chain exit controls and save-before-hide/null/preset; paired stereo visibility and foreground opacity with extended desktop smoke checks. No changes to DSP. CI/user testing pending.
+
+0.1.42: hardware calibration file persistence, exact route matching, polarity and period repeatability, relative/measured/reference magnitude and phase, selectable sine and duration, optional direct-cable voltage reference. Synthetic profile/voltage and polarity tests added. Physical devices not available in CI; user verification pending.

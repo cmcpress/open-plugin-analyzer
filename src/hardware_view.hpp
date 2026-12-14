@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <locale>
 #include <optional>
+#include <sstream>
 
 namespace opa {
 class HardwareRecorder final:public juce::AudioIODeviceCallback {
@@ -54,12 +55,18 @@ class HardwareView final:public juce::Component,private juce::Timer {
     juce::AudioDeviceManager devices;
     std::unique_ptr<juce::AudioDeviceSelectorComponent> selector;
     juce::Label title,warning,status,levelLabel,outputLabel,inputLabel,signalLabel;
-    juce::ComboBox level,output,input,signal;
+    juce::ComboBox level,output,input,signal,duration,carrier,graphView;
+    juce::TextEditor voltageEntry;
+    juce::Label voltageLabel,calibrationInfo;
+    juce::ToggleButton directReference{"Direct cable confirmed"};
+    juce::TextButton saveCalibration{"Save cal"},loadCalibration{"Load cal"},setVoltage{"Set Vrms ref"};
     juce::ToggleButton armed{"I have checked routing, levels and disabled monitoring"};
     juce::TextButton calibrate{"Calibrate loopback"},capture{"Capture hardware"},stop{"STOP"},exportData{"Export capture"};
     HardwareRecorder recorder;
     bool running=false,calibrationRun=false,valid=false;
-    int captureInput=0,captureOutput=0,captureInputs=1,captureLevel=-36;
+    int captureInput=0,captureOutput=0,captureInputs=1,captureLevel=-36,baselineLevel=-36;
+    int captureSignal=0;double captureHz=1000;
+    std::optional<HardwareVoltageReference> voltageReference;
     juce::String captureRoute,baselineRoute,description;
     double startTime=0;
     std::optional<HardwareCalibration> baseline,detected;
@@ -79,7 +86,11 @@ class HardwareView final:public juce::Component,private juce::Timer {
         calibrate.setEnabled(!running&&ready&&armed.getToggleState());
         capture.setEnabled(!running&&ready&&armed.getToggleState()&&baseline.has_value()&&route()==baselineRoute);
         stop.setEnabled(running);exportData.setEnabled(!running&&valid);
-        for(auto* c:std::initializer_list<juce::Component*>{selector.get(),&level,&output,&input,&signal,&armed})if(c)c->setEnabled(!running);
+        saveCalibration.setEnabled(!running&&baseline.has_value()&&route()==baselineRoute);loadCalibration.setEnabled(!running&&ready);
+        setVoltage.setEnabled(!running&&valid&&!calibrationRun&&captureSignal==4&&baseline&&detected&&detected->correlation>=.8&&route()==captureRoute&&directReference.getToggleState());
+        directReference.setEnabled(!running);voltageEntry.setEnabled(!running);graphView.setEnabled(!running);
+        calibrationInfo.setText(!baseline?"No calibration":route()!=baselineRoute?"Calibration route mismatch - recalibrate or restore route":juce::String("Cal: ")+juce::String(baseline->delay)+" samples | polarity "+(baseline->polarity>0?"+":"-")+" | period residual "+juce::String(baseline->repeatabilityDb,1)+" dB"+(voltageReference?" | dBu reference set":" | no voltage ref"),juce::dontSendNotification);
+        for(auto* c:std::initializer_list<juce::Component*>{selector.get(),&level,&output,&input,&signal,&duration,&carrier,&armed})if(c)c->setEnabled(!running);
     }
     void finish(bool cancel=false){
         if(!running)return;
@@ -93,21 +104,15 @@ class HardwareView final:public juce::Component,private juce::Timer {
             if(calibrationRun){
                 auto c=estimateHardwareLoopback(s,y);auto r=hardwareResponse(s,y,c.delay);
                 if(r.points.size()<10)throw std::runtime_error("Insufficient calibration response");
-                baseline=c;baselineResponse=std::move(r);baselineRoute=captureRoute;
-                detected=c;response=baselineResponse;
-                setStatus("Loopback: "+juce::String(c.delay)+" samples | correlation "+juce::String(c.correlation,3)+" | gain "+juce::String(c.gainDb,2)+" dB | silence RMS "+juce::String(c.noiseDbfs,1)+" dBFS");
+                baseline=c;baselineResponse=std::move(r);baselineRoute=captureRoute;baselineLevel=captureLevel;voltageReference.reset();
+                detected=c;response=baselineResponse;graphView.setSelectedId(5,juce::dontSendNotification);
+                setStatus("Loopback: "+juce::String(c.delay)+" samples | correlation "+juce::String(c.correlation,3)+" | gain "+juce::String(c.gainDb,2)+" dB | silence RMS "+juce::String(c.noiseDbfs,1)+" dBFS"+(c.repeatabilityDb>-30?" | WARNING: poor period repeatability":""));
             }else{
                 if(!baseline||baselineRoute!=captureRoute)throw std::runtime_error("Calibrate this route first");
                 try{detected=estimateHardwareLoopback(s,y);}catch(const std::exception&){}
                 if(s.period){
                     response=hardwareResponse(s,y,baseline->delay);
-                    std::size_t j=0;corrected.latencySamples=baseline->delay;
-                    for(auto& q:response.points){
-                        while(j<baselineResponse.points.size()&&baselineResponse.points[j].hz<q.hz)++j;
-                        if(j==baselineResponse.points.size())break;
-                        auto& b=baselineResponse.points[j];if(b.hz!=q.hz||b.db<-80)continue;
-                        corrected.points.push_back({q.hz,q.db-b.db,std::remainder(q.phaseDegrees-b.phaseDegrees,360.),q.unwrappedDegrees-b.unwrappedDegrees});
-                    }
+                    corrected=relativeHardwareResponse(response,baselineResponse);graphView.setSelectedId(1,juce::dontSendNotification);
                 }
                 setStatus("Capture complete. Raw audio retained. Aligned by loopback: "+juce::String(baseline->delay)+" samples. "+(detected?"DUT pilot: "+juce::String(detected->delay)+" samples.":juce::String("DUT pilot not reliably detected.")));
             }
@@ -126,10 +131,11 @@ class HardwareView final:public juce::Component,private juce::Timer {
             if(captureInput<0||captureInput>=captureInputs||captureOutput<0||captureOutput>=d->getActiveOutputChannels().countNumberOfSetBits())throw std::runtime_error("Select an enabled input and output channel");
             captureRoute=route();if(!loopback&&(!baseline||captureRoute!=baselineRoute))throw std::runtime_error("Calibrate the selected route first");
             auto kind=loopback?NullSignal::white:signal.getSelectedId()==1?NullSignal::white:signal.getSelectedId()==2?NullSignal::sweep:signal.getSelectedId()==3?NullSignal::multitone:signal.getSelectedId()==4?NullSignal::sine:NullSignal::impulse;
-            captureLevel=level.getSelectedId()-101;
-            recorder.configure(makeHardwareStimulus(static_cast<unsigned>(rate),std::pow(10.,captureLevel/20.),kind),captureOutput,captureInputs);
+            captureLevel=level.getSelectedId()-101;captureSignal=loopback?1:signal.getSelectedId();captureHz=carrier.getSelectedId();
+            directReference.setToggleState(false,juce::dontSendNotification);
+            recorder.configure(makeHardwareStimulus(static_cast<unsigned>(rate),std::pow(10.,captureLevel/20.),kind,duration.getSelectedId()/10.,captureHz),captureOutput,captureInputs);
             calibrationRun=loopback;valid=false;response={};corrected={};description=loopback?"Loopback broadband":signal.getText();
-            if(loopback){baseline.reset();baselineResponse={};baselineRoute.clear();}
+            if(loopback){baseline.reset();baselineResponse={};baselineRoute.clear();voltageReference.reset();}
             running=true;startTime=juce::Time::getMillisecondCounterHiRes();
             setStatus(loopback?"Calibrating: output is active...":"Capturing: output is active...");
             devices.addAudioCallback(&recorder);refresh();repaint();
@@ -144,6 +150,21 @@ class HardwareView final:public juce::Component,private juce::Timer {
         }else refresh();
     }
     static std::filesystem::path path(const juce::File& f){return std::filesystem::u8path(f.getFullPathName().toStdString());}
+    void voltageCalibrate(){
+        if(!setVoltage.isEnabled())return;
+        try{auto raw=voltageEntry.getText().trim().toStdString();std::size_t used=0;auto volts=std::stod(raw,&used);if(used!=raw.size()||captureHz!=1000)throw std::runtime_error("Use a 1 kHz direct-loopback sine and measured RMS volts");
+            voltageReference=hardwareVoltageReference(recorder.stimulus,recorder.captured[captureInput],detected->delay,volts);
+            directReference.setToggleState(false,juce::dontSendNotification);setStatus("Voltage reference set | output 0 dBFS RMS = "+juce::String(voltageReference->outputOffsetDbu(),2)+" dBu | input = "+juce::String(voltageReference->inputOffsetDbu(),2)+" dBu. Keep physical gains unchanged.");refresh();
+        }catch(const std::exception& e){setStatus(juce::String(e.what()));}
+    }
+    void profileFile(bool saveProfile){
+        if(running||(saveProfile&&!saveCalibration.isEnabled()))return;
+        chooser=std::make_unique<juce::FileChooser>(saveProfile?"Save route calibration":"Load route calibration",juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("loopback.opa-cal"),"*.opa-cal");
+        chooser->launchAsync((saveProfile?juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::warnAboutOverwriting:juce::FileBrowserComponent::openMode)|juce::FileBrowserComponent::canSelectFiles,[safe=juce::Component::SafePointer<HardwareView>(this),saveProfile](const juce::FileChooser& fc){auto* self=safe.getComponent();if(!self||self->running)return;auto file=fc.getResult();if(file==juce::File{})return;
+            try{if(saveProfile){if(!self->baseline||self->route()!=self->baselineRoute)throw std::runtime_error("Calibration route changed");if(!file.hasFileExtension("opa-cal"))file=file.withFileExtension("opa-cal");auto* dev=self->devices.getCurrentAudioDevice();if(!dev)throw std::runtime_error("No audio device");HardwareProfile p{self->baselineRoute.toStdString(),static_cast<unsigned>(std::llround(dev->getCurrentSampleRate())),self->baselineLevel,*self->baseline,self->baselineResponse,self->voltageReference};std::ostringstream out;writeHardwareProfile(out,p);if(!file.replaceWithText(juce::String::fromUTF8(out.str().c_str())))throw std::runtime_error("Cannot save calibration");self->setStatus("Calibration saved");}
+            else{if(file.getSize()<=0||file.getSize()>32*1024*1024)throw std::runtime_error("Invalid calibration file size");std::istringstream in(file.loadFileAsString().toStdString());auto p=readHardwareProfile(in);auto* dev=self->devices.getCurrentAudioDevice();if(!dev||self->route().toStdString()!=p.route||std::abs(dev->getCurrentSampleRate()-p.rate)>.01)throw std::runtime_error("Calibration does not match current device, rate, buffer and selected route");self->baseline=p.calibration;self->baselineResponse=std::move(p.response);self->baselineLevel=p.peakDbfs;self->baselineRoute=juce::String::fromUTF8(p.route.c_str());self->voltageReference=p.voltage;self->response=self->baselineResponse;self->corrected={};self->valid=false;self->armed.setToggleState(false,juce::dontSendNotification);self->directReference.setToggleState(false,juce::dontSendNotification);self->setStatus("Calibration restored - verify physical routing and gains before arming");}self->refresh();self->repaint();}catch(const std::exception& e){self->setStatus(juce::String(e.what()));}
+        });
+    }
     void save(){
         if(!valid||running)return;
         chooser=std::make_unique<juce::FileChooser>("Choose a parent folder for hardware capture",juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
@@ -168,6 +189,9 @@ class HardwareView final:public juce::Component,private juce::Timer {
                 writeResponse("measured-response.csv",self->response);writeResponse("loopback-response.csv",self->baselineResponse);writeResponse("loopback-relative-response.csv",self->corrected);
                 std::ofstream meta(path(folder.getChildFile("capture.txt")));meta.imbue(std::locale::classic());meta<<std::setprecision(12)<<"route="<<self->captureRoute.toStdString()<<"\ntest="<<self->description.toStdString()<<"\nsample_rate="<<s.rate<<"\npeak_dbfs="<<self->captureLevel<<"\nselected_output_ordinal="<<self->captureOutput+1<<"\nselected_input_ordinal="<<self->captureInput+1<<"\nreturn_channels="<<self->captureInputs<<"\npilot_start="<<s.pilotStart<<"\npilot_length="<<s.pilotLength<<"\npayload_start="<<s.payloadStart<<"\npayload_length="<<s.payloadLength<<"\nperiod="<<s.period<<"\nloopback_delay_samples="<<delay<<"\n";
                 if(self->baseline)meta<<"loopback_correlation="<<self->baseline->correlation<<"\nloopback_gain_db="<<self->baseline->gainDb<<"\nloopback_silence_rms_dbfs="<<self->baseline->noiseDbfs<<'\n';
+                if(self->baseline)meta<<"loopback_polarity="<<self->baseline->polarity<<"\nloopback_period_residual_db="<<self->baseline->repeatabilityDb<<"\nloopback_peak_dbfs="<<self->baselineLevel<<'\n';
+                if(self->voltageReference&&self->captureRoute==self->baselineRoute){auto& v=*self->voltageReference;meta<<"voltage_reference_vrms="<<v.voltsRms<<"\noutput_rms_to_dbu_offset="<<v.outputOffsetDbu()<<"\ninput_rms_to_dbu_offset="<<v.inputOffsetDbu()<<'\n';}
+                meta<<"requested_sine_frequency_hz="<<self->captureHz<<'\n';
                 if(self->detected)meta<<"detected_pilot_delay_samples="<<self->detected->delay<<"\ndetected_pilot_correlation="<<self->detected->correlation<<'\n';
                 meta.close();if(!meta)throw std::runtime_error("Cannot write metadata");
                 self->setStatus("Exported: "+folder.getFullPathName());
@@ -182,35 +206,40 @@ public:
         warning.setColour(juce::Label::textColourId,juce::Colour(0xffffc67a));warning.setJustificationType(juce::Justification::centredLeft);
         auto error=devices.initialise(2,2,nullptr,true);
         selector=std::make_unique<juce::AudioDeviceSelectorComponent>(devices,1,2,1,2,false,false,false,false);
-        for(auto* c:std::initializer_list<juce::Component*>{&title,&warning,&status,selector.get(),&levelLabel,&outputLabel,&inputLabel,&signalLabel,&level,&output,&input,&signal,&armed,&calibrate,&capture,&stop,&exportData})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<juce::Component*>{&title,&warning,&status,selector.get(),&levelLabel,&outputLabel,&inputLabel,&signalLabel,&level,&output,&input,&signal,&armed,&calibrate,&capture,&stop,&exportData,&duration,&carrier,&graphView,&voltageEntry,&voltageLabel,&calibrationInfo,&directReference,&saveCalibration,&loadCalibration,&setVoltage})addAndMakeVisible(c);
         levelLabel.setText("Output peak",juce::dontSendNotification);outputLabel.setText("Output*",juce::dontSendNotification);inputLabel.setText("Return*",juce::dontSendNotification);signalLabel.setText("Test signal",juce::dontSendNotification);
         for(int db:{-60,-48,-36,-30,-24,-18,-12})level.addItem(juce::String(db)+" dBFS",db+101);level.setSelectedId(65);
         for(int i=1;i<=2;++i){output.addItem(juce::String(i),i);input.addItem(juce::String(i),i);}output.setSelectedId(1);input.setSelectedId(1);
         output.setTooltip("Ordinal within enabled output channels");input.setTooltip("Ordinal within enabled inputs; both enabled returns are captured");
-        signal.addItem("Periodic broadband",1);signal.addItem("Log sweep",2);signal.addItem("Multitone",3);signal.addItem("1 kHz sine",4);signal.addItem("Impulse",5);signal.setSelectedId(1);
-        armed.onClick=[this]{refresh();};output.onChange=input.onChange=[this]{armed.setToggleState(false,juce::dontSendNotification);refresh();};
+        signal.addItem("Periodic broadband",1);signal.addItem("Log sweep",2);signal.addItem("Multitone",3);signal.addItem("Sine",4);signal.addItem("Impulse",5);signal.setSelectedId(1);
+        for(int x:{5,10,20,30,50})duration.addItem(juce::String(x/10.,1)+" s payload",x);duration.setSelectedId(20);
+        for(int x:{50,100,500,1000,2000,5000,10000})carrier.addItem(juce::String(x)+" Hz",x);carrier.setSelectedId(1000);
+        graphView.addItem("Relative magnitude",1);graphView.addItem("Relative phase",2);graphView.addItem("Measured magnitude",3);graphView.addItem("Measured phase",4);graphView.addItem("Loopback magnitude",5);graphView.addItem("Loopback phase",6);graphView.setSelectedId(1);graphView.onChange=[this]{repaint();};
+        voltageLabel.setText("Measured Vrms",juce::dontSendNotification);voltageEntry.setTextToShowWhenEmpty("e.g. 0.123",juce::Colours::grey);voltageEntry.setTooltip("Measure actual voltage at the direct line-level connection during a 1 kHz sine capture. Both converter gains must stay unchanged.");
+        directReference.onClick=[this]{refresh();};setVoltage.onClick=[this]{voltageCalibrate();};saveCalibration.onClick=[this]{profileFile(true);};loadCalibration.onClick=[this]{profileFile(false);};
+        armed.onClick=[this]{refresh();};output.onChange=input.onChange=level.onChange=signal.onChange=duration.onChange=carrier.onChange=[this]{armed.setToggleState(false,juce::dontSendNotification);directReference.setToggleState(false,juce::dontSendNotification);refresh();};
         calibrate.onClick=[this]{begin(true);};capture.onClick=[this]{begin(false);};stop.onClick=[this]{finish(true);};exportData.onClick=[this]{save();};
-        setStatus(error.isEmpty()?"Select route. Connect output directly to return for loopback calibration. *Enabled-channel order.":error);
+        graphView.setSelectedId(3,juce::dontSendNotification);setStatus(error.isEmpty()?"Select route. Connect output directly to return for loopback calibration. *Enabled-channel order.":error);
         refresh();startTimer(100);
     }
     ~HardwareView()override{stopTimer();if(running)finish(true);chooser.reset();selector.reset();devices.closeAudioDevice();setLookAndFeel(nullptr);}
     void shutdown(){if(running)finish(true);armed.setToggleState(false,juce::dontSendNotification);devices.closeAudioDevice();}
     void paint(juce::Graphics& g)override{
         g.fillAll(juce::Colour(0xff14171c));
-        auto r=getLocalBounds().reduced(14).withTrimmedTop(438).withTrimmedBottom(58).toFloat();
+        auto r=getLocalBounds().reduced(14).withTrimmedTop(532).withTrimmedBottom(58).toFloat();
         if(r.getHeight()<30)return;
         g.setColour(juce::Colour(0xff20252d));g.fillRoundedRectangle(r,5);
         auto inner=r.reduced(38,24);if(inner.getHeight()<20)return;
-        auto& points=corrected.points.empty()?response.points:corrected.points;
+        int view=graphView.getSelectedId();bool phase=view%2==0;auto& points=(view<=2?corrected:view<=4?response:baselineResponse).points;
         g.setColour(juce::Colours::lightgrey);g.setFont(12.f);
-        g.drawText(corrected.points.empty()?"Measured broadband magnitude (includes converters)":"Loopback-relative magnitude (integer delay removed)",r.removeFromTop(22).toNearestInt(),juce::Justification::centred);
-        if(points.empty())return;
-        double lo=-36,hi=12;for(auto& q:points){lo=std::min(lo,q.db);hi=std::max(hi,q.db);}
+        g.drawText(graphView.getText()+(phase?" (wrapped degrees)":" (dB)"),r.removeFromTop(22).toNearestInt(),juce::Justification::centred);
+        if(points.empty()){g.drawText("Select measured or loopback view, or capture DUT broadband",inner.toNearestInt(),juce::Justification::centred);return;}
+        auto value=[&](const ResponsePoint& q){return phase?q.phaseDegrees:q.db;};double lo=phase?-180:-36,hi=phase?180:12;for(auto& q:points){lo=std::min(lo,value(q));hi=std::max(hi,value(q));}
         auto X=[&](double f){return inner.getX()+inner.getWidth()*static_cast<float>(std::log(f/20)/std::log(1000.));};
         auto Y=[&](double db){return inner.getBottom()-inner.getHeight()*static_cast<float>((db-lo)/(hi-lo));};
         for(int i=0;i<=4;++i){auto db=lo+(hi-lo)*i/4;g.setColour(juce::Colour(0xff37404a));g.drawHorizontalLine(static_cast<int>(Y(db)),inner.getX(),inner.getRight());g.setColour(juce::Colours::lightgrey);g.drawText(juce::String(db,0),0,static_cast<int>(Y(db))-7,48,14,juce::Justification::centredRight);}
         for(double f:{20.,100.,1000.,10000.,20000.}){auto x=X(f);g.setColour(juce::Colour(0xff37404a));g.drawVerticalLine(static_cast<int>(x),inner.getY(),inner.getBottom());g.setColour(juce::Colours::lightgrey);g.drawText(juce::String(f,0),static_cast<int>(x)-24,static_cast<int>(inner.getBottom()),48,16,juce::Justification::centred);}
-        juce::Path p;bool first=true;for(auto& q:points){if(first){p.startNewSubPath(X(q.hz),Y(q.db));first=false;}else p.lineTo(X(q.hz),Y(q.db));}g.setColour(juce::Colour(0xff55d6b7));g.strokePath(p,juce::PathStrokeType(1.4f));
+        juce::Path p;bool first=true;double prev=0;for(auto& q:points){auto v=value(q);if(first||(phase&&std::abs(v-prev)>180)){p.startNewSubPath(X(q.hz),Y(v));first=false;}else p.lineTo(X(q.hz),Y(v));prev=v;}g.setColour(juce::Colour(0xff55d6b7));g.strokePath(p,juce::PathStrokeType(1.4f));
     }
     void resized()override{
         auto r=getLocalBounds().reduced(14);title.setBounds(r.removeFromTop(28));warning.setBounds(r.removeFromTop(62));selector->setBounds(r.removeFromTop(235));
@@ -219,13 +248,15 @@ public:
         n=4;for(auto* c:{&level,&output,&input,&signal})c->setBounds(controls.removeFromLeft(controls.getWidth()/n--).reduced(2));
         armed.setBounds(r.removeFromTop(26));auto actions=r.removeFromTop(32);n=4;
         for(auto* b:{&calibrate,&capture,&stop,&exportData})b->setBounds(actions.removeFromLeft(actions.getWidth()/n--).reduced(2));
+        auto opts=r.removeFromTop(30);duration.setBounds(opts.removeFromLeft(120).reduced(2));carrier.setBounds(opts.removeFromLeft(100).reduced(2));graphView.setBounds(opts.removeFromLeft(165).reduced(2));saveCalibration.setBounds(opts.removeFromLeft(100).reduced(2));loadCalibration.setBounds(opts.removeFromLeft(100).reduced(2));
+        auto volts=r.removeFromTop(30);voltageLabel.setBounds(volts.removeFromLeft(112));voltageEntry.setBounds(volts.removeFromLeft(100).reduced(2));directReference.setBounds(volts.removeFromLeft(190));setVoltage.setBounds(volts.removeFromLeft(125).reduced(2));calibrationInfo.setBounds(r.removeFromTop(25));
         status.setBounds(r.removeFromBottom(55));
     }
 };
 class HardwareWindow final:public juce::DocumentWindow {
 public:
     HardwareWindow():DocumentWindow("OpenPluginAnalyzer - Hardware",juce::Colour(0xff14171c),closeButton){
-        setUsingNativeTitleBar(true);setContentOwned(new HardwareView(),true);setResizable(true,true);setResizeLimits(760,650,2400,1600);centreWithSize(920,780);setVisible(true);
+        setUsingNativeTitleBar(true);setContentOwned(new HardwareView(),true);setResizable(true,true);setResizeLimits(760,700,2400,1600);centreWithSize(920,820);setVisible(true);
     }
     void closeButtonPressed()override{
         if(auto* v=dynamic_cast<HardwareView*>(getContentComponent()))v->shutdown();
