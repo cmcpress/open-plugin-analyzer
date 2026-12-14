@@ -47,3 +47,5 @@ Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Releas
 0.1.44: unified external-hardware target, custom fixed-layout settings with explicit routing, calibrated linear main graph, deterministic bounded batch replay through common mono DSP, one-shot arm, cancellation and raw WAV export. Synthetic batch/reference equivalence and safety guards. Real hardware and UI verification pending. No full stereo or long maps yet.
 
 0.1.44 follow-up: explicit settings field labels, verify actual hardware route against requested channel/rate/buffer, prevent stale raw exports after routing changes, and disable unsupported hardware submodes/channel/unsafe level options while preserving plugin availability.
+
+0.1.45: multichannel IR direct/sweep capture, true stereo path ordering, per-path decay selection, WAV float export with linked normalization, optional tail trim and latency restoration; aggregate cap 3M samples and 32 MiB wire. Known matrix, sweep inverse and multichannel WAV tests. Hardware remains mono; CI and user testing pending.

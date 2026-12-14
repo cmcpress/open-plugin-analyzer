@@ -175,7 +175,7 @@ class HardwareView final:public juce::Component,private juce::Timer {
                     HardwareBatch replay(settings->spec,sent,returned);
                     emitMeasurement(replay,false,*settings,out);replay.verify();
                 }
-                auto wire=out.str();if(wire.size()>16*1024*1024)throw std::runtime_error("Measurement data exceeds display limit");
+                auto wire=out.str();if(wire.size()>32*1024*1024)throw std::runtime_error("Measurement data exceeds display limit");
                 lastMain=true;setStatus("Hardware measurement complete");refresh();if(done)done(true,juce::String::fromUTF8(wire.c_str()),"Hardware measurement complete");return;
             }
             auto c=estimateHardwareLoopback(s,y);detected=c;

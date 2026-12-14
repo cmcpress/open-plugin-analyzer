@@ -25,5 +25,17 @@ int main(){try{
     bool rejected=false;try{opa::decodeReverbRaw(wire.str(),s.impulse.size()+1);}catch(...){rejected=true;}if(!rejected)return 6;
     std::ostringstream out;opa::emitMeasurement(g,false,opa::parseSettings({"48000","127","4096","-18","1000","reverb","1","0","0.1"}),out);
     auto tables=opa::measurementTables(out.str(),{});if(tables.size()<2||tables[0].id!="reverb_fit"||out.str().find("reverb_end=1")==std::string::npos)return 7;
+    struct Matrix final:opa::Processor{
+        void prepare(opa::ProcessSpec)override{}void reset()override{}void process(std::span<double>)override{}std::size_t latency()const override{return 0;}bool supportsStereo()const override{return true;}
+        void processStereo(std::span<double> l,std::span<double> r)override{for(std::size_t i=0;i<l.size();++i){auto x=l[i],y=r[i];l[i]=.1*x+.3*y;r[i]=.2*x+.4*y;}}
+    } matrix;
+    auto multi=opa::captureReverb(matrix,{48000,127},.5,1,.1,6);
+    if(multi.channels()!=4)return 9;for(int i=0;i<4;++i)if(std::abs(multi.path(i)[0]-.05*(i+1))>1e-7)return 10;
+    std::ostringstream m;opa::emitReverb(multi,m);for(int i=0;i<4;++i)if(opa::decodeReverbRaw(m.str(),48000,i)!=multi.path(i))return 11;
+    auto stereo=opa::captureReverb(matrix,{48000,127},.5,1,.1,5);if(stereo.channels()!=2||std::abs(stereo.path(0)[0]-.2)>1e-7||std::abs(stereo.path(1)[0]-.3)>1e-7)return 12;
+    auto sweep=opa::reverbSweep(8000,.5,2);std::vector<double> y(sweep.size()+7999);for(std::size_t i=0;i<sweep.size();++i)y[i+37]=.5*sweep[i];
+    auto ir=opa::deconvolveReverb(sweep,y,8000,.5);auto max=std::max_element(ir.begin(),ir.end());if(max-ir.begin()!=37||*max<.18||*max>.26)return 13;
+    auto swept=opa::captureReverb(g,{8000,127},.5,1,.1,0,2);if(swept.sweepSeconds!=2||swept.impulse[0]<.18||swept.impulse[0]>.26)return 14;
+    auto file=std::filesystem::temp_directory_path()/"opa-ir-four-test.wav";opa::writeIrWav(file,multi);std::ifstream wav(file,std::ios::binary);wav.seekg(20);auto format=wav.get()|(wav.get()<<8);auto ch=wav.get()|(wav.get()<<8);wav.seekg(80);std::array<unsigned char,4> bytes{};wav.read(reinterpret_cast<char*>(bytes.data()),4);auto bits=std::uint32_t(bytes[0])|(std::uint32_t(bytes[1])<<8)|(std::uint32_t(bytes[2])<<16)|(std::uint32_t(bytes[3])<<24);wav.close();auto size=std::filesystem::file_size(file);std::filesystem::remove(file);if(format!=0xfffe||ch!=4||size!=80+48000*16||std::abs(std::bit_cast<float>(bits)-.1)>1e-7)return 15;
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 8;}}

@@ -64,9 +64,9 @@ Result runWorker(StringArray args, int timeoutMs) {
         FileInputStream stream(output);
         if(stream.openedOk()){
             // Match the live mailbox bound. Stereo matrices exceed the old 1 MiB limit.
-            constexpr int limit=16*1024*1024;
+            constexpr int limit=32*1024*1024;
             const auto length=stream.getTotalLength();
-            if(length>limit){code=code==0?1:code;result="Worker output exceeds 16 MiB limit ("+String(length)+" bytes)";}
+            if(length>limit){code=code==0?1:code;result="Worker output exceeds 32 MiB limit ("+String(length)+" bytes)";}
             else{
             auto size=static_cast<int>(length);
             std::vector<char> bytes(static_cast<std::size_t>(std::max(0,size))+1);
@@ -122,7 +122,7 @@ public:
         }
         exportReport.setEnabled(csv.isNotEmpty());
         exportReport.onClick=[this]{
-            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.44.csv"),"*.csv");
+            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.45.csv"),"*.csv");
             chooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
                 [safe=Component::SafePointer<ValidationPanel>(this)](const FileChooser& fc){
                     if(auto* self=safe.getComponent()){
@@ -577,11 +577,13 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     ComboBox scopeShape,scopeCycles,scopeChannel;
     ComboBox noiseMode,noiseAverages,noiseChannel,noiseSettle,noiseView,noiseFloor,noiseFft;
     opa::NoiseView noisePlot;
-    ComboBox reverbDuration,reverbSettle,reverbChannel,reverbView,reverbBand,reverbFloor;
+    ComboBox reverbDuration,reverbSettle,reverbChannel,reverbView,reverbBand,reverbFloor,reverbExcitation,reverbPath;
+    ToggleButton irNormalize{"Normalize"},irTrim{"Trim tail"},irLatency{"Restore latency"};
+    TextButton reverbWav{"Export IR WAV"};
     TextButton reverbRaw{"Export IR CSV"},reverbZoom{"Reset zoom"};
     opa::ReverbView reverbPlot;
     bool reverbSelected()const{return analysis.getSelectedId()==12;}
-    void appendReverb(StringArray& args)const{args.add("reverb");args.add(String(reverbDuration.getSelectedId()));args.add(String(reverbChannel.getSelectedId()-1));args.add(String(reverbSettle.getSelectedId()/10.,1));}
+    void appendReverb(StringArray& args)const{args.add("reverb");args.add(String(reverbDuration.getSelectedId()));args.add(String(reverbChannel.getSelectedId()-1));args.add(String(reverbSettle.getSelectedId()/10.,1));args.add(String(reverbExcitation.getSelectedId()==1?0:reverbExcitation.getSelectedId()==2?2:5));}
     void updateReverbDisplay(){reverbPlot.display(reverbView.getSelectedId()-1,reverbBand.getSelectedId()-1,-reverbFloor.getSelectedId());}
     bool noiseSelected()const{return analysis.getSelectedId()==11;}
     void appendNoise(StringArray& args)const{args.add("noise");args.add(String(noiseMode.getSelectedId()-1));args.add(String(noiseAverages.getSelectedId()));args.add(String(noiseChannel.getSelectedId()-1));args.add(String(noiseSettle.getSelectedId()/10.,1));}
@@ -626,7 +628,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.44 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.45 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -647,7 +649,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(r.code!=0)output=r.output;
         else{
             for(auto& line:StringArray::fromLines(r.output)){
-                if(line.startsWith("reverb_raw=")||line.startsWith("reverb_decay=")||line.startsWith("noise_psd=")||line.startsWith("dynamic_sample=")||line.startsWith("scope_sample=")||line.startsWith("imd_pair_cell=")||line.startsWith("imd_pair_axis=")||line.startsWith("imd_pair_skipped=")||line.startsWith("distortion_map_cell=")||line.startsWith("distortion_map_harmonic=")||line.startsWith("distortion_map_frequency=")||line.startsWith("spectrogram_row=")||line.startsWith("frequency_sweep=")||line.startsWith("frequency_harmonic=")||line.startsWith("stereo_point=")||line.startsWith("point=")||line.startsWith("wave=")||line.startsWith("spectrum=")||
+                if(line.startsWith("reverb_raw")||line.startsWith("reverb_decay=")||line.startsWith("noise_psd=")||line.startsWith("dynamic_sample=")||line.startsWith("scope_sample=")||line.startsWith("imd_pair_cell=")||line.startsWith("imd_pair_axis=")||line.startsWith("imd_pair_skipped=")||line.startsWith("distortion_map_cell=")||line.startsWith("distortion_map_harmonic=")||line.startsWith("distortion_map_frequency=")||line.startsWith("spectrogram_row=")||line.startsWith("frequency_sweep=")||line.startsWith("frequency_harmonic=")||line.startsWith("stereo_point=")||line.startsWith("point=")||line.startsWith("wave=")||line.startsWith("spectrum=")||
                    line.startsWith("envelope=")||line.startsWith("harmonic=")||line.startsWith("curve=")||
                    line.startsWith("imd_map=")||line.startsWith("imd_map_column=")||line.startsWith("imd_product=")||line.startsWith("imd_level=")||line.startsWith("imd_frequency=")||line.startsWith("alias=")||line.startsWith("sweep=")||line.startsWith("kernel=")||line.startsWith("perf_block="))continue;
                 output+=line+"\n";
@@ -1025,7 +1027,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         else measure.setButtonText(analysis.getSelectedId()==8?"Null test":"Measure plugin");
         if(analysis.getSelectedId()==8){measure.setEnabled(!b&&(!chains[0].empty()||!chains[1].empty()));reference.setEnabled(false);}
         linearMethod.setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));stereoMethod.setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));
-        for(auto* control:std::initializer_list<Component*>{&sweepKind,&sweepDensity,&sweepBasis,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&mapDensity,&mapLow,&mapHigh,&mapStep,&scopeShape,&scopeCycles,&scopeChannel,&toneView,&dynamicsRun,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseFft,&reverbDuration,&reverbSettle,&reverbChannel})control->setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));
+        for(auto* control:std::initializer_list<Component*>{&sweepKind,&sweepDensity,&sweepBasis,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&mapDensity,&mapLow,&mapHigh,&mapStep,&scopeShape,&scopeCycles,&scopeChannel,&toneView,&dynamicsRun,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseFft,&reverbDuration,&reverbSettle,&reverbChannel,&reverbExcitation})control->setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));
         nullChannels.setEnabled(!b);nullBasis.setEnabled(!b&&nullChannels.getSelectedId()==2);nullSignal.setEnabled(!b);nullDuration.setEnabled(!b);nullImport.setEnabled(!b);nullAlign.setEnabled(!b);nullMatch.setEnabled(!b);nullRepeat.setEnabled(!b);nullExport.setEnabled(!b&&nullResult.has_value()&&valid);
         hardwareTarget.setEnabled(!b&&(!hardwareWindow||!hardwareWindow->view().isRunning()));hardwareButton.setEnabled(!b);hardwareArm.setVisible(hardwareMode());hardwareRaw.setVisible(hardwareMode());
         if(hardwareMode()){
@@ -1071,7 +1073,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }else status.setText(id==8?"Choose A or B, add selected plugin, then run Null test":"Click Measure to run this analysis",dontSendNotification);
         setBusy(busy);
     }
-    void clearResult(){hardwareRaw.setEnabled(false);reverbPlot.clear();reverbRaw.setEnabled(false);noisePlot.clear();dynamicPlot.clear();scopePlot.clear();imdPairPlot.clear();distortionMapPlot.clear();spectrogramPlot.clear();spectrogramPng.setEnabled(false);for(auto& channel:frequencyCurves)for(auto& points:channel)points.clear();for(auto& path:stereoPoints)path.clear();nullResult.reset();nullExport.setEnabled(false);setSource("No measurement yet");lastCsv.clear();lastTables.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
+    void clearResult(){hardwareRaw.setEnabled(false);reverbPlot.clear();reverbRaw.setEnabled(false);reverbWav.setEnabled(false);reverbPath.clear(dontSendNotification);noisePlot.clear();dynamicPlot.clear();scopePlot.clear();imdPairPlot.clear();distortionMapPlot.clear();spectrogramPlot.clear();spectrogramPng.setEnabled(false);for(auto& channel:frequencyCurves)for(auto& points:channel)points.clear();for(auto& path:stereoPoints)path.clear();nullResult.reset();nullExport.setEnabled(false);setSource("No measurement yet");lastCsv.clear();lastTables.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
     bool linear()const{return analysis.getSelectedId()==2;}
     StringArray settings()const{return {String(rate.getSelectedId()),String(block.getSelectedId()),String(noiseSelected()?noiseFft.getSelectedId():fftSize.getSelectedId()),String(level.getSelectedId()-101),String(toneFrequency.getSelectedId())};}
     void captureMetadata(bool ref){
@@ -1252,7 +1254,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         imdStep.setVisible(imdMode&&(imdRun.getSelectedId()==2||imdRun.getSelectedId()==4));imdPairFloor.setVisible(pairMap);imdPairTop.setVisible(pairMap);imdPairPlot.setVisible(pairMap);if(pairMap)updatePairDisplay();
         for(auto* c:std::initializer_list<Component*>{&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport})c->setVisible(nullMode);
         bool fs=frequencySweepSelected(),sp=spectrogramSelected(),dm=distortionMapSelected(),sc=extendedScope(),ed=extendedDynamics(),nz=noiseSelected(),rv=reverbSelected();
-        reverbPlot.setVisible(rv);for(auto* control:std::initializer_list<Component*>{&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom})control->setVisible(rv);
+        reverbPlot.setVisible(rv);for(auto* control:std::initializer_list<Component*>{&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency})control->setVisible(rv);
         noisePlot.setVisible(nz);for(auto* control:std::initializer_list<Component*>{&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft})control->setVisible(nz);
         dynamicPlot.setVisible(ed);dynamicsRun.setVisible(dyn);for(auto* control:std::initializer_list<Component*>{&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel})control->setVisible(ed);
         scopePlot.setVisible(sc);for(auto* control:std::initializer_list<Component*>{&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeReset})control->setVisible(sc);scopeInput.setVisible(sc&&toneView.getSelectedId()==5);scopeOutput.setVisible(sc&&toneView.getSelectedId()==5);if(sc)updateScopeDisplay();
@@ -1525,7 +1527,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto response=sessionDir.getChildFile("response");
         if(sessionPending&&response.existsAsFile()){
             std::optional<std::string> message;
-            try{message=opa::consumeMailbox(std::filesystem::u8path(response.getFullPathName().toStdString()),16*1024*1024);}
+            try{message=opa::consumeMailbox(std::filesystem::u8path(response.getFullPathName().toStdString()),32*1024*1024);}
             catch(const std::exception& e){diagnostic("MAILBOX READ ERROR",String(e.what()));cancelActive("Invalid editor response");return;}
             if(!message)return;
             auto data=String::fromUTF8(message->data(),static_cast<int>(message->size()));
@@ -1636,6 +1638,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         for(int id:{1,2,4})sweepKind.setItemEnabled(id,!active);
         dynamicsRun.setItemEnabled(1,!active);for(int id=2;id<=5;++id)imdRun.setItemEnabled(id,!active);noiseMode.setItemEnabled(3,!active);
         for(auto* c:{&scopeChannel,&dynamicChannel,&spectrogramChannel,&noiseChannel,&reverbChannel}){for(int id=2;id<=5;++id)c->setItemEnabled(id,!active);if(active)c->setSelectedId(1,dontSendNotification);}
+        reverbChannel.setItemEnabled(6,!active);reverbChannel.setItemEnabled(7,!active);
         for(int id=0;id<level.getNumItems();++id){auto v=level.getItemId(id);level.setItemEnabled(v,!active||v<=89);}
         for(int id=0;id<dynamicHigh.getNumItems();++id){auto v=dynamicHigh.getItemId(id);dynamicHigh.setItemEnabled(v,!active||v<=89);}
         if(active){sweepKind.setSelectedId(3,dontSendNotification);if(dynamicsRun.getSelectedId()==1)dynamicsRun.setSelectedId(2,sendNotificationSync);if(dynamicHigh.getSelectedId()>89)dynamicHigh.setSelectedId(89,dontSendNotification);imdRun.setSelectedId(1,dontSendNotification);if(noiseMode.getSelectedId()==3)noiseMode.setSelectedId(1,sendNotificationSync);}
@@ -1744,15 +1747,32 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             try{std::ofstream out(std::filesystem::u8path(file.getFullPathName().toStdString()),std::ios::binary|std::ios::trunc);out.imbue(std::locale::classic());opa::writeReverbCsv(*snapshot,out);out.close();if(!out)throw std::runtime_error("CSV close failed");self->status.setText("Full impulse CSV saved",dontSendNotification);}catch(const std::exception& ex){self->status.setText("Export failed: "+String(ex.what()),dontSendNotification);}
         }});
     }
+    void exportReverbWav(){
+        auto snapshot=reverbPlot.data();if(!snapshot)return;
+        opa::IrWavOptions options{irNormalize.getToggleState(),irTrim.getToggleState(),irLatency.getToggleState()};
+        auto name=snapshot->channels()==4?"ir-true-stereo-LL-LR-RL-RR.wav":snapshot->channels()==2?"ir-stereo.wav":"ir-mono.wav";
+        exportChooser=std::make_unique<FileChooser>("Export convolution impulse response (float32 WAV)",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile(name),"*.wav");
+        exportChooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,[safe=Component::SafePointer<MainView>(this),snapshot,options](const FileChooser& fc){if(auto* self=safe.getComponent()){
+            auto file=fc.getResult();if(file==File{})return;if(!file.hasFileExtension("wav"))file=file.withFileExtension("wav");
+            try{opa::writeIrWav(nativePath(file),*snapshot,options);self->status.setText("IR WAV saved | "+String(static_cast<int>(snapshot->channels()))+" channel(s)",dontSendNotification);}catch(const std::exception& e){self->status.setText("IR export failed: "+String(e.what()),dontSendNotification);}
+        }});
+    }
+    void selectReverbPath(){
+        auto snapshot=reverbPlot.data();int i=reverbPath.getSelectedId()-1;if(!snapshot||i<0||static_cast<std::size_t>(i)>=snapshot->channels())return;
+        try{reverbPlot.selectPath(static_cast<std::size_t>(i));auto& bands=reverbPlot.bands();
+            auto fit=[](double x){return x<0?String("N/A"):String(x,3)+" s";};gain=fit(bands[0].fit[0].seconds);thd=fit(bands[0].fit[1].seconds);thdn=fit(bands[0].fit[2].seconds);
+            measurementMeta["reverb_path"]=snapshot->pathName(i);std::ostringstream out;out.imbue(std::locale::classic());opa::emitReverbDecay(bands,snapshot->rate,snapshot->hop,out);recordResult(String::fromUTF8(out.str().c_str()));updateReverbDisplay();repaint();
+        }catch(const std::exception& e){status.setText("IR path analysis failed: "+String(e.what()),dontSendNotification);}
+    }
     void handleReverb(Result r){
         if(r.code!=0||field(r.output,"reverb_end")!="1"){clearResult();status.setText("Reverb capture failed - see Logs",dontSendNotification);log.setText(r.output.substring(0,4096),false);return;}
         try{
             opa::ReverbCapture s;auto n=field(r.output,"reverb_samples").getLargeIntValue(),hop=field(r.output,"reverb_hop").getLargeIntValue();int bands=field(r.output,"reverb_bands").getIntValue();
-            s.rate=field(r.output,"sample_rate").getDoubleValue();s.peak=field(r.output,"reverb_peak").getDoubleValue();s.channel=field(r.output,"reverb_channel").getIntValue();s.latency=static_cast<std::size_t>(field(r.output,"latency_samples").getLargeIntValue());
-            if(n<1||n>static_cast<int64>(opa::reverbMaxSamples)||hop<1||hop>n||bands<1||bands>10||!std::isfinite(s.rate)||s.rate<8000||s.rate>384000||s.channel<0||s.channel>4||!std::isfinite(s.peak)||s.peak<=0||s.peak>1)throw std::runtime_error("Invalid reverb metadata");
-            s.hop=static_cast<std::size_t>(hop);auto raw=r.output.toStdString();s.impulse=opa::decodeReverbRaw(raw,static_cast<std::size_t>(n));
+            s.rate=field(r.output,"sample_rate").getDoubleValue();s.peak=field(r.output,"reverb_peak").getDoubleValue();s.channel=field(r.output,"reverb_channel").getIntValue();s.sweepSeconds=field(r.output,"reverb_sweep_seconds").getDoubleValue();int channels=std::max(1,field(r.output,"reverb_channels").getIntValue());s.latency=static_cast<std::size_t>(field(r.output,"latency_samples").getLargeIntValue());
+            if(n<1||n>static_cast<int64>(opa::reverbMaxSamples)||hop<1||hop>n||bands<1||bands>10||!std::isfinite(s.rate)||s.rate<8000||s.rate>384000||s.channel<0||s.channel>6||channels!=(s.channel==5?2:s.channel==6?4:1)||n>static_cast<int64>(opa::reverbMaxSamples/channels)||(s.sweepSeconds!=0&&s.sweepSeconds!=2&&s.sweepSeconds!=5)||!std::isfinite(s.peak)||s.peak<=0||s.peak>1)throw std::runtime_error("Invalid reverb metadata");
+            s.hop=static_cast<std::size_t>(hop);auto raw=r.output.toStdString();s.impulse=opa::decodeReverbRaw(raw,static_cast<std::size_t>(n));for(int c=1;c<channels;++c)s.extra.push_back(opa::decodeReverbRaw(raw,static_cast<std::size_t>(n),static_cast<std::size_t>(c)));
             std::string clean;clean.reserve(1500000);for(auto& line:StringArray::fromLines(r.output)){
-                if(line.startsWith("reverb_raw="))continue;clean+=line.toStdString();clean+='\n';
+                if(line.startsWith("reverb_raw"))continue;clean+=line.toStdString();clean+='\n';
                 if(!line.startsWith("reverb_fit=")&&!line.startsWith("reverb_decay="))continue;
                 auto row=StringArray::fromTokens(line.fromFirstOccurrenceOf("=",false,false),",","");
                 auto value=[&](int i){auto x=row[i].getDoubleValue();if(!std::isfinite(x))throw std::runtime_error("Non-finite decay data");return x;};
@@ -1765,9 +1785,10 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             if(s.bands.size()!=static_cast<std::size_t>(bands)||s.bands.front().hz!=0)throw std::runtime_error("Incomplete decay bands");for(auto& b:s.bands)if(b.db.size()!=static_cast<std::size_t>((n+hop-1)/hop))throw std::runtime_error("Incomplete decay curve");
             reverbBand.clear(dontSendNotification);for(std::size_t i=0;i<s.bands.size();++i)reverbBand.addItem(i==0?"Broadband":String(s.bands[i].hz,0)+" Hz",static_cast<int>(i+1));reverbBand.setSelectedId(1,dontSendNotification);
             auto fit=[](double x){return x<0?String("N/A"):String(x,3)+" s";};gain=fit(s.bands[0].fit[0].seconds);thd=fit(s.bands[0].fit[1].seconds);thdn=fit(s.bands[0].fit[2].seconds);latency=String(static_cast<int>(s.latency))+" samples";frequency=formatHz(s.rate);
-            auto desc=String(n/s.rate,2)+" s | "+String(bands)+" bands | "+String(n)+" samples";measurementMeta["analysis"]="Reverb impulse and decay";measurementMeta.erase("requested_tone_hz");measurementMeta.erase("fft_samples");measurementMeta["reverb_method"]="single impulse; latency compensated; uncorrected Schroeder integration; approximate octave bands";
-            reverbPlot.setData(std::move(s));updateReverbDisplay();valid=true;recordResult(String::fromUTF8(clean.c_str()));reverbRaw.setEnabled(true);status.setText("Reverb complete | "+desc,dontSendNotification);diagnostic("REVERB RESULT",desc);
-            log.setText("Single measured impulse at selected amplitude, reported latency removed. Backward energy integration; no noise subtraction. EDT fits 0 to -10 dB, T20 -5 to -25, T30 -5 to -35; all extrapolated to 60 dB. N/A for insufficient range, tail margin or linearity. Approximate octave filters can limit very short decay. Use wet-only and enough capture time. Raw CSV retains every float32 output sample.",false);repaint();
+            auto desc=String(n/s.rate,2)+" s | "+String(bands)+" bands | "+String(n)+" samples";measurementMeta["analysis"]="Reverb impulse and decay";measurementMeta.erase("requested_tone_hz");measurementMeta.erase("fft_samples");measurementMeta["reverb_method"]=s.sweepSeconds?"exponential sweep; regularized deconvolution; latency compensated":"direct impulse; latency compensated";measurementMeta["reverb_sweep_seconds"]=std::to_string(s.sweepSeconds);measurementMeta["reverb_channels"]=std::to_string(channels);measurementMeta["reverb_path"]=s.pathName(0);
+            reverbPath.clear(dontSendNotification);for(int c=0;c<channels;++c)reverbPath.addItem(String(s.pathName(c)),c+1);reverbPath.setSelectedId(1,dontSendNotification);reverbPath.setEnabled(channels>1);irLatency.setEnabled(s.latency>0);if(!s.latency)irLatency.setToggleState(false,dontSendNotification);
+            reverbPlot.setData(std::move(s));updateReverbDisplay();valid=true;recordResult(String::fromUTF8(clean.c_str()));reverbRaw.setEnabled(true);reverbWav.setEnabled(true);status.setText("Reverb complete | "+String(channels)+" ch | "+desc,dontSendNotification);diagnostic("REVERB RESULT",desc);
+            log.setText("IR capture at selected amplitude, reported latency removed. Sweep mode is regularized band-limited deconvolution, not separate harmonic IRs. Select a measured path for decay analysis. WAV uses unit excitation gain or linked normalization; all paths exported. Backward energy integration; no noise subtraction. EDT fits 0 to -10 dB, T20 -5 to -25, T30 -5 to -35; all extrapolated to 60 dB. N/A for insufficient range, tail margin or linearity. Approximate octave filters can limit very short decay. Use wet-only and enough capture time. Raw CSV retains every float32 output sample.",false);repaint();
         }catch(const std::exception& ex){clearResult();status.setText("Reverb invalid: "+String(ex.what()),dontSendNotification);diagnostic("REVERB INVALID",String(ex.what()));}
     }
     void handleAdvanced(Result r,int mode){
@@ -2142,11 +2163,11 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&cancelWork})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.44  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.45  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -2321,14 +2342,17 @@ public:
         scopeDelay.onValueChange=[this]{updateScopeDisplay();};scopeReset.onClick=[this]{scopeDelay.setValue(0,sendNotificationSync);};
         scopeInput.setToggleState(true,dontSendNotification);scopeOutput.setToggleState(true,dontSendNotification);
         scopeInput.onClick=scopeOutput.onClick=[this]{updateScopeDisplay();};
-        for(int t:{1,2,5,10,20,30})reverbDuration.addItem(String(t)+" s capture",t);reverbDuration.setSelectedId(5,dontSendNotification);
+        for(int t:{1,2,5,10,15,20,30,45,60})reverbDuration.addItem(String(t)+" s capture",t);reverbDuration.setSelectedId(5,dontSendNotification);
         for(int t:{1,5,10,20,50})reverbSettle.addItem("Settle "+String(t/10.,1)+" s",t);reverbSettle.setSelectedId(10,dontSendNotification);
-        for(int ch=0;ch<5;++ch)reverbChannel.addItem(opa::ScopeView::channelName(ch),ch+1);reverbChannel.setSelectedId(1,dontSendNotification);
+        for(int ch=0;ch<5;++ch)reverbChannel.addItem(opa::ScopeView::channelName(ch),ch+1);reverbChannel.addItem("Stereo L/R",6);reverbChannel.addItem("True stereo 4ch",7);reverbChannel.setSelectedId(1,dontSendNotification);
+        reverbExcitation.addItem("Direct impulse",1);reverbExcitation.addItem("Log sweep 2 s",2);reverbExcitation.addItem("Log sweep 5 s",3);reverbExcitation.setSelectedId(1,dontSendNotification);
+        reverbPath.setTextWhenNothingSelected("IR path");irNormalize.setTooltip("Normalize all paths together; otherwise WAV is divided by excitation peak");irTrim.setTooltip("Trim trailing samples below -80 dB relative peak, keep 20 ms guard; preserve pre-delay");irLatency.setTooltip("Restore reported integer latency as leading silence");reverbWav.setTooltip("Export all captured paths as float32 WAV; true stereo order L->L, L->R, R->L, R->R");
         reverbView.addItem("Impulse response",1);reverbView.addItem("Energy decay",2);reverbView.addItem("Octave decay",3);reverbView.addItem("RT by band",4);reverbView.setSelectedId(2,dontSendNotification);
         reverbBand.addItem("Broadband",1);reverbBand.setSelectedId(1,dontSendNotification);
         for(int v:{40,60,80,100,120,160})reverbFloor.addItem("Floor -"+String(v)+" dB",v);reverbFloor.setSelectedId(80,dontSendNotification);
         auto reverbChanged=[this]{clearResult();status.setText("Reverb settings changed - click Measure",dontSendNotification);};
-        reverbDuration.onChange=reverbSettle.onChange=reverbChannel.onChange=reverbChanged;
+        reverbDuration.onChange=reverbSettle.onChange=reverbChannel.onChange=reverbExcitation.onChange=reverbChanged;
+        reverbPath.onChange=[this]{selectReverbPath();};reverbWav.onClick=[this]{exportReverbWav();};reverbWav.setEnabled(false);
         reverbView.onChange=reverbBand.onChange=reverbFloor.onChange=[this]{updateReverbDisplay();};reverbRaw.onClick=[this]{exportReverb();};reverbRaw.setEnabled(false);reverbZoom.onClick=[this]{reverbPlot.resetZoom();};
         noiseMode.addItem("Silent input",1);noiseMode.addItem("Driven noise",2);noiseMode.addItem("Noise vs input level",3);noiseMode.setSelectedId(1,dontSendNotification);
         for(int n:{1024,2048,4096,8192,16384,32768,65536})noiseFft.addItem("FFT "+String(n),n);noiseFft.setSelectedId(16384,dontSendNotification);
@@ -2599,7 +2623,7 @@ public:
     }
     bool smokeReverb(Result r){
         analysis.setSelectedId(12,dontSendNotification);refreshLayout();handleAdvanced(std::move(r),12);auto s=reverbPlot.data();
-        if(!valid||!s||s->impulse.size()!=48000||s->bands.empty()||std::abs(s->impulse[0]-.5*std::pow(10.,-18./20.))>1e-7||s->bands[0].fit[1].seconds>=0||!exportCsv.isEnabled()||!reverbRaw.isEnabled())return false;
+        if(!valid||!s||s->impulse.size()!=48000||s->bands.empty()||std::abs(s->impulse[0]-.5*std::pow(10.,-18./20.))>1e-7||s->bands[0].fit[1].seconds>=0||!exportCsv.isEnabled()||!reverbRaw.isEnabled()||!reverbWav.isEnabled())return false;
         auto snap=createComponentSnapshot(getLocalBounds());return !snap.isNull();
     }
     bool smokeNoise(Result r){
@@ -2738,8 +2762,9 @@ public:
         }
         phaseView.setBounds(display.removeFromLeft(150).reduced(2));
         if(reverbSelected()){
-            auto controls=display.withX(r.getX()).withWidth(r.getWidth());reverbView.setBounds(controls.removeFromLeft(160).reduced(2));reverbBand.setBounds(controls.removeFromLeft(115).reduced(2));reverbChannel.setBounds(controls.removeFromLeft(130).reduced(2));reverbDuration.setBounds(controls.removeFromLeft(125).reduced(2));
-            auto row=r.removeFromTop(30);reverbSettle.setBounds(row.removeFromLeft(130).reduced(2));reverbFloor.setBounds(row.removeFromLeft(130).reduced(2));reverbZoom.setBounds(row.removeFromLeft(95).reduced(2));reverbRaw.setBounds(row.removeFromLeft(125).reduced(2));
+            auto controls=display.withX(r.getX()).withWidth(r.getWidth());reverbView.setBounds(controls.removeFromLeft(160).reduced(2));reverbBand.setBounds(controls.removeFromLeft(115).reduced(2));reverbChannel.setBounds(controls.removeFromLeft(130).reduced(2));reverbDuration.setBounds(controls.removeFromLeft(110).reduced(2));reverbExcitation.setBounds(controls.removeFromLeft(130).reduced(2));reverbPath.setBounds(controls.removeFromLeft(120).reduced(2));
+            auto row=r.removeFromTop(30);reverbSettle.setBounds(row.removeFromLeft(130).reduced(2));reverbFloor.setBounds(row.removeFromLeft(130).reduced(2));reverbZoom.setBounds(row.removeFromLeft(95).reduced(2));reverbRaw.setBounds(row.removeFromLeft(125).reduced(2));reverbWav.setBounds(row.removeFromLeft(135).reduced(2));
+            auto wav=r.removeFromTop(27);irNormalize.setBounds(wav.removeFromLeft(125));irTrim.setBounds(wav.removeFromLeft(115));irLatency.setBounds(wav.removeFromLeft(155));
         }
         if(noiseSelected()){
             auto controls=display;noiseMode.setBounds(controls.removeFromLeft(165).reduced(2));noiseView.setBounds(controls.removeFromLeft(160).reduced(2));noiseChannel.setBounds(controls.removeFromLeft(135).reduced(2));
@@ -2927,7 +2952,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.44";}
+    const String getApplicationVersion()override{return "0.1.45";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());

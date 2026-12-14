@@ -21,7 +21,7 @@
 #include <locale>
 #include <optional>
 namespace opa {
-struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool reverb=false; double reverbDuration=5,reverbSettle=1; int reverbChannel=0; bool noise=false; int noiseMode=0,noiseAverages=16,noiseChannel=0; double noiseSettle=1; bool scopeCapture=false; int scopeShape=0,scopeCycles=4,scopeChannel=0; bool frequencySweep=false; bool spectrogram=false; bool distortionMap=false; int mapLow=-60,mapHigh=0,mapStep=5,mapChannel=0; double spectrogramDuration=6; int spectrogramFft=2048,spectrogramOverlap=4,spectrogramChannel=0; bool spectrogramExp=true; double frequencyStart=20,frequencyStop=20000; int frequencyDivisions=24,frequencyBasis=0; bool dynamics=false; bool extendedDynamics=false,dynamicsRamp=false; int dynamicsChannel=0; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool imdPairMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
+struct ProbeSettings { ProcessSpec spec{}; std::size_t fftSize=65536; double peak=0.5; double frequency=1000; bool sweep=false; bool reverb=false; double reverbDuration=5,reverbSettle=1,reverbSweepSeconds=0; int reverbChannel=0; bool noise=false; int noiseMode=0,noiseAverages=16,noiseChannel=0; double noiseSettle=1; bool scopeCapture=false; int scopeShape=0,scopeCycles=4,scopeChannel=0; bool frequencySweep=false; bool spectrogram=false; bool distortionMap=false; int mapLow=-60,mapHigh=0,mapStep=5,mapChannel=0; double spectrogramDuration=6; int spectrogramFft=2048,spectrogramOverlap=4,spectrogramChannel=0; bool spectrogramExp=true; double frequencyStart=20,frequencyStop=20000; int frequencyDivisions=24,frequencyBasis=0; bool dynamics=false; bool extendedDynamics=false,dynamicsRamp=false; int dynamicsChannel=0; bool aliasing=false; bool performance=false; bool hammerstein=false; bool steady=false; bool broadband=false; bool imd=false; bool imdSweep=false; bool imdFrequencySweep=false; bool imdMap=false; bool imdPairMap=false; bool stereo=false; bool stereoBroadband=false; double imdLow=60,imdHigh=7000,imdRatio=4; int imdStrategy=0,imdDivisions=3,imdLevelStep=5; double imdStart=20,imdStop=20000,imdSpacing=10; double lowDb=-36, highDb=-6, settle=1, hold=1, release=2; };
 inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     if(args.empty())return {};
     if(args.size()<4||(args.size()>6&&args.size()!=11&&args.size()!=9&&args.size()!=15&&args.size()!=10&&args.size()!=13&&args.size()!=12))throw std::invalid_argument("Expected sample_rate block_size fft_size input_dbfs [frequency_hz] [sweep|dynamics [low high settle hold release]]");
@@ -43,8 +43,8 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
     ProbeSettings s{{rate,integer(args[1],65536)},integer(args[2],1048576),std::pow(10.0,db/20),hz};
     s.reverb=args.size()>=6&&args[5]=="reverb";
     if(s.reverb){
-        if(args.size()!=9)throw std::invalid_argument("Reverb requires duration channel settle");
-        s.reverbDuration=number(args[6]);auto ch=number(args[7]);if(ch<0||ch>4||ch!=std::floor(ch))throw std::invalid_argument("Invalid reverb channel");s.reverbChannel=static_cast<int>(ch);s.reverbSettle=number(args[8]);
+        if(args.size()!=9&&args.size()!=10)throw std::invalid_argument("Reverb requires duration channel settle [sweep seconds]");
+        s.reverbDuration=number(args[6]);auto ch=number(args[7]);if(ch<0||ch>6||ch!=std::floor(ch))throw std::invalid_argument("Invalid reverb channel");s.reverbChannel=static_cast<int>(ch);s.reverbSettle=number(args[8]);if(args.size()==10)s.reverbSweepSeconds=number(args[9]);
     }
     s.noise=args.size()>=6&&args[5]=="noise";
     if(s.noise){
@@ -84,7 +84,7 @@ inline ProbeSettings parseSettings(const std::vector<std::string>& args) {
         s.frequencyStart=number(args[6]);s.frequencyStop=number(args[7]);s.frequencyDivisions=static_cast<int>(integer(args[8],96));
         auto basis=number(args[9]);if(basis<0||basis>2||basis!=std::floor(basis))throw std::invalid_argument("Invalid frequency sweep basis");
         s.frequencyBasis=static_cast<int>(basis);
-    }else if(args.size()==10&&!s.noise)throw std::invalid_argument("Unexpected frequency sweep options");
+    }else if(args.size()==10&&!s.noise&&!s.reverb)throw std::invalid_argument("Unexpected frequency sweep options");
     s.sweep=args.size()>=6&&args[5]=="sweep";s.dynamics=args.size()>=6&&args[5]=="dynamics";
     s.aliasing=args.size()>=6&&args[5]=="aliasing";
     s.performance=args.size()>=6&&args[5]=="performance";s.hammerstein=args.size()>=6&&args[5]=="hammerstein";s.steady=args.size()>=6&&args[5]=="steady";s.broadband=args.size()>=6&&args[5]=="broadband";
@@ -277,7 +277,7 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
     out<<std::fixed<<std::setprecision(8);
     if(s.reverb){
         if(linear)throw std::invalid_argument("Reverb is an independent mode");
-        emitReverb(captureReverb(p,s.spec,s.peak,s.reverbDuration,s.reverbSettle,s.reverbChannel),out);return;
+        emitReverb(captureReverb(p,s.spec,s.peak,s.reverbDuration,s.reverbSettle,s.reverbChannel,s.reverbSweepSeconds),out);return;
     }
     if(s.noise){
         if(linear)throw std::invalid_argument("Noise is an independent mode");
