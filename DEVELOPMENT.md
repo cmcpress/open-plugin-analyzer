@@ -43,3 +43,5 @@ Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Releas
 0.1.43: hardware window bounds constrained to display work area, independent scrollable device settings, graph uses remaining layout bounds, Windows ASIO compile option with official pinned SDK headers, runtime-only packaging preserved. CI and real-driver testing pending.
 
 0.1.43 build fix: removed unsupported JUCE Viewport::setTooltip call (Windows C2039 and Linux equivalent). ASIO and scrollable hardware layout unchanged.
+
+0.1.44: unified external-hardware target, custom fixed-layout settings with explicit routing, calibrated linear main graph, deterministic bounded batch replay through common mono DSP, one-shot arm, cancellation and raw WAV export. Synthetic batch/reference equivalence and safety guards. Real hardware and UI verification pending. No full stereo or long maps yet.

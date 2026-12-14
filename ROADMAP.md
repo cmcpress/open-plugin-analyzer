@@ -47,3 +47,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.42: expanded hardware calibration and reusable route profiles (CI pending). Full hardware matrix, nonlinear correction and advanced hardware capture deferred. Next Deep Capture.
 
 - 0.1.43: hardware window and ASIO backend follow-up; Deep Capture next.
+
+- 0.1.44: shared hardware target and settings, initial mono common DSP measurements (CI pending). Follow-up: stereo calibration and capture, hardware null, bounded stepped sweep/map scheduling, hardware modelling; then Deep Capture.
