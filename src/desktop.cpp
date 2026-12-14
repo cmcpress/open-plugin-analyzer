@@ -1558,6 +1558,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }
     }
     void editSelected(){
+        if(hardwareMode())return;
         if(sessionReady&&!sessionClosing){if(!sessionDir.getChildFile("raise").replaceWithText("show"))status.setText("Could not request editor focus",dontSendNotification);return;}
         if(types.getSelectedId()<=0||busy)return;
         auto key=pluginKey();
@@ -1631,13 +1632,21 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!hardwareWindow){hardwareWindow=std::make_unique<opa::HardwareWindow>([safe=Component::SafePointer<MainView>(this)]{if(auto* self=safe.getComponent())self->syncHardware();});}
         else{hardwareWindow->setVisible(true);hardwareWindow->toFront(true);}setBusy(busy);
     }
+    void restrictHardwareOptions(bool active){
+        for(int id:{1,2,4})sweepKind.setItemEnabled(id,!active);
+        dynamicsRun.setItemEnabled(1,!active);for(int id=2;id<=5;++id)imdRun.setItemEnabled(id,!active);noiseMode.setItemEnabled(3,!active);
+        for(auto* c:{&scopeChannel,&dynamicChannel,&spectrogramChannel,&noiseChannel,&reverbChannel}){for(int id=2;id<=5;++id)c->setItemEnabled(id,!active);if(active)c->setSelectedId(1,dontSendNotification);}
+        for(int id=0;id<level.getNumItems();++id){auto v=level.getItemId(id);level.setItemEnabled(v,!active||v<=89);}
+        for(int id=0;id<dynamicHigh.getNumItems();++id){auto v=dynamicHigh.getItemId(id);dynamicHigh.setItemEnabled(v,!active||v<=89);}
+        if(active){sweepKind.setSelectedId(3,dontSendNotification);if(dynamicsRun.getSelectedId()==1)dynamicsRun.setSelectedId(2,sendNotificationSync);if(dynamicHigh.getSelectedId()>89)dynamicHigh.setSelectedId(89,dontSendNotification);imdRun.setSelectedId(1,dontSendNotification);if(noiseMode.getSelectedId()==3)noiseMode.setSelectedId(1,sendNotificationSync);}
+    }
     void changeHardwareTarget(){
         if(busy)return;clearResult();plot.clearHold();disarmHardware();
         if(hardwareMode()){
             savedPluginRate=rate.getSelectedId();savedPluginBlock=block.getSelectedId();savedPluginLevel=level.getSelectedId();savedPluginMethod=linearMethod.getSelectedId();chainsOpen=false;chainsButton.setToggleState(false,dontSendNotification);
-            analysis.setSelectedId(2,dontSendNotification);linearMethod.setSelectedId(3,dontSendNotification);level.setSelectedId(65,dontSendNotification);syncHardware();if(!hardwareWindow)showHardwareSettings();
+            analysis.setSelectedId(2,dontSendNotification);linearMethod.setSelectedId(3,dontSendNotification);level.setSelectedId(65,dontSendNotification);restrictHardwareOptions(true);syncHardware();if(!hardwareWindow)showHardwareSettings();
         }else{
-            if(hardwareWindow&&hardwareWindow->isVisible())hardwareWindow->closeButtonPressed();rate.setSelectedId(savedPluginRate,dontSendNotification);block.setSelectedId(savedPluginBlock,dontSendNotification);level.setSelectedId(savedPluginLevel,dontSendNotification);linearMethod.setSelectedId(savedPluginMethod,dontSendNotification);
+            restrictHardwareOptions(false);if(hardwareWindow&&hardwareWindow->isVisible())hardwareWindow->closeButtonPressed();rate.setSelectedId(savedPluginRate,dontSendNotification);block.setSelectedId(savedPluginBlock,dontSendNotification);level.setSelectedId(savedPluginLevel,dontSendNotification);linearMethod.setSelectedId(savedPluginMethod,dontSendNotification);
             details.setText(currentPath.isEmpty()?"Choose a plugin from the library":File(currentPath).getFileNameWithoutExtension()+" | "+(clap()?"CLAP":"VST3"),dontSendNotification);status.setText("Plugin measurement target",dontSendNotification);refreshLayout();setBusy(busy);
         }
     }

@@ -58,7 +58,7 @@ class HardwareView final:public juce::Component,private juce::Timer {
     juce::LookAndFeel_V4 theme;
     juce::AudioDeviceManager devices;
     juce::ComboBox driver,deviceOut,deviceIn,deviceRate,deviceBlock,output,input,level;
-    juce::Label title,warning,status,calibrationInfo;
+    juce::Label title,warning,status,calibrationInfo,driverLabel,deviceLabel,clockLabel,routeLabel,levelLabel;
     juce::TextButton openDevice{"Open device"},applyRoute{"Apply routing"},driverPanel{"Driver panel"};
     juce::TextButton calibrate{"Calibrate loopback"},referenceTone{"1 kHz reference"},stop{"Stop"};
     juce::TextButton saveCalibration{"Save cal"},loadCalibration{"Load cal"},setVoltage{"Set Vrms ref"};
@@ -79,7 +79,7 @@ class HardwareView final:public juce::Component,private juce::Timer {
     static std::filesystem::path path(const juce::File& f){return std::filesystem::u8path(f.getFullPathName().toStdString());}
     void setStatus(juce::String s){status.setText(s,juce::dontSendNotification);}
     void disarm(){armed.setToggleState(false,juce::dontSendNotification);directReference.setToggleState(false,juce::dontSendNotification);}
-    void changed(){dirty=true;disarm();refresh();}
+    void changed(){dirty=true;lastMain=false;voltageCaptured=false;disarm();refresh();}
     static void fill(juce::ComboBox& c,const juce::StringArray& names,const juce::String& selected){
         c.clear(juce::dontSendNotification);for(int i=0;i<names.size();++i)c.addItem(names[i],i+1);
         auto i=names.indexOf(selected);if(i<0&&names.size())i=0;c.setSelectedId(i+1,juce::dontSendNotification);
@@ -108,21 +108,22 @@ class HardwareView final:public juce::Component,private juce::Timer {
         deviceRate.setSelectedId(sr,juce::dontSendNotification);deviceBlock.setSelectedId(bs,juce::dontSendNotification);
     }
     void openSelectedDevice(){
-        if(running)return;disarm();dirty=true;
+        if(running)return;disarm();dirty=true;lastMain=false;voltageCaptured=false;
         auto* t=currentType();if(!t)return;
         auto setup=devices.getAudioDeviceSetup();setup.outputDeviceName=deviceOut.getText();setup.inputDeviceName=t->hasSeparateInputsAndOutputs()?deviceIn.getText():deviceOut.getText();
         setup.sampleRate=0;setup.bufferSize=0;setup.useDefaultInputChannels=true;setup.useDefaultOutputChannels=true;
         auto error=devices.setAudioDeviceSetup(setup,true);populateRoutes();setStatus(error.isEmpty()?"Device open. Select physical send/return and Apply routing.":error);refresh();
     }
     void applySelectedRoute(){
-        if(running)return;disarm();dirty=true;auto* dev=devices.getCurrentAudioDevice();
+        if(running)return;disarm();dirty=true;lastMain=false;voltageCaptured=false;auto* dev=devices.getCurrentAudioDevice();
         if(!dev||output.getSelectedId()<1||input.getSelectedId()<1||deviceRate.getSelectedId()<8000||deviceBlock.getSelectedId()<1){setStatus("Open a device and select valid routing");refresh();return;}
         auto setup=devices.getAudioDeviceSetup();
         auto* t=currentType();if(!t||setup.outputDeviceName!=deviceOut.getText()||(t->hasSeparateInputsAndOutputs()&&setup.inputDeviceName!=deviceIn.getText())){setStatus("Open selected device first");refresh();return;}
         setup.useDefaultInputChannels=setup.useDefaultOutputChannels=false;setup.inputChannels.clear();setup.outputChannels.clear();
         setup.inputChannels.setBit(input.getSelectedId()-1);setup.outputChannels.setBit(output.getSelectedId()-1);setup.sampleRate=deviceRate.getSelectedId();setup.bufferSize=deviceBlock.getSelectedId();
-        auto err=devices.setAudioDeviceSetup(setup,true);dirty=err.isNotEmpty();populateRoutes();
-        if(!dirty&&!routeReady())dirty=true;
+        auto err=devices.setAudioDeviceSetup(setup,true);dirty=err.isNotEmpty();auto* actual=devices.getCurrentAudioDevice();
+        if(!actual||actual->getActiveInputChannels()!=setup.inputChannels||actual->getActiveOutputChannels()!=setup.outputChannels||std::abs(actual->getCurrentSampleRate()-setup.sampleRate)>.01||actual->getCurrentBufferSizeSamples()!=setup.bufferSize)dirty=true;
+        populateRoutes();if(!dirty&&!routeReady())dirty=true;
         setStatus(err.isNotEmpty()?err:dirty?"Selected route unavailable":"Routing applied. Connect direct cable and calibrate.");refresh();
     }
     bool routeReady()const{
@@ -214,7 +215,8 @@ public:
         title.setText("HARDWARE SETTINGS",juce::dontSendNotification);title.setFont(juce::FontOptions(19.f));
         warning.setText("Line-level only. Disconnect speakers/headphones. Turn down gains; disable direct/DAW monitoring and phantom power. Never connect a power-amplifier output.",juce::dontSendNotification);
         warning.setColour(juce::Label::textColourId,juce::Colour(0xffffc67a));
-        for(auto* c:std::initializer_list<juce::Component*>{&title,&warning,&status,&calibrationInfo,&driver,&deviceOut,&deviceIn,&deviceRate,&deviceBlock,&output,&input,&level,&openDevice,&applyRoute,&driverPanel,&calibrate,&referenceTone,&stop,&saveCalibration,&loadCalibration,&setVoltage,&voltageEntry,&armed,&directReference})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<juce::Component*>{&title,&warning,&status,&calibrationInfo,&driverLabel,&deviceLabel,&clockLabel,&routeLabel,&levelLabel,&driver,&deviceOut,&deviceIn,&deviceRate,&deviceBlock,&output,&input,&level,&openDevice,&applyRoute,&driverPanel,&calibrate,&referenceTone,&stop,&saveCalibration,&loadCalibration,&setVoltage,&voltageEntry,&armed,&directReference})addAndMakeVisible(c);
+        driverLabel.setText("Driver",juce::dontSendNotification);deviceLabel.setText("Send / return device",juce::dontSendNotification);clockLabel.setText("Rate / buffer",juce::dontSendNotification);routeLabel.setText("Send / return channel",juce::dontSendNotification);levelLabel.setText("Cal. peak",juce::dontSendNotification);
         auto err=devices.initialise(2,2,nullptr,true);
         juce::StringArray names;for(auto* t:devices.getAvailableDeviceTypes())names.add(t->getTypeName());fill(driver,names,devices.getCurrentAudioDeviceType());
         populateDevices();populateRoutes();
@@ -278,11 +280,11 @@ public:
     void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff14171c));}
     void resized()override{
         auto r=getLocalBounds().reduced(12);title.setBounds(r.removeFromTop(28));warning.setBounds(r.removeFromTop(47));
-        auto row=r.removeFromTop(32);driver.setBounds(row.removeFromLeft(row.getWidth()*2/3).reduced(2));driverPanel.setBounds(row.reduced(2));
-        row=r.removeFromTop(32);openDevice.setBounds(row.removeFromRight(116).reduced(2));deviceOut.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(2));deviceIn.setBounds(row.reduced(2));
-        row=r.removeFromTop(32);deviceRate.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(2));deviceBlock.setBounds(row.reduced(2));
-        row=r.removeFromTop(32);applyRoute.setBounds(row.removeFromRight(116).reduced(2));output.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(2));input.setBounds(row.reduced(2));
-        r.removeFromTop(6);row=r.removeFromTop(28);level.setBounds(row.removeFromLeft(110).reduced(2));armed.setBounds(row.reduced(2));
+        auto row=r.removeFromTop(32);driverLabel.setBounds(row.removeFromLeft(145));driver.setBounds(row.removeFromLeft(row.getWidth()*2/3).reduced(2));driverPanel.setBounds(row.reduced(2));
+        row=r.removeFromTop(32);deviceLabel.setBounds(row.removeFromLeft(145));openDevice.setBounds(row.removeFromRight(116).reduced(2));deviceOut.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(2));deviceIn.setBounds(row.reduced(2));
+        row=r.removeFromTop(32);clockLabel.setBounds(row.removeFromLeft(145));deviceRate.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(2));deviceBlock.setBounds(row.reduced(2));
+        row=r.removeFromTop(32);routeLabel.setBounds(row.removeFromLeft(145));applyRoute.setBounds(row.removeFromRight(116).reduced(2));output.setBounds(row.removeFromLeft(row.getWidth()/2).reduced(2));input.setBounds(row.reduced(2));
+        r.removeFromTop(6);row=r.removeFromTop(28);levelLabel.setBounds(row.removeFromLeft(85));level.setBounds(row.removeFromLeft(110).reduced(2));armed.setBounds(row.reduced(2));
         row=r.removeFromTop(32);int n=5;for(auto* b:{&calibrate,&referenceTone,&stop,&saveCalibration,&loadCalibration})b->setBounds(row.removeFromLeft(row.getWidth()/n--).reduced(2));
         row=r.removeFromTop(32);voltageEntry.setBounds(row.removeFromLeft(130).reduced(2));setVoltage.setBounds(row.removeFromRight(120).reduced(2));directReference.setBounds(row.reduced(2));
         calibrationInfo.setBounds(r.removeFromTop(26));status.setBounds(r);
