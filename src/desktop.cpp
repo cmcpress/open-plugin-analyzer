@@ -122,7 +122,7 @@ public:
         }
         exportReport.setEnabled(csv.isNotEmpty());
         exportReport.onClick=[this]{
-            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.45.csv"),"*.csv");
+            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.46.csv"),"*.csv");
             chooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
                 [safe=Component::SafePointer<ValidationPanel>(this)](const FileChooser& fc){
                     if(auto* self=safe.getComponent()){
@@ -509,7 +509,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     String hardwareArmedRoute;
     int savedPluginRate=48000,savedPluginBlock=512,savedPluginLevel=83,savedPluginMethod=3;
     bool hardwareMode()const{return hardwareTarget.getToggleState();}
-    bool hardwareTabSupported(int id)const{return id==1||id==2||id==3||id==4||id==5||id==9||id==11||id==12;}
+    bool hardwareTabSupported(int id)const{return id==1||id==2||id==3||id==4||id==5||id==9||id==11||id==12||(id==10&&hardwareWindow&&hardwareWindow->view().stereoEnabled());}
     void disarmHardware(){hardwareArm.setToggleState(false,dontSendNotification);hardwareArmedRoute.clear();}
     std::unique_ptr<ValidationWindow> validationWindow;
     std::unique_ptr<opa::HardwareWindow> hardwareWindow;
@@ -628,7 +628,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.45 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.46 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -1034,7 +1034,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             bool ready=!b&&hardwareWindow&&!hardwareWindow->isVisible()&&hardwareWindow->view().canMeasure();
             hardwareArm.setEnabled(ready);if(!b&&!ready)disarmHardware();
             measure.setButtonText("Measure hardware");measure.setEnabled(ready&&hardwareArm.getToggleState());cancelWork.setEnabled(b&&hardwareWindow&&hardwareWindow->view().isRunning());
-            for(auto* tab:{&hammerTab,&perfTab,&nullTab,&stereoTab})tab->setEnabled(false);
+            for(auto* tab:{&hammerTab,&perfTab,&nullTab})tab->setEnabled(false);stereoTab.setEnabled(!b&&hardwareWindow&&hardwareWindow->view().stereoEnabled());
             for(auto* control:std::initializer_list<Component*>{&list,&search,&types,&chainsButton,&reference,&inspect,&editPlugin,&closeEditor,&savePreset,&loadPreset,&resetSettings,&genericParams,&paramChoice,&paramValue,&applyParam,&rate,&block,&linearMethod,&driveMeters,&autoRefresh})control->setEnabled(false);
             hardwareRaw.setEnabled(!b&&valid&&hardwareWindow&&hardwareWindow->view().hasRaw());
         }
@@ -1627,7 +1627,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     void syncHardware(){
         disarmHardware();if(!hardwareMode()){setBusy(busy);return;}
         if(hardwareWindow){auto s=hardwareWindow->view().spec();auto sr=static_cast<int>(std::llround(s.sampleRate)),bs=static_cast<int>(s.blockSize);if(sr>0){if(rate.indexOfItemId(sr)<0)rate.addItem(formatHz(sr),sr);rate.setSelectedId(sr,dontSendNotification);}if(bs>0){if(block.indexOfItemId(bs)<0)block.addItem(String(bs)+" samples",bs);block.setSelectedId(bs,dontSendNotification);}}
-        details.setText("External hardware",dontSendNotification);status.setText(hardwareWindow&&hardwareWindow->view().calibrated()?"Hardware calibrated - arm before each measurement":"Open Hardware settings, apply route and calibrate",dontSendNotification);refreshLayout();setBusy(busy);
+        bool stereo=hardwareWindow&&hardwareWindow->view().stereoEnabled();for(auto* c:{&scopeChannel,&dynamicChannel,&spectrogramChannel,&noiseChannel,&reverbChannel}){for(int id=2;id<=5;++id)c->setItemEnabled(id,stereo);if(!stereo)c->setSelectedId(1,dontSendNotification);}reverbChannel.setItemEnabled(6,stereo);reverbChannel.setItemEnabled(7,stereo);if(!stereo&&analysis.getSelectedId()==10)analysis.setSelectedId(2,dontSendNotification);
+        details.setText(stereo?"External hardware (stereo)":"External hardware (mono)",dontSendNotification);status.setText(hardwareWindow&&hardwareWindow->view().calibrated()?"Hardware calibrated - arm before each measurement":"Open Hardware settings, apply route and calibrate",dontSendNotification);refreshLayout();setBusy(busy);
     }
     void showHardwareSettings(){
         if(busy)return;disarmHardware();
@@ -1664,16 +1665,16 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             if(mode==9&&imdRun.getSelectedId()!=1)throw std::runtime_error("Hardware IMD currently supports a single tone pair, not maps or sweeps");
             if(mode==11&&noiseMode.getSelectedId()==3)throw std::runtime_error("Hardware Noise vs level is not yet enabled");
             auto args=settings();auto s=view.spec();args.set(0,String(static_cast<int>(s.sampleRate)));args.set(1,String(static_cast<int>(s.blockSize)));
-            if(extendedScope())appendScope(args);if(mode==3)appendSweep(args);if(mode==4)appendDynamics(args);if(mode==5)args.add("aliasing");if(mode==9)appendImd(args);if(mode==11)appendNoise(args);if(mode==12)appendReverb(args);
+            if(extendedScope())appendScope(args);if(mode==3)appendSweep(args);if(mode==4)appendDynamics(args);if(mode==5)args.add("aliasing");if(mode==9)appendImd(args);if(mode==10)args.add(stereoMethod.getSelectedId()==1?"stereo-broadband":"stereo");if(mode==11)appendNoise(args);if(mode==12)appendReverb(args);
             std::vector<std::string> opts;for(auto& arg:args)opts.push_back(arg.toStdString());auto settings=opa::parseSettings(opts);
-            if(settings.scopeChannel||settings.dynamicsChannel||settings.spectrogramChannel||settings.noiseChannel||settings.reverbChannel)throw std::runtime_error("Choose Mono / legacy for the current single-route hardware backend");
+            if(!view.stereoEnabled()&&(settings.stereo||settings.scopeChannel||settings.dynamicsChannel||settings.spectrogramChannel||settings.noiseChannel||settings.reverbChannel))throw std::runtime_error("Apply and calibrate a stereo route first");
             if(settings.fftSize>65536)throw std::runtime_error("Hardware FFT limit is 65536");
-            captureMetadata(false);measurementMeta.erase("state_source");measurementMeta["plugin"]="External hardware";measurementMeta["type"]="External hardware";measurementMeta["format"]="Audio interface";measurementMeta["hardware_route"]=view.route().toStdString();measurementMeta["hardware_loopback_delay_samples"]=std::to_string(view.calibrationDelay());measurementMeta["hardware_correction"]=mode==2?"loopback-relative complex transfer":"integer loopback latency only; converter gain, noise and distortion retained";measurementMeta["hardware_reset"]="one second silence instead of physical reset";
+            captureMetadata(false);measurementMeta.erase("state_source");measurementMeta["plugin"]="External hardware";measurementMeta["type"]="External hardware";measurementMeta["format"]="Audio interface";measurementMeta["hardware_route"]=view.route().toStdString();measurementMeta["hardware_loopback_delay_samples"]=std::to_string(view.calibrationDelay());measurementMeta["hardware_right_loopback_delay_samples"]=std::to_string(view.rightCalibrationDelay());measurementMeta["hardware_correction"]=mode==2?"loopback-relative complex transfer":"integer loopback latency only; converter gain, noise and distortion retained";measurementMeta["hardware_reset"]="one second silence instead of physical reset";
             setSource("External hardware | "+view.route());status.setText("Planning hardware capture - output starts after validation",dontSendNotification);setBusy(true);
             view.startMeasurement(settings,mode==2,[safe=Component::SafePointer<MainView>(this),mode](bool ok,String output,String message){if(auto* self=safe.getComponent()){
                 self->setBusy(false);if(!ok){self->clearResult();self->status.setText(message,dontSendNotification);self->setBusy(false);return;}
-                Result r{0,std::move(output)};if(mode==2)self->handleResponse(std::move(r));else if(mode==3)self->handleSweep(std::move(r));else if(mode==4)self->handleDynamics(std::move(r));else if(mode>=6)self->handleAdvanced(std::move(r),mode);else self->handleMeasurement(std::move(r));
-                if(self->valid){self->status.setText(mode==2?"Hardware complete | loopback-relative transfer":"Hardware complete | converter latency removed; raw interface response retained",dontSendNotification);self->setSource("External hardware | "+self->hardwareWindow->view().route());self->log.setText(mode==2?"Loopback-relative magnitude and phase. Integer converter delay removed.":"Common DSP analysis of measured hardware return. Integer converter delay removed; no gain/noise/distortion subtraction. Physical reset replaced by silence.",false);}self->setBusy(false);
+                Result r{0,std::move(output)};if(mode==2)self->handleResponse(std::move(r));else if(mode==3)self->handleSweep(std::move(r));else if(mode==4)self->handleDynamics(std::move(r));else if(mode==10)self->handleStereo(std::move(r));else if(mode>=6)self->handleAdvanced(std::move(r),mode);else self->handleMeasurement(std::move(r));
+                if(self->valid){self->status.setText(mode==2?"Hardware complete | left loopback-relative transfer":"Hardware complete | loopback delay removed; converter response retained",dontSendNotification);self->setSource("External hardware | "+self->hardwareWindow->view().route());self->log.setText(mode==2?"Left route loopback-relative magnitude and phase. Integer converter delay removed.":"Common DSP analysis of measured hardware return. Each return aligned by its own direct-loopback roundtrip delay; no converter gain/noise/distortion subtraction. Cross-path timing assumes equal send delays. Physical reset replaced by silence.",false);}self->setBusy(false);
             }});setBusy(busy);
         }catch(const std::exception& e){status.setText(String::fromUTF8(e.what()),dontSendNotification);setBusy(false);}
     }
@@ -2167,7 +2168,7 @@ public:
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.45  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.46  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -2952,7 +2953,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.45";}
+    const String getApplicationVersion()override{return "0.1.46";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());
