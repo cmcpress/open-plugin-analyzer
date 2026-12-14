@@ -54,6 +54,8 @@ class HardwareView final:public juce::Component,private juce::Timer {
     juce::LookAndFeel_V4 theme;
     juce::AudioDeviceManager devices;
     std::unique_ptr<juce::AudioDeviceSelectorComponent> selector;
+    juce::Viewport deviceViewport;
+    juce::Rectangle<int> graphBounds;
     juce::Label title,warning,status,levelLabel,outputLabel,inputLabel,signalLabel;
     juce::ComboBox level,output,input,signal,duration,carrier,graphView;
     juce::TextEditor voltageEntry;
@@ -206,7 +208,9 @@ public:
         warning.setColour(juce::Label::textColourId,juce::Colour(0xffffc67a));warning.setJustificationType(juce::Justification::centredLeft);
         auto error=devices.initialise(2,2,nullptr,true);
         selector=std::make_unique<juce::AudioDeviceSelectorComponent>(devices,1,2,1,2,false,false,false,false);
-        for(auto* c:std::initializer_list<juce::Component*>{&title,&warning,&status,selector.get(),&levelLabel,&outputLabel,&inputLabel,&signalLabel,&level,&output,&input,&signal,&armed,&calibrate,&capture,&stop,&exportData,&duration,&carrier,&graphView,&voltageEntry,&voltageLabel,&calibrationInfo,&directReference,&saveCalibration,&loadCalibration,&setVoltage})addAndMakeVisible(c);
+        selector->setItemHeight(24);deviceViewport.setScrollBarsShown(true,false);deviceViewport.setViewedComponent(selector.get(),false);
+        deviceViewport.setTooltip("Scroll for all device settings, including sample rate, buffer size and driver control panel");
+        for(auto* c:std::initializer_list<juce::Component*>{&title,&warning,&status,&deviceViewport,&levelLabel,&outputLabel,&inputLabel,&signalLabel,&level,&output,&input,&signal,&armed,&calibrate,&capture,&stop,&exportData,&duration,&carrier,&graphView,&voltageEntry,&voltageLabel,&calibrationInfo,&directReference,&saveCalibration,&loadCalibration,&setVoltage})addAndMakeVisible(c);
         levelLabel.setText("Output peak",juce::dontSendNotification);outputLabel.setText("Output*",juce::dontSendNotification);inputLabel.setText("Return*",juce::dontSendNotification);signalLabel.setText("Test signal",juce::dontSendNotification);
         for(int db:{-60,-48,-36,-30,-24,-18,-12})level.addItem(juce::String(db)+" dBFS",db+101);level.setSelectedId(65);
         for(int i=1;i<=2;++i){output.addItem(juce::String(i),i);input.addItem(juce::String(i),i);}output.setSelectedId(1);input.setSelectedId(1);
@@ -222,11 +226,11 @@ public:
         graphView.setSelectedId(3,juce::dontSendNotification);setStatus(error.isEmpty()?"Select route. Connect output directly to return for loopback calibration. *Enabled-channel order.":error);
         refresh();startTimer(100);
     }
-    ~HardwareView()override{stopTimer();if(running)finish(true);chooser.reset();selector.reset();devices.closeAudioDevice();setLookAndFeel(nullptr);}
+    ~HardwareView()override{stopTimer();if(running)finish(true);chooser.reset();deviceViewport.setViewedComponent(nullptr,false);selector.reset();devices.closeAudioDevice();setLookAndFeel(nullptr);}
     void shutdown(){if(running)finish(true);armed.setToggleState(false,juce::dontSendNotification);devices.closeAudioDevice();}
     void paint(juce::Graphics& g)override{
         g.fillAll(juce::Colour(0xff14171c));
-        auto r=getLocalBounds().reduced(14).withTrimmedTop(532).withTrimmedBottom(58).toFloat();
+        auto r=graphBounds.toFloat();
         if(r.getHeight()<30)return;
         g.setColour(juce::Colour(0xff20252d));g.fillRoundedRectangle(r,5);
         auto inner=r.reduced(38,24);if(inner.getHeight()<20)return;
@@ -242,21 +246,31 @@ public:
         juce::Path p;bool first=true;double prev=0;for(auto& q:points){auto v=value(q);if(first||(phase&&std::abs(v-prev)>180)){p.startNewSubPath(X(q.hz),Y(v));first=false;}else p.lineTo(X(q.hz),Y(v));prev=v;}g.setColour(juce::Colour(0xff55d6b7));g.strokePath(p,juce::PathStrokeType(1.4f));
     }
     void resized()override{
-        auto r=getLocalBounds().reduced(14);title.setBounds(r.removeFromTop(28));warning.setBounds(r.removeFromTop(62));selector->setBounds(r.removeFromTop(235));
-        auto labels=r.removeFromTop(22),controls=r.removeFromTop(30);
+        auto r=getLocalBounds().reduced(10);title.setBounds(r.removeFromTop(25));warning.setBounds(r.removeFromTop(52));
+        // JUCE's selector resizes itself when the backend or channel list changes.
+        // A dedicated viewport clips its actual height, never the capture controls.
+        auto deviceArea=r.removeFromTop(std::clamp(getHeight()-440,100,300));deviceViewport.setBounds(deviceArea);
+        selector->setSize(std::max(1,deviceArea.getWidth()-deviceViewport.getScrollBarThickness()),400);r.removeFromTop(4);
+        auto labels=r.removeFromTop(19),controls=r.removeFromTop(28);
         int n=4;for(auto* l:{&levelLabel,&outputLabel,&inputLabel,&signalLabel})l->setBounds(labels.removeFromLeft(labels.getWidth()/n--));
         n=4;for(auto* c:{&level,&output,&input,&signal})c->setBounds(controls.removeFromLeft(controls.getWidth()/n--).reduced(2));
-        armed.setBounds(r.removeFromTop(26));auto actions=r.removeFromTop(32);n=4;
+        armed.setBounds(r.removeFromTop(25));auto actions=r.removeFromTop(30);n=4;
         for(auto* b:{&calibrate,&capture,&stop,&exportData})b->setBounds(actions.removeFromLeft(actions.getWidth()/n--).reduced(2));
         auto opts=r.removeFromTop(30);duration.setBounds(opts.removeFromLeft(120).reduced(2));carrier.setBounds(opts.removeFromLeft(100).reduced(2));graphView.setBounds(opts.removeFromLeft(165).reduced(2));saveCalibration.setBounds(opts.removeFromLeft(100).reduced(2));loadCalibration.setBounds(opts.removeFromLeft(100).reduced(2));
         auto volts=r.removeFromTop(30);voltageLabel.setBounds(volts.removeFromLeft(112));voltageEntry.setBounds(volts.removeFromLeft(100).reduced(2));directReference.setBounds(volts.removeFromLeft(190));setVoltage.setBounds(volts.removeFromLeft(125).reduced(2));calibrationInfo.setBounds(r.removeFromTop(25));
-        status.setBounds(r.removeFromBottom(55));
+        status.setBounds(r.removeFromBottom(46));graphBounds=r.reduced(0,4);repaint();
     }
 };
 class HardwareWindow final:public juce::DocumentWindow {
 public:
-    HardwareWindow():DocumentWindow("OpenPluginAnalyzer - Hardware",juce::Colour(0xff14171c),closeButton){
-        setUsingNativeTitleBar(true);setContentOwned(new HardwareView(),true);setResizable(true,true);setResizeLimits(760,700,2400,1600);centreWithSize(920,820);setVisible(true);
+    HardwareWindow():DocumentWindow("OpenPluginAnalyzer - Hardware",juce::Colour(0xff14171c),closeButton|minimiseButton|maximiseButton){
+        setUsingNativeTitleBar(true);setContentOwned(new HardwareView(),false);setResizable(true,false);
+        auto* display=juce::Desktop::getInstance().getDisplays().getDisplayForPoint(juce::Desktop::getMousePosition());
+        if(!display)display=juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        auto area=display?display->userArea:juce::Rectangle<int>(0,0,1024,700);
+        auto width=std::max(1,area.getWidth()-32),height=std::max(1,area.getHeight()-60);
+        setResizeLimits(std::min(650,width),std::min(500,height),std::max(650,width),std::max(500,height));
+        setBounds(area.withSizeKeepingCentre(std::min(1000,width),std::min(710,height)));setVisible(true);
     }
     void closeButtonPressed()override{
         if(auto* v=dynamic_cast<HardwareView*>(getContentComponent()))v->shutdown();

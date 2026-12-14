@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
-project(OpenPluginAnalyzer VERSION 0.1.42 LANGUAGES C CXX)
+project(OpenPluginAnalyzer VERSION 0.1.43 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(OPA_WITH_VST3 "Build JUCE-based VST3 probe" OFF)
 option(OPA_WITH_CLAP "Build native CLAP probe" ON)
+option(OPA_WITH_ASIO "Enable native ASIO in Windows desktop builds" ON)
 include(CTest)
 find_package(Threads REQUIRED)
 add_library(opa_dsp src/dsp.cpp src/processor.cpp src/dynamics.cpp src/advanced_analysis.cpp src/null_test.cpp src/imd.cpp src/hardware_capture.cpp src/validation.cpp src/stereo.cpp)
@@ -30,7 +31,7 @@ if(OPA_WITH_VST3)
   target_sources(opa_probe PRIVATE src/probe.cpp)
   target_compile_definitions(opa_probe PRIVATE OPA_WITH_VST3=1 JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
   target_link_libraries(opa_probe PRIVATE juce::juce_audio_processors)
-  install(FILES "${juce_SOURCE_DIR}/LICENSE.md" DESTINATION . RENAME JUCE-LICENSE.md)
+
   juce_add_gui_app(opa_desktop PRODUCT_NAME "OpenPluginAnalyzer"
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/opa.png"
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/opa.png")
@@ -40,6 +41,25 @@ if(OPA_WITH_VST3)
     target_compile_options(opa_desktop PRIVATE /utf-8)
   endif()
   target_compile_definitions(opa_desktop PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+  if(WIN32 AND OPA_WITH_ASIO)
+    # Official 2.3.4 GPLv3 SDK; archive digest pinned to the MSYS2 SDK recipe.
+    # Build-time headers only: no driver, installer or SDK tools distributed.
+    FetchContent_Declare(opa_asio_sdk
+      URL https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip
+      URL_HASH SHA256=d5ebf0c20dd2c5f43771fd0c1418f4b361bf52434ee670097cfa6b3a335e2eca
+      SOURCE_SUBDIR opa-private-dependency)
+    FetchContent_MakeAvailable(opa_asio_sdk)
+    find_path(OPA_ASIO_HEADERS iasiodrv.h PATHS "${opa_asio_sdk_SOURCE_DIR}/common" "${opa_asio_sdk_SOURCE_DIR}/ASIOSDK/common" "${opa_asio_sdk_SOURCE_DIR}" NO_DEFAULT_PATH REQUIRED)
+    target_include_directories(opa_desktop PRIVATE "${OPA_ASIO_HEADERS}")
+    target_compile_definitions(opa_desktop PRIVATE JUCE_ASIO=1)
+    # Keep runtime-only package allowlist intact, include the SDK notice with JUCE notices.
+    file(READ "${juce_SOURCE_DIR}/LICENSE.md" opa_juce_notice)
+    file(READ "${OPA_ASIO_HEADERS}/LICENSE.txt" opa_asio_notice)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/JUCE-LICENSE.md" "${opa_juce_notice}\n\n---\nSteinberg ASIO SDK 2.3.4 (GPL version 3 option)\n${opa_asio_notice}\nSource: https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip\nGPLv3: https://www.gnu.org/licenses/gpl-3.0.html\n")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/JUCE-LICENSE.md" DESTINATION .)
+  else()
+    install(FILES "${juce_SOURCE_DIR}/LICENSE.md" DESTINATION . RENAME JUCE-LICENSE.md)
+  endif()
   target_link_libraries(opa_desktop PRIVATE juce::juce_gui_basics juce::juce_audio_formats juce::juce_audio_utils Threads::Threads opa_dsp)
   target_include_directories(opa_desktop PRIVATE include)
   install(TARGETS opa_desktop RUNTIME DESTINATION bin)

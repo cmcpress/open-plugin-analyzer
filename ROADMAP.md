@@ -45,3 +45,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.41: live-chain usability and stereo display follow-up; next hardware calibration.
 
 - 0.1.42: expanded hardware calibration and reusable route profiles (CI pending). Full hardware matrix, nonlinear correction and advanced hardware capture deferred. Next Deep Capture.
+
+- 0.1.43: hardware window and ASIO backend follow-up; Deep Capture next.
