@@ -51,3 +51,5 @@ Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Releas
 0.1.45: multichannel IR direct/sweep capture, true stereo path ordering, per-path decay selection, WAV float export with linked normalization, optional tail trim and latency restoration; aggregate cap 3M samples and 32 MiB wire. Known matrix, sweep inverse and multichannel WAV tests. Hardware remains mono; CI and user testing pending.
 
 0.1.45 follow-up: explicit selected-path layout, extended CLI/hardware batch swept IR roundtrip, linked-normalization and restored-latency WAV regression. Independent numerical check of the regularized sweep inverse reconstructs known 37-sample delay at the correct sample (CI still required).
+
+0.1.46: stereo batch plan/replay (independent inputs, both returns, deterministic stimulus and safety checks), sequential two-route loopback calibration and profile persistence, main stereo tab plus stereo-capable modes, true stereo IR, stereo raw WAV export. Matrix known-answer replay regression. Physical driver and cross-path calibration validation outstanding; CI pending.
