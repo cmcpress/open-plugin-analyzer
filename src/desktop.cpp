@@ -1073,7 +1073,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }else status.setText(id==8?"Choose A or B, add selected plugin, then run Null test":"Click Measure to run this analysis",dontSendNotification);
         setBusy(busy);
     }
-    void clearResult(){hardwareRaw.setEnabled(false);reverbPlot.clear();reverbRaw.setEnabled(false);reverbWav.setEnabled(false);reverbPath.clear(dontSendNotification);noisePlot.clear();dynamicPlot.clear();scopePlot.clear();imdPairPlot.clear();distortionMapPlot.clear();spectrogramPlot.clear();spectrogramPng.setEnabled(false);for(auto& channel:frequencyCurves)for(auto& points:channel)points.clear();for(auto& path:stereoPoints)path.clear();nullResult.reset();nullExport.setEnabled(false);setSource("No measurement yet");lastCsv.clear();lastTables.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
+    void clearResult(){hardwareRaw.setEnabled(false);reverbPlot.clear();reverbRaw.setEnabled(false);reverbWav.setEnabled(false);reverbPath.clear(dontSendNotification);reverbPath.setEnabled(false);irLatency.setEnabled(false);noisePlot.clear();dynamicPlot.clear();scopePlot.clear();imdPairPlot.clear();distortionMapPlot.clear();spectrogramPlot.clear();spectrogramPng.setEnabled(false);for(auto& channel:frequencyCurves)for(auto& points:channel)points.clear();for(auto& path:stereoPoints)path.clear();nullResult.reset();nullExport.setEnabled(false);setSource("No measurement yet");lastCsv.clear();lastTables.clear();exportCsv.setEnabled(false);valid=false;gain=thd=thdn=latency=frequency=noValue;plot.clear();tonePlot.clear();repaint();}
     bool linear()const{return analysis.getSelectedId()==2;}
     StringArray settings()const{return {String(rate.getSelectedId()),String(block.getSelectedId()),String(noiseSelected()?noiseFft.getSelectedId():fftSize.getSelectedId()),String(level.getSelectedId()-101),String(toneFrequency.getSelectedId())};}
     void captureMetadata(bool ref){
@@ -2762,9 +2762,9 @@ public:
         }
         phaseView.setBounds(display.removeFromLeft(150).reduced(2));
         if(reverbSelected()){
-            auto controls=display.withX(r.getX()).withWidth(r.getWidth());reverbView.setBounds(controls.removeFromLeft(160).reduced(2));reverbBand.setBounds(controls.removeFromLeft(115).reduced(2));reverbChannel.setBounds(controls.removeFromLeft(130).reduced(2));reverbDuration.setBounds(controls.removeFromLeft(110).reduced(2));reverbExcitation.setBounds(controls.removeFromLeft(130).reduced(2));reverbPath.setBounds(controls.removeFromLeft(120).reduced(2));
+            auto controls=display.withX(r.getX()).withWidth(r.getWidth());reverbView.setBounds(controls.removeFromLeft(160).reduced(2));reverbBand.setBounds(controls.removeFromLeft(115).reduced(2));reverbChannel.setBounds(controls.removeFromLeft(130).reduced(2));reverbDuration.setBounds(controls.removeFromLeft(110).reduced(2));reverbExcitation.setBounds(controls.removeFromLeft(130).reduced(2));
             auto row=r.removeFromTop(30);reverbSettle.setBounds(row.removeFromLeft(130).reduced(2));reverbFloor.setBounds(row.removeFromLeft(130).reduced(2));reverbZoom.setBounds(row.removeFromLeft(95).reduced(2));reverbRaw.setBounds(row.removeFromLeft(125).reduced(2));reverbWav.setBounds(row.removeFromLeft(135).reduced(2));
-            auto wav=r.removeFromTop(27);irNormalize.setBounds(wav.removeFromLeft(125));irTrim.setBounds(wav.removeFromLeft(115));irLatency.setBounds(wav.removeFromLeft(155));
+            auto wav=r.removeFromTop(27);reverbPath.setBounds(wav.removeFromLeft(140).reduced(2));irNormalize.setBounds(wav.removeFromLeft(125));irTrim.setBounds(wav.removeFromLeft(115));irLatency.setBounds(wav.removeFromLeft(155));
         }
         if(noiseSelected()){
             auto controls=display;noiseMode.setBounds(controls.removeFromLeft(165).reduced(2));noiseView.setBounds(controls.removeFromLeft(160).reduced(2));noiseChannel.setBounds(controls.removeFromLeft(135).reduced(2));

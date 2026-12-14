@@ -2,6 +2,7 @@
 #include "opa/reverb.hpp"
 #include "opa/probe_measurement.hpp"
 #include "opa/measurement_csv.hpp"
+#include "opa/hardware_batch.hpp"
 #include <iostream>
 struct Tail final:opa::Processor{
     double state=0,a=0;
@@ -36,6 +37,11 @@ int main(){try{
     auto sweep=opa::reverbSweep(8000,.5,2);std::vector<double> y(sweep.size()+7999);for(std::size_t i=0;i<sweep.size();++i)y[i+37]=.5*sweep[i];
     auto ir=opa::deconvolveReverb(sweep,y,8000,.5);auto max=std::max_element(ir.begin(),ir.end());if(max-ir.begin()!=37||*max<.18||*max>.26)return 13;
     auto swept=opa::captureReverb(g,{8000,127},.5,1,.1,0,2);if(swept.sweepSeconds!=2||swept.impulse[0]<.18||swept.impulse[0]>.26)return 14;
-    auto file=std::filesystem::temp_directory_path()/"opa-ir-four-test.wav";opa::writeIrWav(file,multi);std::ifstream wav(file,std::ios::binary);wav.seekg(20);auto format=wav.get()|(wav.get()<<8);auto ch=wav.get()|(wav.get()<<8);wav.seekg(80);std::array<unsigned char,4> bytes{};wav.read(reinterpret_cast<char*>(bytes.data()),4);auto bits=std::uint32_t(bytes[0])|(std::uint32_t(bytes[1])<<8)|(std::uint32_t(bytes[2])<<16)|(std::uint32_t(bytes[3])<<24);wav.close();auto size=std::filesystem::file_size(file);std::filesystem::remove(file);if(format!=0xfffe||ch!=4||size!=80+48000*16||std::abs(std::bit_cast<float>(bits)-.1)>1e-7)return 15;
+    auto file=std::filesystem::temp_directory_path()/"opa-ir-four-test.wav";opa::writeIrWav(file,multi);std::ifstream wav(file,std::ios::binary);wav.seekg(20);auto read16=[&](){auto lo=wav.get();auto hi=wav.get();return lo|(hi<<8);};auto format=read16();auto ch=read16();wav.seekg(80);std::array<unsigned char,4> bytes{};wav.read(reinterpret_cast<char*>(bytes.data()),4);auto bits=std::uint32_t(bytes[0])|(std::uint32_t(bytes[1])<<8)|(std::uint32_t(bytes[2])<<16)|(std::uint32_t(bytes[3])<<24);wav.close();auto size=std::filesystem::file_size(file);std::filesystem::remove(file);if(format!=0xfffe||ch!=4||size!=80+48000*16||std::abs(std::bit_cast<float>(bits)-.1)>1e-7)return 15;
+    auto settings=opa::parseSettings({"8000","127","4096","-18","1000","reverb","1","0","0.1","2"});if(settings.reverbSweepSeconds!=2)return 16;
+    opa::HardwareBatch planner(settings.spec);opa::HardwareDiscard discard;std::ostream sink(&discard);opa::emitMeasurement(planner,false,settings,sink);auto sent=planner.takePlan();auto returned=sent;for(auto& q:returned)q*=.5;
+    opa::HardwareBatch replay(settings.spec,sent,returned);std::ostringstream captured;opa::emitMeasurement(replay,false,settings,captured);replay.verify();
+    auto samples=opa::decodeReverbRaw(captured.str(),8000);if(samples[0]<.045||samples[0]>.065)return 17;
+    multi.latency=7;opa::writeIrWav(file,multi,{true,true,true});std::ifstream normalized(file,std::ios::binary);normalized.seekg(80+7*16);auto readFloat=[&](){std::uint32_t value=0;for(int k=0;k<4;++k)value|=static_cast<std::uint32_t>(normalized.get())<<(k*8);return std::bit_cast<float>(value);};for(int i=0;i<4;++i)if(std::abs(readFloat()-.25*(i+1))>1e-6){normalized.close();std::filesystem::remove(file);return 18;}normalized.close();size=std::filesystem::file_size(file);std::filesystem::remove(file);if(size!=80+(7+1+960)*16)return 19;
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 8;}}
