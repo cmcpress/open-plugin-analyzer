@@ -4,6 +4,8 @@
 #include "opa/probe_measurement.hpp"
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
+#include <optional>
 #include <mutex>
 #include <thread>
 namespace opa {
@@ -46,9 +48,10 @@ public:
                     {std::lock_guard lock(mutex_);if(cancelled_)throw std::runtime_error(reason_);request_=HardwareSweepRequest{left,right};}
                     HardwareSweepRequest captured;
                     {std::unique_lock lock(mutex_);cv_.wait(lock,[&]{return cancelled_||returned_.has_value();});if(cancelled_)throw std::runtime_error(reason_);captured=std::move(*returned_);returned_.reset();}
+                    ++completed_;
                     if(stereo){HardwareBatch replay(s.spec,left,captured.left,right,captured.right);point(replay);replay.verify();}
                     else{HardwareBatch replay(s.spec,left,captured.left);point(replay);replay.verify();}
-                    ++completed_;check();
+                    check();
                 };
                 emitMeasurement(placeholder,false,s,out,&runner,-12);check();
                 result.output=out.str();if(result.output.size()>32*1024*1024)throw std::runtime_error("Hardware sweep output exceeds display limit");result.ok=true;

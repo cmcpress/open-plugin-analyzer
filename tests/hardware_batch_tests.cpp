@@ -37,5 +37,10 @@ int main(){try{
     std::ostringstream reference;opa::emitMeasurement(g,false,fs,reference);if(result->output!=reference.str())return 16;
     opa::HardwareSweepTask cancelled(fs,false);cancelled.cancel("test cancelled");std::optional<opa::HardwareSweepResult> stopped;
     for(int i=0;i<1000&&!stopped;++i){stopped=cancelled.takeResult();if(!stopped)std::this_thread::sleep_for(std::chrono::milliseconds(1));}if(!stopped||stopped->ok)return 17;
+    auto runSynthetic=[&](opa::ProbeSettings settings){opa::HardwareSweepTask job(settings,false);std::optional<opa::HardwareSweepResult> result;for(int i=0;i<10000&&!result;++i){if(auto request=job.takeRequest()){for(auto& v:request->left)v*=.5;job.provide(std::move(*request));}result=job.takeResult();if(!result)std::this_thread::sleep_for(std::chrono::milliseconds(1));}if(!result||!result->ok)throw std::runtime_error(result?result->error:"Synthetic hardware sweep timed out");return result->output;};
+    auto map=opa::parseSettings({"48000","127","4096","-18","1000","distortion-map","1000","1500","6","-30","-15","15","0"});
+    auto mapped=runSynthetic(map);std::ostringstream expectedMap;opa::emitMeasurement(g,false,map,expectedMap);if(mapped!=expectedMap.str())return 18;
+    auto ls=opa::parseSettings({"48000","127","4096","-18","1000","sweep"});auto levels=runSynthetic(ls);std::ostringstream expectedLevels;opa::emitMeasurement(g,false,ls,expectedLevels,nullptr,-12);if(levels!=expectedLevels.str()||levels.find("sweep=-10,")!=std::string::npos)return 19;
+    auto imd=opa::parseSettings({"48000","127","4096","-18","1000","imd-sweep","250","7000","4","0","20","20000","3","30","10"});auto imdWire=runSynthetic(imd);if(imdWire.find("imd_end=1")==std::string::npos||imdWire.find("imd_max_level_dbfs=-20")==std::string::npos)return 20;
     return 0;
 }catch(...){return 6;}}

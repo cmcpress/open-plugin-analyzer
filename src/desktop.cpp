@@ -1640,7 +1640,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(hardwareWindow){auto s=hardwareWindow->view().spec();auto sr=static_cast<int>(std::llround(s.sampleRate)),bs=static_cast<int>(s.blockSize);if(sr>0){if(rate.indexOfItemId(sr)<0)rate.addItem(formatHz(sr),sr);rate.setSelectedId(sr,dontSendNotification);}if(bs>0){if(block.indexOfItemId(bs)<0)block.addItem(String(bs)+" samples",bs);block.setSelectedId(bs,dontSendNotification);}}
         if(analysis.getSelectedId()==8){if(hardwareNullAReady||valid)clearResult();}else if(valid&&hardwareWindow&&!hardwareWindow->view().hasRaw())clearResult();
         bool stereo=hardwareWindow&&hardwareWindow->view().stereoEnabled();for(auto* c:{&scopeChannel,&dynamicChannel,&spectrogramChannel,&noiseChannel,&reverbChannel}){for(int id=2;id<=5;++id)c->setItemEnabled(id,stereo);if(!stereo)c->setSelectedId(1,dontSendNotification);}reverbChannel.setItemEnabled(6,stereo);reverbChannel.setItemEnabled(7,stereo);if(!stereo&&analysis.getSelectedId()==10)analysis.setSelectedId(2,dontSendNotification);
-        nullChannels.setItemEnabled(2,stereo);if(!stereo)nullChannels.setSelectedId(1,dontSendNotification);
+        nullChannels.setItemEnabled(2,stereo);sweepBasis.setItemEnabled(2,stereo);sweepBasis.setItemEnabled(3,stereo);if(!stereo){nullChannels.setSelectedId(1,dontSendNotification);sweepBasis.setSelectedId(1,dontSendNotification);}
         details.setText(stereo?"External hardware (stereo)":"External hardware (mono)",dontSendNotification);status.setText(hardwareWindow&&hardwareWindow->view().calibrated()?"Hardware calibrated - arm before each measurement":"Open Hardware settings, apply route and calibrate",dontSendNotification);refreshLayout();setBusy(busy);
     }
     void showHardwareSettings(){
@@ -1649,7 +1649,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         else{hardwareWindow->setVisible(true);hardwareWindow->toFront(true);}setBusy(busy);
     }
     void restrictHardwareOptions(bool active){
-        if(!active)nullChannels.setItemEnabled(2,true);
+        if(!active){nullChannels.setItemEnabled(2,true);sweepBasis.setItemEnabled(2,true);sweepBasis.setItemEnabled(3,true);}
         for(int id:{1,2,4})sweepKind.setItemEnabled(id,true);
         dynamicsRun.setItemEnabled(1,!active);for(int id=2;id<=5;++id)imdRun.setItemEnabled(id,true);noiseMode.setItemEnabled(3,true);
         for(int i=0;i<mapHigh.getNumItems();++i){auto v=mapHigh.getItemId(i);mapHigh.setItemEnabled(v,!active||v<=89);}if(active&&mapHigh.getSelectedId()>89)mapHigh.setSelectedId(86,dontSendNotification);
