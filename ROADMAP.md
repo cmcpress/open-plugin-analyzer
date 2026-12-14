@@ -53,3 +53,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.45: dedicated IR capture and convolution WAV export, including true stereo plugin/chain capture and mono hardware (CI pending). Full hardware stereo and remaining hardware modes still outstanding.
 
 - 0.1.46: initial stereo hardware backend and true stereo IR, per-route integer delay calibration. Next bounded hardware null and remaining stepped sweeps/maps, then Deep Capture.
+
+- 0.1.47: hardware A/B and repeatability null testing (CI pending). Next bounded hardware sweeps and maps, then Deep Capture; physical tests deferred.

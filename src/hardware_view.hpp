@@ -2,6 +2,7 @@
 #pragma once
 #include "opa/hardware_capture.hpp"
 #include "opa/hardware_batch.hpp"
+#include "opa/hardware_null.hpp"
 #include "opa/probe_measurement.hpp"
 #include <functional>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -78,7 +79,9 @@ class HardwareView final:public juce::Component,private juce::Timer {
     int baselineLevel=-36,captureLevel=-36;
     double startTime=0;
     std::optional<ProbeSettings> mainSettings;
-    bool mainLinear=false;
+    bool mainLinear=false,nullStereo=false;
+    std::size_t nullDelay=0;
+    std::function<void(bool,NullAudio,juce::String)> nullCompletion;
     std::function<void(bool,juce::String,juce::String)> completion;
     std::unique_ptr<juce::FileChooser> chooser;
     static std::filesystem::path path(const juce::File& f){return std::filesystem::u8path(f.getFullPathName().toStdString());}
@@ -169,12 +172,13 @@ class HardwareView final:public juce::Component,private juce::Timer {
     }
     void finish(bool cancel=false){
         if(!running)return;devices.removeAudioCallback(&recorder);running=false;disarm();
-        auto result=recorder.state.load();auto done=std::move(completion);auto settings=mainSettings;mainSettings.reset();
-        auto fail=[&](juce::String reason){lastMain=false;voltageCaptured=false;setStatus(reason);refresh();if(done)done(false,{},reason);};
+        auto result=recorder.state.load();auto done=std::move(completion);auto settings=mainSettings;mainSettings.reset();auto nullDone=std::move(nullCompletion);
+        auto fail=[&](juce::String reason){lastMain=false;voltageCaptured=false;setStatus(reason);refresh();if(done)done(false,{},reason);if(nullDone)nullDone(false,{},reason);};
         if(cancel||result!=1){fail(cancel?"Stopped - output silenced":result==2?"Stopped: input clipped; lower gain":"Device interrupted or routing changed");return;}
         try{
             if(!routeReady()||route()!=captureRoute)throw std::runtime_error("Audio routing changed during capture");
             auto& s=recorder.stimulus;auto& y=recorder.captured[0];
+            if(nullDone){auto capture=hardwareNullReturn(s,y,recorder.captured[1],nullDelay,nullStereo);setStatus("Hardware null pass complete");refresh();nullDone(true,std::move(capture),"Hardware null pass complete");return;}
             if(settings){
                 std::ostringstream out;out.imbue(std::locale::classic());out<<std::setprecision(12);
                 if(mainLinear){
@@ -250,8 +254,8 @@ public:
         saveCalibration.onClick=[this]{profileFile(true);};loadCalibration.onClick=[this]{profileFile(false);};setVoltage.onClick=[this]{voltageCalibrate();};
         setStatus(err.isEmpty()?"Choose driver/device, then apply routing. Calibration uses a direct cable.":err);refresh();startTimer(100);
     }
-    ~HardwareView()override{stopTimer();completion={};if(running)finish(true);chooser.reset();devices.closeAudioDevice();setLookAndFeel(nullptr);}
-    void closeSettings(){if(running&&!mainSettings)finish(true);disarm();refresh();}
+    ~HardwareView()override{stopTimer();completion={};nullCompletion={};if(running)finish(true);chooser.reset();devices.closeAudioDevice();setLookAndFeel(nullptr);}
+    void closeSettings(){if(running&&!mainSettings&&!nullCompletion)finish(true);disarm();refresh();}
     bool isRunning()const{return running;}
     bool stereoEnabled()const{return routeReady()&&stereoRoute.getToggleState();}
     bool calibrated()const{return routeReady()&&baseline&&(!stereoRoute.getToggleState()||baselineR)&&route()==baselineRoute;}
@@ -265,6 +269,11 @@ public:
     std::size_t calibrationDelay()const{return baseline?baseline->delay:0;}
     std::size_t rightCalibrationDelay()const{return baselineR?baselineR->delay:0;}
     void cancel(){if(running)finish(true);}
+    void startNullCapture(const NullAudio& input,std::function<void(bool,NullAudio,juce::String)> done){
+        if(!canMeasure()){done(false,{},"Apply and calibrate hardware route first");return;}
+        try{if(input.rate!=spec().sampleRate)throw std::runtime_error("Null sample rate does not match hardware");auto plan=makeHardwareNullPlan(input,calibrationDelay(),stereoEnabled()?rightCalibrationDelay():0,stereoEnabled());captureRoute=route();lastMain=false;voltageCaptured=false;mainSettings.reset();completion={};calibrationRun=voltageRun=false;nullStereo=!input.right.empty();nullDelay=plan.commonDelay;nullCompletion=std::move(done);disarm();launchCapture(std::move(plan.stimulus),std::move(plan.right));}
+        catch(const std::exception& e){auto cb=nullCompletion?std::move(nullCompletion):std::move(done);if(running){devices.removeAudioCallback(&recorder);running=false;}refresh();if(cb)cb(false,{},juce::String::fromUTF8(e.what()));}
+    }
     void startMeasurement(ProbeSettings settings,bool linear,std::function<void(bool,juce::String,juce::String)> done){
         if(!canMeasure()){done(false,{},"Apply and calibrate the hardware route first");return;}
         try{

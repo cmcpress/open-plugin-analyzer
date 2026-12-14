@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/hardware_batch.hpp"
+#include "opa/hardware_null.hpp"
 #include "opa/probe_measurement.hpp"
 #include <sstream>
 #include <cmath>
@@ -20,5 +21,12 @@ int main(){try{
     opa::HardwareBatch stereoReplay(spec,sl,yl,sr,yr);std::ostringstream ir;opa::emitMeasurement(stereoReplay,false,stereoSettings,ir);stereoReplay.verify();
     for(int i=0;i<4;++i){auto v=opa::decodeReverbRaw(ir.str(),48000,i);if(std::abs(v[0]-std::pow(10.,-18./20.)*.1*(i+1))>1e-7)return 8;}
     rejected=false;try{opa::HardwareBatch stereo(spec,true);std::vector<double> l{.1},r{.5};stereo.processStereo(l,r);}catch(...){rejected=true;}if(!rejected)return 9;
+    auto input=opa::makeNullSignal(spec,.125,1000,opa::NullSignal::sine,1);opa::makeStereoNullSignal(input,48000);
+    auto np=opa::makeHardwareNullPlan(input,731,744,true);auto l=np.stimulus.samples,r=np.right;std::fill(l.begin(),l.end(),0.);std::fill(r.begin(),r.end(),0.);
+    for(std::size_t i=731;i<l.size();++i)l[i]=.5*np.stimulus.samples[i-731];for(std::size_t i=744;i<r.size();++i)r[i]=.5*np.right[i-744];
+    auto na=opa::hardwareNullReturn(np.stimulus,l,r,np.commonDelay,true);if(na.latency!=744||na.samples.size()!=input.samples.size()+744||na.right.size()!=na.samples.size())return 10;
+    auto perfect=opa::compareStereoNull(input,na,na,true,false);for(auto m:perfect.selected)if(!m.perfect)return 11;
+    auto nb=na;for(auto& v:nb.samples)v*=.5;for(auto& v:nb.right)v*=.5;auto matched=opa::compareStereoNull(input,na,nb,true,true);if(!matched.gainValid||std::abs(matched.gain-2)>1e-12)return 12;for(auto m:matched.selected)if(!m.perfect)return 13;
+    rejected=false;try{input.right[0]=.5;opa::makeHardwareNullPlan(input,731,744,true);}catch(...){rejected=true;}if(!rejected)return 14;
     return 0;
 }catch(...){return 6;}}
