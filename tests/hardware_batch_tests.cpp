@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/hardware_batch.hpp"
 #include "opa/hardware_null.hpp"
+#include "opa/hardware_sweep.hpp"
+#include <chrono>
 #include "opa/probe_measurement.hpp"
 #include <sstream>
 #include <cmath>
@@ -28,5 +30,12 @@ int main(){try{
     auto perfect=opa::compareStereoNull(input,na,na,true,false);for(auto m:perfect.selected)if(!m.perfect)return 11;
     auto nb=na;for(auto& v:nb.samples)v*=.5;for(auto& v:nb.right)v*=.5;auto matched=opa::compareStereoNull(input,na,nb,true,true);if(!matched.gainValid||std::abs(matched.gain-2)>1e-12)return 12;for(auto m:matched.selected)if(!m.perfect)return 13;
     rejected=false;try{input.right[0]=.5;opa::makeHardwareNullPlan(input,731,744,true);}catch(...){rejected=true;}if(!rejected)return 14;
+    auto fs=opa::parseSettings({"48000","127","4096","-18","1000","frequency-sweep","1000","2000","6","0"});
+    opa::HardwareSweepTask task(fs,false);std::optional<opa::HardwareSweepResult> result;std::size_t captured=0;
+    for(int i=0;i<10000&&!result;++i){if(auto request=task.takeRequest()){for(auto& v:request->left)v*=.5;task.provide(std::move(*request));++captured;}result=task.takeResult();if(!result)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    if(!result||!result->ok||captured!=task.total()||result->output.find("frequency_sweep_end=1")==std::string::npos)return 15;
+    std::ostringstream reference;opa::emitMeasurement(g,false,fs,reference);if(result->output!=reference.str())return 16;
+    opa::HardwareSweepTask cancelled(fs,false);cancelled.cancel("test cancelled");std::optional<opa::HardwareSweepResult> stopped;
+    for(int i=0;i<1000&&!stopped;++i){stopped=cancelled.takeResult();if(!stopped)std::this_thread::sleep_for(std::chrono::milliseconds(1));}if(!stopped||stopped->ok)return 17;
     return 0;
 }catch(...){return 6;}}

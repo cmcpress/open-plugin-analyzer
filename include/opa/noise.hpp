@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "opa/processor.hpp"
+#include "opa/measurement_runner.hpp"
 #include "opa/dsp.hpp"
 #include <algorithm>
 #include <bit>
@@ -75,12 +76,12 @@ inline NoiseCapture measureNoise(Processor& p,ProcessSpec s,std::size_t n,int av
     if(r.snrValid)r.snr=20*std::log10(r.carrier/std::sqrt(2.)/r.rms);
     return r;
 }
-inline void emitNoise(Processor& p,ProcessSpec s,std::size_t n,int averages,int ch,int mode,double hz,double peak,double settle,std::ostream& out){
+inline void emitNoise(Processor& p,ProcessSpec s,std::size_t n,int averages,int ch,int mode,double hz,double peak,double settle,std::ostream& out,const MeasurementRunner* runner=nullptr,int maxDb=0){
     if(mode<0||mode>2)throw std::invalid_argument("Invalid noise mode");
     out<<std::scientific<<std::setprecision(12)<<"noise_version=1\nsample_rate="<<s.sampleRate<<"\nnoise_fft="<<n<<"\nnoise_averages="<<averages<<"\nnoise_channel="<<ch<<"\nnoise_mode="<<mode<<"\nnoise_settle_s="<<settle<<'\n';
     std::size_t latency=0;int rows=0;
     auto run=[&](double level){
-        auto r=measureNoise(p,s,n,averages,ch,mode!=0,hz,level,settle);
+        NoiseCapture r;runMeasurementPoint(p,runner,[&](Processor& point){r=measureNoise(point,s,n,averages,ch,mode!=0,hz,level,settle);});
         if(!rows){latency=r.latency;out<<"latency_samples="<<latency<<"\nnoise_actual_hz="<<r.hz<<'\n';}
         else if(latency!=r.latency)throw std::runtime_error("Latency changed between noise levels");
         ++rows;out<<"noise_summary="<<r.inputDb<<','<<r.rms<<','<<noiseDb(r.rms*r.rms)<<','<<r.dc<<','<<r.carrier<<','<<r.snr<<','<<r.snrValid<<'\n';
@@ -92,7 +93,7 @@ inline void emitNoise(Processor& p,ProcessSpec s,std::size_t n,int averages,int 
         std::sort(peaks.begin(),peaks.end(),[&](auto a,auto b){return r.psd[a]>r.psd[b];});
         for(std::size_t j=0;j<std::min<std::size_t>(8,peaks.size());++j){auto i=peaks[j];out<<"noise_peak="<<i*s.sampleRate/n<<','<<noiseDb(r.psd[i])<<'\n';}
     };
-    if(mode==2){for(int db=-60;db<=0;db+=10)run(std::pow(10.,db/20.));}else run(peak);
+    if(mode==2){for(int db=-60;db<=maxDb;db+=10)run(std::pow(10.,db/20.));}else run(peak);
     out<<"noise_rows="<<rows<<"\nnoise_end=1\n";
 }
 }

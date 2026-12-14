@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "opa/processor.hpp"
+#include "opa/measurement_runner.hpp"
 #include "opa/dsp.hpp"
 #include <algorithm>
 #include <bit>
@@ -34,7 +35,7 @@ inline std::set<std::size_t> harmonicFrequencyBins(ProcessSpec spec,std::size_t 
     return bins;
 }
 inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,std::size_t n,
-        double start,double stop,int divisions,int basis,std::ostream& out,int selectedChannel=-1){
+        double start,double stop,int divisions,int basis,std::ostream& out,int selectedChannel=-1,const MeasurementRunner* runner=nullptr){
     if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||
        !spec.blockSize||spec.blockSize>65536||!std::has_single_bit(n)||n<1024||n>1048576||
        !std::isfinite(inputPeak)||inputPeak<=0||inputPeak>1||
@@ -53,14 +54,14 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
         int channel=basis==0?0:basis==1?pass+1:pass+3;
         if(selectedChannel>=0&&selectedChannel!=channel)continue;
         for(auto bin:bins){
-            p.reset();auto signal=sine(n,bin,inputPeak);
+            runMeasurementPoint(p,runner,[&](Processor& point){point.prepare(spec);point.reset();auto signal=sine(n,bin,inputPeak);
             for(std::size_t offset=0;offset<warm+n;){
                 auto count=std::min(spec.blockSize,warm+n-offset);
                 for(std::size_t j=0;j<count;++j){
                     auto x=signal[(offset+j)%n];
                     l[j]=channel==2?0.:x;r[j]=channel==1?0.:channel==4?-x:x;
                 }
-                if(basis)p.processStereo({l.data(),count},{r.data(),count});else p.process({l.data(),count});
+                if(basis)point.processStereo({l.data(),count},{r.data(),count});else point.process({l.data(),count});
                 for(std::size_t j=0;j<count;++j){
                     auto y=channel==2?r[j]:channel==3?(l[j]+r[j])*.5:channel==4?(l[j]-r[j])*.5:l[j];
                     if(!std::isfinite(y))throw std::runtime_error("Non-finite frequency sweep output");
@@ -68,7 +69,7 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
                 }
                 offset+=count;
             }
-            if(p.latency()!=latency)throw std::runtime_error("Plugin latency changed during frequency sweep");
+            if(point.latency()!=latency)throw std::runtime_error("Processor latency changed during frequency sweep");});
             auto spectrum=fft(capture);double fundamental=peak(spectrum,bin),hp=0,np=0;
             bool carrier=std::isfinite(fundamental)&&fundamental>1e-15;
             auto orders=(n/2-1)/bin;

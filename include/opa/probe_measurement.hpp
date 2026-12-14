@@ -172,12 +172,13 @@ class ImdSweepJob {
     ProbeSettings settings_;
     std::vector<Point> points_;
     std::size_t next_=0,ok_=0,skipped_=0;
+    int maxDb_=0;
     std::vector<Point> columns_;
     std::vector<double> pairAxis_;
     std::ostringstream summary_,rows_;
     std::optional<ImdCapture> capture_;
 public:
-    explicit ImdSweepJob(ProbeSettings s):settings_(s){
+    explicit ImdSweepJob(ProbeSettings s,int maxDb=0):settings_(s),maxDb_(maxDb){
         summary_.imbue(std::locale::classic());rows_.imbue(std::locale::classic());
         rows_<<std::scientific<<std::setprecision(12);
         if(s.imdPairMap){
@@ -218,12 +219,12 @@ public:
             }
             if(s.imdMap){
                 // Low-to-high levels, ascending frequency within each row.
-                for(int db=-60;db<=0;db+=s.imdLevelStep)for(auto q:columns_){
+                for(int db=-60;db<=maxDb_;db+=s.imdLevelStep)for(auto q:columns_){
                     q.db=db;q.peak=std::pow(10.,db/20.);points_.push_back(q);
                 }
             }else points_=columns_;
         }else if(s.imdSweep){
-            for(int db=-60;db<=0;db+=s.imdLevelStep)points_.push_back({s.imdLow,s.imdHigh,std::pow(10.,db/20.),static_cast<double>(db)});
+            for(int db=-60;db<=maxDb_;db+=s.imdLevelStep)points_.push_back({s.imdLow,s.imdHigh,std::pow(10.,db/20.),static_cast<double>(db)});
         }
         if(points_.empty())throw std::invalid_argument("No valid sweep frequencies at this sample rate and FFT size");
         if(points_.size()>1000)throw std::invalid_argument("Sweep exceeds 1000 points; reduce frequency resolution or increase level step");
@@ -231,14 +232,16 @@ public:
     std::size_t completed()const{return next_;}
     std::size_t size()const{return points_.size();}
     std::size_t validCount()const{return ok_;}
-    bool advance(Processor& p,bool incremental=false){
+    bool advance(Processor& p,bool incremental=false,const MeasurementRunner* runner=nullptr){
         if(next_>=points_.size())return true;
         auto q=points_[next_];
         try{
             if(q.low<=0||q.high<=q.low||q.high>=settings_.spec.sampleRate/2)throw ImdUnavailable(ImdUnavailableReason::invalidPair,"Tone pair outside ordered Nyquist limits");
-            if(!capture_)capture_.emplace(p,settings_.spec,q.low,q.high,settings_.imdRatio,q.peak,settings_.fftSize,ok_==0&&!settings_.imdPairMap);
+            ImdResult r;
+            if(runner){(*runner)([&](Processor& point){r=measureImd(point,settings_.spec,q.low,q.high,settings_.imdRatio,q.peak,settings_.fftSize,ok_==0&&!settings_.imdPairMap);});}
+            else{if(!capture_)capture_.emplace(p,settings_.spec,q.low,q.high,settings_.imdRatio,q.peak,settings_.fftSize,ok_==0&&!settings_.imdPairMap);
             while(!capture_->advance(p)){if(incremental)return false;}
-            auto r=capture_->finish(p);capture_.reset();
+            r=capture_->finish(p);capture_.reset();}
             if(!ok_&&!settings_.imdPairMap)emitImdSummary(r,settings_,summary_);
             if(settings_.imdPairMap){
                 std::size_t n2=0,n3=0;for(auto& v:r.products){if(v.order==2)++n2;if(v.order==3)++n3;}
@@ -263,7 +266,7 @@ public:
         ++next_;return next_==points_.size();
     }
     std::string output(bool final)const{
-        std::ostringstream out;out<<summary_.str()<<"imd_strategy="<<settings_.imdStrategy<<"\nimd_sweep_low_axis="<<(settings_.imdStrategy>=3?1:0)<<"\nimd_level_step="<<settings_.imdLevelStep<<'\n';
+        std::ostringstream out;out<<summary_.str()<<"imd_strategy="<<settings_.imdStrategy<<"\nimd_sweep_low_axis="<<(settings_.imdStrategy>=3?1:0)<<"\nimd_level_step="<<settings_.imdLevelStep<<"\nimd_max_level_dbfs="<<(-60+((maxDb_+60)/settings_.imdLevelStep)*settings_.imdLevelStep)<<'\n';
         if(settings_.imdPairMap){out<<std::scientific<<std::setprecision(12)<<"imd_pair_axis_size="<<pairAxis_.size()<<"\ncombined_peak_dbfs="<<20*std::log10(settings_.peak)<<"\nimd_amplitude_ratio="<<settings_.imdRatio<<"\nsample_rate="<<settings_.spec.sampleRate<<"\nimd_pair_fft="<<settings_.fftSize<<"\n";for(std::size_t i=0;i<pairAxis_.size();++i)out<<"imd_pair_axis="<<i<<','<<pairAxis_[i]<<'\n';}
         if(settings_.imdMap){out<<std::scientific<<std::setprecision(12);for(auto& q:columns_)out<<"imd_map_column="<<q.column<<','<<q.low<<','<<q.high<<'\n';}
         out<<rows_.str()
@@ -273,7 +276,7 @@ public:
         return out.str();
     }
 };
-inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout) {
+inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout,const MeasurementRunner* runner=nullptr,int maxDb=0) {
     out<<std::fixed<<std::setprecision(8);
     if(s.reverb){
         if(linear)throw std::invalid_argument("Reverb is an independent mode");
@@ -281,7 +284,7 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
     }
     if(s.noise){
         if(linear)throw std::invalid_argument("Noise is an independent mode");
-        emitNoise(p,s.spec,s.fftSize,s.noiseAverages,s.noiseChannel,s.noiseMode,s.frequency,s.peak,s.noiseSettle,out);return;
+        emitNoise(p,s.spec,s.fftSize,s.noiseAverages,s.noiseChannel,s.noiseMode,s.frequency,s.peak,s.noiseSettle,out,runner,maxDb);return;
     }
     if(s.extendedDynamics){
         if(linear)throw std::invalid_argument("Extended dynamics is an independent mode");
@@ -293,7 +296,7 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
     }
     if(s.distortionMap){
         if(linear)throw std::invalid_argument("Distortion map is an independent mode");
-        emitDistortionMap(p,s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.mapLow,s.mapHigh,s.mapStep,s.mapChannel,out);return;
+        emitDistortionMap(p,s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.mapLow,s.mapHigh,s.mapStep,s.mapChannel,out,runner);return;
     }
     if(s.spectrogram){
         if(linear)throw std::invalid_argument("Spectrogram is an independent mode");
@@ -301,7 +304,7 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
     }
     if(s.frequencySweep){
         if(linear)throw std::invalid_argument("Frequency sweep is an independent mode");
-        emitFrequencySweep(p,s.spec,s.peak,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.frequencyBasis,out);return;
+        emitFrequencySweep(p,s.spec,s.peak,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.frequencyBasis,out,-1,runner);return;
     }
     if(s.stereo){
         if(linear)throw std::invalid_argument("Stereo is an independent measurement mode");
@@ -330,8 +333,8 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
     if(!linear){
         if(s.imd){
             if(s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap){
-                ImdSweepJob job(s);
-                try{while(!job.advance(p)){};}catch(const std::exception& e){out<<job.output(false)<<"imd_error="<<e.what()<<'\n'<<std::flush;throw;}
+                ImdSweepJob job(s,maxDb);
+                try{while(!job.advance(p,false,runner)){};}catch(const std::exception& e){out<<job.output(false)<<"imd_error="<<e.what()<<'\n'<<std::flush;throw;}
                 out<<job.output(true);return;
             }
             auto r=measureImd(p,s.spec,s.imdLow,s.imdHigh,s.imdRatio,s.peak,s.fftSize);
@@ -364,8 +367,8 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
         }
         if(s.sweep){
             out<<"sweep_version=1\n";
-            for(int db=-60;db<=0;db+=5){
-                auto r=measureHarmonics(p,s.spec,s.frequency,std::pow(10.0,db/20.0),s.fftSize);
+            for(int db=-60;db<=maxDb;db+=5){
+                HarmonicResult r;runMeasurementPoint(p,runner,[&](Processor& point){r=measureHarmonics(point,s.spec,s.frequency,std::pow(10.0,db/20.0),s.fftSize);});
                 out<<"sweep="<<db<<','<<r.tone.thdRatio<<','<<r.thdnRatio<<','<<r.tone.gainDb<<'\n';
             }
             out<<"sweep_end=1\n";return;

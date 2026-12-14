@@ -11,7 +11,7 @@ inline constexpr std::size_t distortionMapMaxCells=3000;
 // orders and explicit unavailable flags. Each cell is an independent tone.
 // One selected channel, ascending input levels, logarithmically spaced bins.
 inline void emitDistortionMap(Processor& p,ProcessSpec spec,std::size_t n,double start,double stop,
-        int divisions,int low,int high,int levelStep,int channel,std::ostream& out){
+        int divisions,int low,int high,int levelStep,int channel,std::ostream& out,const MeasurementRunner* runner=nullptr){
     if(low<-100||high>0||low>=high||levelStep<1||levelStep>20||(high-low)%levelStep||channel<0||channel>4)
         throw std::invalid_argument("Invalid distortion map level grid or channel");
     auto bins=harmonicFrequencyBins(spec,n,start,stop,divisions);
@@ -27,7 +27,7 @@ inline void emitDistortionMap(Processor& p,ProcessSpec spec,std::size_t n,double
     std::string latency;
     for(int db=low;db<=high;db+=levelStep){
         std::ostringstream row;row.imbue(std::locale::classic());
-        emitFrequencySweep(p,spec,std::pow(10.,db/20.),n,start,stop,divisions,channel==0?0:channel<=2?1:2,row,channel);
+        emitFrequencySweep(p,spec,std::pow(10.,db/20.),n,start,stop,divisions,channel==0?0:channel<=2?1:2,row,channel,runner);
         std::istringstream lines(row.str());std::string line;std::size_t count=0;
         while(std::getline(lines,line)){
             if(line.starts_with("latency_samples=")){
