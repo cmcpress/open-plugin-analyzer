@@ -209,7 +209,6 @@ public:
         auto error=devices.initialise(2,2,nullptr,true);
         selector=std::make_unique<juce::AudioDeviceSelectorComponent>(devices,1,2,1,2,false,false,false,false);
         selector->setItemHeight(24);deviceViewport.setScrollBarsShown(true,false);deviceViewport.setViewedComponent(selector.get(),false);
-        deviceViewport.setTooltip("Scroll for all device settings, including sample rate, buffer size and driver control panel");
         for(auto* c:std::initializer_list<juce::Component*>{&title,&warning,&status,&deviceViewport,&levelLabel,&outputLabel,&inputLabel,&signalLabel,&level,&output,&input,&signal,&armed,&calibrate,&capture,&stop,&exportData,&duration,&carrier,&graphView,&voltageEntry,&voltageLabel,&calibrationInfo,&directReference,&saveCalibration,&loadCalibration,&setVoltage})addAndMakeVisible(c);
         levelLabel.setText("Output peak",juce::dontSendNotification);outputLabel.setText("Output*",juce::dontSendNotification);inputLabel.setText("Return*",juce::dontSendNotification);signalLabel.setText("Test signal",juce::dontSendNotification);
         for(int db:{-60,-48,-36,-30,-24,-18,-12})level.addItem(juce::String(db)+" dBFS",db+101);level.setSelectedId(65);

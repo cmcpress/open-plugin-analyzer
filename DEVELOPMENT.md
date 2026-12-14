@@ -41,3 +41,5 @@ Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Releas
 0.1.42: hardware calibration file persistence, exact route matching, polarity and period repeatability, relative/measured/reference magnitude and phase, selectable sine and duration, optional direct-cable voltage reference. Synthetic profile/voltage and polarity tests added. Physical devices not available in CI; user verification pending.
 
 0.1.43: hardware window bounds constrained to display work area, independent scrollable device settings, graph uses remaining layout bounds, Windows ASIO compile option with official pinned SDK headers, runtime-only packaging preserved. CI and real-driver testing pending.
+
+0.1.43 build fix: removed unsupported JUCE Viewport::setTooltip call (Windows C2039 and Linux equivalent). ASIO and scrollable hardware layout unchanged.
