@@ -122,7 +122,7 @@ public:
         }
         exportReport.setEnabled(csv.isNotEmpty());
         exportReport.onClick=[this]{
-            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.47.csv"),"*.csv");
+            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.48.csv"),"*.csv");
             chooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
                 [safe=Component::SafePointer<ValidationPanel>(this)](const FileChooser& fc){
                     if(auto* self=safe.getComponent()){
@@ -272,18 +272,18 @@ class TonePlot final:public Component {
     struct MapColumn {double low,high;};
     std::vector<MapColumn> mapColumns;
     std::vector<MapCell> mapCells;
-    int mapLevelStep=5;bool imdLowAxis=false;
+    int mapLevelStep=5,mapMaxLevel=0;bool imdLowAxis=false;
     std::vector<TonePlotPoint> kernels[7];
     int mode=0;
 public:
-    void clear(){spectrum.clear();harmonics.clear();wave.clear();sweep.clear();curve.clear();envelope.clear();aliases.clear();performance.clear();imdProducts.clear();imdLevels.clear();imdFrequencies.clear();mapColumns.clear();mapCells.clear();mapLevelStep=5;imdLowAxis=false;for(auto& k:kernels)k.clear();repaint();}
+    void clear(){spectrum.clear();harmonics.clear();wave.clear();sweep.clear();curve.clear();envelope.clear();aliases.clear();performance.clear();imdProducts.clear();imdLevels.clear();imdFrequencies.clear();mapColumns.clear();mapCells.clear();mapLevelStep=5;mapMaxLevel=0;imdLowAxis=false;for(auto& k:kernels)k.clear();repaint();}
     void setMode(int m){mode=m;repaint();}
     int sweepCount()const{return static_cast<int>(sweep.size());}
     int aliasCount()const{return static_cast<int>(aliases.size());}
     bool hasData()const{return !spectrum.empty()||!sweep.empty()||!curve.empty()||!performance.empty()||!kernels[0].empty()||!mapCells.empty();}
     void load(const String& output){
         clear();
-        mapLevelStep=field(output,"imd_level_step").getIntValue();if(mapLevelStep<1||mapLevelStep>60||60%mapLevelStep)mapLevelStep=5;
+        mapLevelStep=field(output,"imd_level_step").getIntValue();if(mapLevelStep<1||mapLevelStep>60||60%mapLevelStep)mapLevelStep=5;mapMaxLevel=std::clamp(field(output,"imd_max_level_dbfs").getIntValue(),-60,0);
         imdLowAxis=field(output,"imd_sweep_low_axis")=="1";
         for(auto& line:StringArray::fromLines(output)){
             auto key=line.upToFirstOccurrenceOf("=",false,false);
@@ -316,7 +316,7 @@ public:
         if(mapColumns.empty()){g.drawText("Run Frequency x level map to display results",r.toNearestInt(),Justification::centred);return;}
         if(r.getWidth()<140||r.getHeight()<70)return;
         auto legend=r.removeFromRight(82);r.removeFromRight(8);r.removeFromBottom(14);
-        int rowCount=60/mapLevelStep+1;
+        int rowCount=(mapMaxLevel+60)/mapLevelStep+1;
         auto cw=r.getWidth()/static_cast<float>(mapColumns.size()),ch=r.getHeight()/static_cast<float>(rowCount);
         auto rect=[&](int col,int row){return juce::Rectangle<float>(r.getX()+col*cw,r.getBottom()-(row+1)*ch,cw,ch).reduced(.7f);};
         auto colour=[](double db){
@@ -632,7 +632,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.47 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.48 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -1650,8 +1650,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void restrictHardwareOptions(bool active){
         if(!active)nullChannels.setItemEnabled(2,true);
-        for(int id:{1,2,4})sweepKind.setItemEnabled(id,!active);
-        dynamicsRun.setItemEnabled(1,!active);for(int id=2;id<=5;++id)imdRun.setItemEnabled(id,!active);noiseMode.setItemEnabled(3,!active);
+        for(int id:{1,2,4})sweepKind.setItemEnabled(id,true);
+        dynamicsRun.setItemEnabled(1,!active);for(int id=2;id<=5;++id)imdRun.setItemEnabled(id,true);noiseMode.setItemEnabled(3,true);
+        for(int i=0;i<mapHigh.getNumItems();++i){auto v=mapHigh.getItemId(i);mapHigh.setItemEnabled(v,!active||v<=89);}if(active&&mapHigh.getSelectedId()>89)mapHigh.setSelectedId(86,dontSendNotification);
         for(auto* c:{&scopeChannel,&dynamicChannel,&spectrogramChannel,&noiseChannel,&reverbChannel}){for(int id=2;id<=5;++id)c->setItemEnabled(id,!active);if(active)c->setSelectedId(1,dontSendNotification);}
         reverbChannel.setItemEnabled(6,!active);reverbChannel.setItemEnabled(7,!active);
         for(int id=0;id<level.getNumItems();++id){auto v=level.getItemId(id);level.setItemEnabled(v,!active||v<=89);}
@@ -1698,22 +1699,20 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         disarmHardware();clearResult();plot.clearHold();editorFailure.clear();
         try{
             int mode=analysis.getSelectedId();if(!hardwareTabSupported(mode))throw std::runtime_error("Hardware mode not yet supported");
-            if(mode==3&&!spectrogramSelected())throw std::runtime_error("Hardware Sweep currently supports the 2D spectrogram; long stepped sweeps and maps are not yet enabled");
             if(mode==4&&!extendedDynamics())throw std::runtime_error("Hardware Dynamics requires Continuous ramp or Configurable step");
-            if(mode==9&&imdRun.getSelectedId()!=1)throw std::runtime_error("Hardware IMD currently supports a single tone pair, not maps or sweeps");
-            if(mode==11&&noiseMode.getSelectedId()==3)throw std::runtime_error("Hardware Noise vs level is not yet enabled");
             auto args=settings();auto s=view.spec();args.set(0,String(static_cast<int>(s.sampleRate)));args.set(1,String(static_cast<int>(s.blockSize)));
             if(extendedScope())appendScope(args);if(mode==3)appendSweep(args);if(mode==4)appendDynamics(args);if(mode==5)args.add("aliasing");if(mode==9)appendImd(args);if(mode==10)args.add(stereoMethod.getSelectedId()==1?"stereo-broadband":"stereo");if(mode==11)appendNoise(args);if(mode==12)appendReverb(args);
             std::vector<std::string> opts;for(auto& arg:args)opts.push_back(arg.toStdString());auto settings=opa::parseSettings(opts);
-            if(!view.stereoEnabled()&&(settings.stereo||settings.scopeChannel||settings.dynamicsChannel||settings.spectrogramChannel||settings.noiseChannel||settings.reverbChannel))throw std::runtime_error("Apply and calibrate a stereo route first");
+            if(!view.stereoEnabled()&&(settings.stereo||settings.scopeChannel||settings.dynamicsChannel||settings.spectrogramChannel||settings.noiseChannel||settings.reverbChannel||settings.frequencyBasis||settings.mapChannel))throw std::runtime_error("Apply and calibrate a stereo route first");
             if(settings.fftSize>65536)throw std::runtime_error("Hardware FFT limit is 65536");
-            captureMetadata(false);measurementMeta.erase("state_source");measurementMeta["plugin"]="External hardware";measurementMeta["type"]="External hardware";measurementMeta["format"]="Audio interface";measurementMeta["hardware_route"]=view.route().toStdString();measurementMeta["hardware_loopback_delay_samples"]=std::to_string(view.calibrationDelay());measurementMeta["hardware_right_loopback_delay_samples"]=std::to_string(view.rightCalibrationDelay());measurementMeta["hardware_correction"]=mode==2?"left route loopback-relative complex transfer":"per-return integer roundtrip delay only; converter gain, noise and distortion retained; cross-path timing assumes equal send delays";measurementMeta["hardware_reset"]="one second silence instead of physical reset";
+            if(settings.distortionMap&&settings.mapHigh>-12)throw std::runtime_error("Hardware map high level must be at or below -12 dBFS");
+            captureMetadata(false);measurementMeta.erase("state_source");measurementMeta["plugin"]="External hardware";measurementMeta["type"]="External hardware";measurementMeta["format"]="Audio interface";measurementMeta["hardware_route"]=view.route().toStdString();measurementMeta["hardware_loopback_delay_samples"]=std::to_string(view.calibrationDelay());measurementMeta["hardware_right_loopback_delay_samples"]=std::to_string(view.rightCalibrationDelay());measurementMeta["hardware_correction"]=mode==2?"left route loopback-relative complex transfer":"per-return integer roundtrip delay only; converter gain, noise and distortion retained; cross-path timing assumes equal send delays";measurementMeta["hardware_reset"]="one second silence instead of physical reset";if(opa::isHardwareSweep(settings)){measurementMeta["hardware_sweep"]="bounded independent real-time points; raw sweep audio not retained";measurementMeta["hardware_max_level_dbfs"]="-12";}
             setSource("External hardware | "+view.route());status.setText("Planning hardware capture - output starts after validation",dontSendNotification);setBusy(true);
             view.startMeasurement(settings,mode==2,[safe=Component::SafePointer<MainView>(this),mode](bool ok,String output,String message){if(auto* self=safe.getComponent()){
                 self->setBusy(false);if(!ok){self->clearResult();self->status.setText(message,dontSendNotification);self->setBusy(false);return;}
                 Result r{0,std::move(output)};if(mode==2)self->handleResponse(std::move(r));else if(mode==3)self->handleSweep(std::move(r));else if(mode==4)self->handleDynamics(std::move(r));else if(mode==10)self->handleStereo(std::move(r));else if(mode>=6)self->handleAdvanced(std::move(r),mode);else self->handleMeasurement(std::move(r));
                 if(self->valid){self->status.setText(mode==2?"Hardware complete | left loopback-relative transfer":"Hardware complete | loopback delay removed; converter response retained",dontSendNotification);self->setSource("External hardware | "+self->hardwareWindow->view().route());self->log.setText(mode==2?"Left route loopback-relative magnitude and phase. Integer converter delay removed.":"Common DSP analysis of measured hardware return. Each return aligned by its own direct-loopback roundtrip delay; no converter gain/noise/distortion subtraction. Cross-path timing assumes equal send delays. Physical reset replaced by silence.",false);}self->setBusy(false);
-            }});setBusy(busy);
+            }},[safe=Component::SafePointer<MainView>(this)](String progress){if(auto* self=safe.getComponent())self->status.setText(progress,dontSendNotification);});setBusy(busy);
         }catch(const std::exception& e){status.setText(String::fromUTF8(e.what()),dontSendNotification);setBusy(false);}
     }
     void startMeasurement(bool ref){
@@ -1761,8 +1760,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(r.code!=0||field(r.output,"noise_end")!="1"){clearResult();status.setText("Noise capture failed - see Logs",dontSendNotification);log.setText(r.output.substring(0,4096),false);return;}
         try{
             auto mode=field(r.output,"noise_mode").getIntValue(),n=field(r.output,"noise_fft").getIntValue(),rows=field(r.output,"noise_rows").getIntValue();
-            if(mode<0||mode>2||n<1024||n>65536||!std::has_single_bit(static_cast<unsigned>(n))||rows!=(mode==2?7:1))throw std::runtime_error("Invalid noise metadata");
-            noisePlot.load(r.output,mode,mode==2?7:n/2+1);updateNoiseDisplay();
+            if(mode<0||mode>2||n<1024||n>65536||!std::has_single_bit(static_cast<unsigned>(n))||rows!=(mode==2?(hardwareMode()?5:7):1))throw std::runtime_error("Invalid noise metadata");
+            noisePlot.load(r.output,mode,mode==2?rows:n/2+1);updateNoiseDisplay();
             StringArray summary,peaks;int seen=0;
             for(auto& line:StringArray::fromLines(r.output)){
                 if(line.startsWith("noise_summary=")){summary=StringArray::fromTokens(line.fromFirstOccurrenceOf("=",false,false),",","");++seen;}
@@ -2016,11 +2015,11 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(r.code!=0||field(r.output,"sweep_end")!="1"){log.setText(r.output,false);status.setText("Sweep failed - see Logs",dontSendNotification);return;}
         tonePlot.load(r.output);tonePlot.setMode(4);
         auto n=tonePlot.sweepCount();
-        if(n!=13){diagnostic("SWEEP INVALID","Expected 13 points; decoded "+String(n)+"\n"+r.output);status.setText("Sweep incomplete: "+String(n)+" / 13 points",dontSendNotification);return;}
+        auto expected=hardwareMode()?10:13;if(n!=expected){diagnostic("SWEEP INVALID","Expected "+String(expected)+" points; decoded "+String(n)+"\n"+r.output);status.setText("Sweep incomplete: "+String(n)+" / "+String(expected)+" points",dontSendNotification);return;}
         valid=true;frequency=formatHz(toneFrequency.getSelectedId());recordResult(r.output);
         diagnostic("SWEEP RESULT","Requested tone="+frequency+" | points="+String(n)+"\n"+r.output);
-        log.setText("THD and THD+N at 13 input levels. Display floor -200 dB; CSV contains numerical values.",false);
-        status.setText("Distortion sweep complete | "+frequency+" | 13 points",dontSendNotification);repaint();
+        log.setText("THD and THD+N at "+String(expected)+" input levels. Display floor -200 dB; CSV contains numerical values.",false);
+        status.setText("Distortion sweep complete | "+frequency+" | "+String(expected)+" points",dontSendNotification);repaint();
     }
     void handleScope(Result r){
         if(r.code!=0||field(r.output,"scope_end")!="1"){clearResult();status.setText("Scope capture failed - see Logs",dontSendNotification);log.setText(r.output.substring(0,4096),false);return;}
@@ -2206,7 +2205,7 @@ public:
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.47  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.48  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -2991,7 +2990,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.47";}
+    const String getApplicationVersion()override{return "0.1.48";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());

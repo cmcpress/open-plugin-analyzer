@@ -55,3 +55,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.46: initial stereo hardware backend and true stereo IR, per-route integer delay calibration. Next bounded hardware null and remaining stepped sweeps/maps, then Deep Capture.
 
 - 0.1.47: hardware A/B and repeatability null testing (CI pending). Next bounded hardware sweeps and maps, then Deep Capture; physical tests deferred.
+
+- 0.1.48: hardware stepped sweeps, THD/IMD maps and noise-vs-level. Remaining Hammerstein hardware and Deep Capture.

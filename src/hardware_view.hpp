@@ -3,6 +3,7 @@
 #include "opa/hardware_capture.hpp"
 #include "opa/hardware_batch.hpp"
 #include "opa/hardware_null.hpp"
+#include "opa/hardware_sweep.hpp"
 #include "opa/probe_measurement.hpp"
 #include <functional>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -80,6 +81,9 @@ class HardwareView final:public juce::Component,private juce::Timer {
     double startTime=0;
     std::optional<ProbeSettings> mainSettings;
     bool mainLinear=false,nullStereo=false;
+    std::unique_ptr<HardwareSweepTask> sweepTask;
+    std::function<void(juce::String)> sweepProgress;
+    bool sweepCancelled=false;
     std::size_t nullDelay=0;
     std::function<void(bool,NullAudio,juce::String)> nullCompletion;
     std::function<void(bool,juce::String,juce::String)> completion;
@@ -172,7 +176,12 @@ class HardwareView final:public juce::Component,private juce::Timer {
     }
     void finish(bool cancel=false){
         if(!running)return;devices.removeAudioCallback(&recorder);running=false;disarm();
-        auto result=recorder.state.load();auto done=std::move(completion);auto settings=mainSettings;mainSettings.reset();auto nullDone=std::move(nullCompletion);
+        auto result=recorder.state.load();
+        if(sweepTask){
+            if(cancel||result!=1||!routeReady()||route()!=captureRoute){sweepTask->cancel(cancel?"Hardware sweep cancelled":result==2?"Hardware sweep stopped: input clipped":"Hardware sweep interrupted or route changed");return;}
+            try{auto n=recorder.stimulus.payloadLength;HardwareSweepRequest returns;auto copy=[&](int channel,std::size_t delay){auto data=std::span<const double>(recorder.captured[channel]);if(delay>data.size()||n>data.size()-delay)throw std::runtime_error("Incomplete hardware sweep return");auto payload=data.subspan(delay,n);return std::vector<double>(payload.begin(),payload.end());};returns.left=copy(0,calibrationDelay());if(stereoEnabled())returns.right=copy(1,rightCalibrationDelay());sweepTask->provide(std::move(returns));}catch(const std::exception& e){sweepTask->cancel(e.what());}return;
+        }
+        auto done=std::move(completion);auto settings=mainSettings;mainSettings.reset();auto nullDone=std::move(nullCompletion);
         auto fail=[&](juce::String reason){lastMain=false;voltageCaptured=false;setStatus(reason);refresh();if(done)done(false,{},reason);if(nullDone)nullDone(false,{},reason);};
         if(cancel||result!=1){fail(cancel?"Stopped - output silenced":result==2?"Stopped: input clipped; lower gain":"Device interrupted or routing changed");return;}
         try{
@@ -211,7 +220,13 @@ class HardwareView final:public juce::Component,private juce::Timer {
         if(running){
             if(recorder.state.load()!=0){finish();return;}
             if(juce::Time::getMillisecondCounterHiRes()-startTime>1000.*recorder.stimulus.samples.size()/recorder.stimulus.rate+10000){finish(true);return;}
-            setStatus("Output active | "+juce::String(100.*recorder.position.load()/recorder.stimulus.samples.size(),0)+"%");
+            auto percent=juce::String(100.*recorder.position.load()/recorder.stimulus.samples.size(),0)+"%";
+            if(sweepTask&&sweepProgress)sweepProgress("Hardware sweep: "+juce::String(static_cast<int>(sweepTask->completed()))+" captured / "+juce::String(static_cast<int>(sweepTask->total()))+" grid points | current "+percent);
+            else setStatus("Output active | "+percent);
+        }else if(sweepTask){
+            if(auto result=sweepTask->takeResult()){auto done=std::move(completion);auto cancelled=sweepCancelled;sweepTask.reset();sweepProgress={};sweepCancelled=false;refresh();if(done){if(result->ok&&!cancelled)done(true,juce::String::fromUTF8(result->output.c_str()),"Hardware sweep complete");else done(false,{},cancelled?"Hardware sweep cancelled":juce::String::fromUTF8(result->error.c_str()));}return;}
+            if(!routeReady()||route()!=captureRoute){sweepTask->cancel("Hardware routing changed during sweep");return;}
+            if(auto req=sweepTask->takeRequest())try{HardwareStimulus s;s.rate=static_cast<unsigned>(spec().sampleRate);s.payloadLength=req->left.size();s.samples=std::move(req->left);s.samples.resize(s.samples.size()+std::max(calibrationDelay(),rightCalibrationDelay())+static_cast<std::size_t>(s.rate/4),0.);if(stereoEnabled())req->right.resize(s.samples.size(),0.);launchCapture(std::move(s),std::move(req->right));}catch(const std::exception& e){sweepTask->cancel(e.what());}
         }else refresh();
     }
     void voltageCalibrate(){
@@ -254,12 +269,12 @@ public:
         saveCalibration.onClick=[this]{profileFile(true);};loadCalibration.onClick=[this]{profileFile(false);};setVoltage.onClick=[this]{voltageCalibrate();};
         setStatus(err.isEmpty()?"Choose driver/device, then apply routing. Calibration uses a direct cable.":err);refresh();startTimer(100);
     }
-    ~HardwareView()override{stopTimer();completion={};nullCompletion={};if(running)finish(true);chooser.reset();devices.closeAudioDevice();setLookAndFeel(nullptr);}
+    ~HardwareView()override{stopTimer();completion={};nullCompletion={};sweepProgress={};if(sweepTask)sweepTask->cancel("Application closing");if(running)finish(true);sweepTask.reset();chooser.reset();devices.closeAudioDevice();setLookAndFeel(nullptr);}
     void closeSettings(){if(running&&!mainSettings&&!nullCompletion)finish(true);disarm();refresh();}
-    bool isRunning()const{return running;}
+    bool isRunning()const{return running||bool(sweepTask);}
     bool stereoEnabled()const{return routeReady()&&stereoRoute.getToggleState();}
     bool calibrated()const{return routeReady()&&baseline&&(!stereoRoute.getToggleState()||baselineR)&&route()==baselineRoute;}
-    bool canMeasure()const{return !running&&calibrated();}
+    bool canMeasure()const{return !isRunning()&&calibrated();}
     bool hasRaw()const{return lastMain&&!running;}
     ProcessSpec spec()const{auto* dev=devices.getCurrentAudioDevice();return dev?ProcessSpec{dev->getCurrentSampleRate(),static_cast<std::size_t>(dev->getCurrentBufferSizeSamples())}:ProcessSpec{};}
     juce::String route()const{
@@ -268,18 +283,19 @@ public:
     }
     std::size_t calibrationDelay()const{return baseline?baseline->delay:0;}
     std::size_t rightCalibrationDelay()const{return baselineR?baselineR->delay:0;}
-    void cancel(){if(running)finish(true);}
+    void cancel(){if(sweepTask){sweepCancelled=true;sweepTask->cancel("Hardware sweep cancelled");}if(running)finish(true);}
     void startNullCapture(const NullAudio& input,std::function<void(bool,NullAudio,juce::String)> done){
         if(!canMeasure()){done(false,{},"Apply and calibrate hardware route first");return;}
         try{if(input.rate!=spec().sampleRate)throw std::runtime_error("Null sample rate does not match hardware");auto plan=makeHardwareNullPlan(input,calibrationDelay(),stereoEnabled()?rightCalibrationDelay():0,stereoEnabled());captureRoute=route();lastMain=false;voltageCaptured=false;mainSettings.reset();completion={};calibrationRun=voltageRun=false;nullStereo=!input.right.empty();nullDelay=plan.commonDelay;nullCompletion=std::move(done);disarm();launchCapture(std::move(plan.stimulus),std::move(plan.right));}
         catch(const std::exception& e){auto cb=nullCompletion?std::move(nullCompletion):std::move(done);if(running){devices.removeAudioCallback(&recorder);running=false;}refresh();if(cb)cb(false,{},juce::String::fromUTF8(e.what()));}
     }
-    void startMeasurement(ProbeSettings settings,bool linear,std::function<void(bool,juce::String,juce::String)> done){
+    void startMeasurement(ProbeSettings settings,bool linear,std::function<void(bool,juce::String,juce::String)> done,std::function<void(juce::String)> progress={}){
         if(!canMeasure()){done(false,{},"Apply and calibrate the hardware route first");return;}
         try{
             if(settings.spec.sampleRate!=spec().sampleRate||settings.spec.blockSize!=spec().blockSize)throw std::runtime_error("Hardware settings changed");
             if(settings.peak>std::pow(10.,-12./20)+1e-12)throw std::runtime_error("Hardware output ceiling is -12 dBFS");
             captureRoute=route();captureLevel=static_cast<int>(std::lround(20*std::log10(settings.peak)));lastMain=false;voltageCaptured=false;response={};corrected={};detected.reset();disarm();
+            if(!linear&&isHardwareSweep(settings)){mainSettings.reset();calibrationRun=voltageRun=false;sweepCancelled=false;sweepTask=std::make_unique<HardwareSweepTask>(settings,stereoEnabled());completion=std::move(done);sweepProgress=std::move(progress);if(sweepProgress)sweepProgress("Preparing bounded hardware sweep ("+juce::String(static_cast<int>(sweepTask->total()))+" grid points)");return;}
             HardwareStimulus s;std::vector<double> right;
             if(linear)s=makeHardwareStimulus(static_cast<unsigned>(settings.spec.sampleRate),settings.peak,NullSignal::white);
             else{

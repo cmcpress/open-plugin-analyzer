@@ -11,6 +11,7 @@ struct HardwareSweepRequest {std::vector<double> left,right;};
 struct HardwareSweepResult {bool ok=false;std::string output,error;};
 inline bool isHardwareSweep(const ProbeSettings& s){return s.sweep||s.frequencySweep||s.distortionMap||s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap||(s.noise&&s.noiseMode==2);}
 inline std::size_t hardwareSweepPoints(const ProbeSettings& s){
+    if(s.distortionMap&&(s.mapHigh>-12||s.mapLow>=s.mapHigh||s.mapStep<1||(s.mapHigh-s.mapLow)%s.mapStep))throw std::invalid_argument("Invalid hardware map grid or unsafe level");
     if(s.frequencySweep||s.distortionMap){auto n=harmonicFrequencyBins(s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions).size();return s.distortionMap?n*static_cast<std::size_t>((s.mapHigh-s.mapLow)/s.mapStep+1):n*(s.frequencyBasis?2:1);}
     if(s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap)return ImdSweepJob(s,-12).size();
     if(s.sweep)return 10;

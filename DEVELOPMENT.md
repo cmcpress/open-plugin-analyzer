@@ -55,3 +55,5 @@ Build locally: cmake -S . -B build -DOPA_WITH_CLAP=OFF -DCMAKE_BUILD_TYPE=Releas
 0.1.46: stereo batch plan/replay (independent inputs, both returns, deterministic stimulus and safety checks), sequential two-route loopback calibration and profile persistence, main stereo tab plus stereo-capable modes, true stereo IR, stereo raw WAV export. Matrix known-answer replay regression. Physical driver and cross-path calibration validation outstanding; CI pending.
 
 0.1.47: manual two-pass hardware null with frozen stimulus and explicit re-arm, route/latency checks, raw and shared-latency-aligned returns, existing linked stereo comparator/export, synthetic unequal-delay and gain-match known answers, clipping/level guard. Physical interface validation outstanding.
+
+0.1.48: segmented hardware point runner, thread-owned DSP with UI-owned audio callbacks, bounded memory, per-output ceiling, progress and cancellation, existing harmonic/IMD/noise graph and CSV schema. Synthetic reference gain sweep and cancellation checks. Hardware physical tests deferred.

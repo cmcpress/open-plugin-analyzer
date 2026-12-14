@@ -54,7 +54,7 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
         int channel=basis==0?0:basis==1?pass+1:pass+3;
         if(selectedChannel>=0&&selectedChannel!=channel)continue;
         for(auto bin:bins){
-            runMeasurementPoint(p,runner,[&](Processor& point){point.prepare(spec);point.reset();auto signal=sine(n,bin,inputPeak);
+            runMeasurementPoint(p,runner,[&](Processor& point){if(runner)point.prepare(spec);point.reset();auto signal=sine(n,bin,inputPeak);
             for(std::size_t offset=0;offset<warm+n;){
                 auto count=std::min(spec.blockSize,warm+n-offset);
                 for(std::size_t j=0;j<count;++j){
