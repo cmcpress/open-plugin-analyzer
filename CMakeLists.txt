@@ -68,6 +68,8 @@ if(OPA_WITH_VST3)
     add_test(NAME vst3_editor_session COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_editor_session.py"
       "$<TARGET_FILE:opa_probe>" --session-vst3 "${CMAKE_CURRENT_BINARY_DIR}/opa_reference_artefacts/$<CONFIG>/VST3/OPA Reference Gain.vst3")
     set_tests_properties(vst3_editor_session PROPERTIES TIMEOUT 100)
+    add_test(NAME vst3_live_chain_session COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_live_chain.py" "$<TARGET_FILE:opa_probe>" "${CMAKE_CURRENT_BINARY_DIR}/opa_reference_artefacts/$<CONFIG>/VST3/OPA Reference Gain.vst3")
+    set_tests_properties(vst3_live_chain_session PROPERTIES TIMEOUT 90)
   endif()
 else()
   add_executable(opa_probe src/probe.cpp)

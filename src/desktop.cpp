@@ -669,7 +669,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         bypassStage.setEnabled(!busy&&i>0);removeStage.setEnabled(!busy&&i>0);moveStageUp.setEnabled(!busy&&i>1);moveStageDown.setEnabled(!busy&&i>0&&i<static_cast<int>(stages.size()));saveChains.setEnabled(!busy&&hasChains());loadChains.setEnabled(!busy);
         editStage.setEnabled((!busy&&i>0)||(stageEditing&&sessionReady&&!sessionClosing));
         editStage.setButtonText(stageEditing?"Show stage UI":"Edit selected stage");
-        liveChainButton.setButtonText(liveChain?"Show chain editors":"Open live chain");liveChainButton.setEnabled(chainEditorReady()||(!busy&&analysis.getSelectedId()!=8&&!stages.empty()&&chainUsable(selectedChain())&&std::any_of(stages.begin(),stages.end(),[](auto& s){return !s.bypass;})&&std::none_of(stages.begin(),stages.end(),[](auto& s){return !s.bypass&&s.path.endsWithIgnoreCase(".clap");})));
+        liveChainButton.setTooltip("Open persistent VST3 chain editors; active CLAP stages use separate stage editing");liveChainButton.setButtonText(liveChain?"Show chain editors":"Open live chain");liveChainButton.setEnabled(chainEditorReady()||(!busy&&analysis.getSelectedId()!=8&&!stages.empty()&&chainUsable(selectedChain())&&std::any_of(stages.begin(),stages.end(),[](auto& s){return !s.bypass;})&&std::none_of(stages.begin(),stages.end(),[](auto& s){return !s.bypass&&s.path.endsWithIgnoreCase(".clap");})));
         compareChains.setButtonText("Measure linear A/B");compareChains.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
         chainChoice.setEnabled(!busy||libraryEditorReady());stageChoice.setEnabled((!busy||libraryEditorReady())&&!stages.empty());
         if(analysis.getSelectedId()==8||(chainTarget()&&!sessionRunning))measure.setEnabled(!busy&&(analysis.getSelectedId()==8||!stages.empty()));
@@ -808,8 +808,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     static std::filesystem::path nativePath(const File& f){return std::filesystem::u8path(f.getFullPathName().toStdString());}
     String nullDb(const opa::NullMetrics& m)const{
+        if(m.referenceSilent)return m.perfect?"Silent":"N/A";
         if(m.perfect)return "Perfect";
-        if(m.referenceSilent)return "N/A";
         return String(m.relativeDb,2)+" dB";
     }
     void showNullResult(){
@@ -831,7 +831,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             lastTables=opa::measurementTables(raw.toStdString(),measurementMeta);
             lastCsv=lastTables.empty()?String{}:String(lastTables.front().csv);
             setSource(nullDescription+(stereo?" | Stereo "+nullBasis.getText():" | Mono")+" | B gain fit: "+String(r.gainFactor,8)+(r.matchingEnabled?" (applied)":" (not applied)"));
-            status.setText(r.selected.perfect?(stereo?"Perfect selected-channel null":"Perfect sample null"):r.selected.referenceSilent?"Reference silent - relative error undefined":"Null test complete",dontSendNotification);
+            if(summary){String values="Stereo null | L "+nullDb(summary->selected[0])+" | R "+nullDb(summary->selected[1])+" | M "+nullDb(summary->selected[2])+" | S "+nullDb(summary->selected[3]);status.setText(values,dontSendNotification);}else status.setText(r.selected.perfect?"Perfect sample null":r.selected.referenceSilent?"Reference silent - relative error undefined":"Null test complete",dontSendNotification);
             diagnostic("NULL RESULT",nullDescription+"\n"+String(opa::nullMetricsText(nullInput,nullA,nullB,r)).upToFirstOccurrenceOf("null_spectrum=",false,false));
             setBusy(false);repaint();
         }catch(const std::exception& e){nullResult.reset();valid=false;status.setText(String(e.what()),dontSendNotification);diagnostic("NULL ERROR",String(e.what()));}
@@ -970,7 +970,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     void setBusy(bool b) {
         bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));showMeasureEditors.setEnabled(!b);validationButton.setEnabled(!b); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
-        list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing&&!liveChain&&!sessionPending));search.setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));types.setEnabled(!b&&types.getNumItems()>1);
+        list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing&&!liveChain&&!sessionPending));search.setEnabled(!b||(libraryEditorReady()&&!sessionPending));types.setEnabled(!b&&types.getNumItems()>1);
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing&&!stageEditing&&(!liveChain||tab!=&nullTab)));
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
         inspect.setEnabled(!b&&currentPath.isNotEmpty());measure.setEnabled(!b&&types.getSelectedId()>0);
@@ -1909,6 +1909,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         else status.setText(editorFailure.isEmpty()?"Measurement complete":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
     }
     void cancelMeasurement(){
+        if(liveChain&&chainEditorReady()){closeSession();return;}
         if(offlineImdDir!=File{}&&offlineImdFinalAt==0&&softCancelAt==0){
             if(offlineImdDir.getChildFile("stop-measurement").replaceWithText("stop\n")){softCancelAt=Time::getMillisecondCounterHiRes();status.setText("Stopping IMD after current processing batch...",dontSendNotification);cancelWork.setButtonText("Force stop");return;}
         }
