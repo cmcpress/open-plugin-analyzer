@@ -122,7 +122,7 @@ public:
         }
         exportReport.setEnabled(csv.isNotEmpty());
         exportReport.onClick=[this]{
-            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.40.csv"),"*.csv");
+            chooser=std::make_unique<FileChooser>("Export validation report",File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("OPA-validation-0.1.41.csv"),"*.csv");
             chooser->launchAsync(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectFiles|FileBrowserComponent::warnAboutOverwriting,
                 [safe=Component::SafePointer<ValidationPanel>(this)](const FileChooser& fc){
                     if(auto* self=safe.getComponent()){
@@ -165,6 +165,8 @@ class ResponsePlot final:public Component {
     String frequencyMetric;
     double frequencyFloor=-200;
     std::vector<Colour> comparisonColours;
+    float foregroundOpacity=1.f;
+    bool pairedView=false;
     static Colour traceColour(std::size_t i){const Colour colours[]={Colour(0xffe9ad65),Colour(0xff99aaff),Colour(0xffe08cb3),Colour(0xffb7ce78),Colour(0xff73b6e5)};return colours[i%5];}
     int mode=0;
     double cursorHz=0;
@@ -176,18 +178,20 @@ class ResponsePlot final:public Component {
     double maxHz()const{return std::pow(10.,high);}
     double value(const PlotPoint& p)const{return mode==0?p.db:mode==1?p.phase:p.unwrapped;}
 public:
-    void setData(std::vector<PlotPoint> p){comparison.clear();comparisonColours.clear();data=std::move(p);cursorHz=0;repaint();}
+    void setData(std::vector<PlotPoint> p){pairedView=false;comparison.clear();comparisonColours.clear();data=std::move(p);cursorHz=0;repaint();}
     void setFrequencyMetric(String metric,double floor){frequencyMetric=metric;frequencyFloor=floor;if(metric.isEmpty())setDomain(20,20000);repaint();}
     void setDomain(double a,double b){if(a<=0||b<=a)return;auto x=std::log10(a),y=std::log10(b);if(x==domainLow&&y==domainHigh)return;domainLow=x;domainHigh=y;range(x,y);}
     void setStereoScale(bool on){stereoScale=on;repaint();}
     void setComparison(String first,std::vector<PlotPoint> a,bool showA,String second,std::vector<PlotPoint> b,bool showB){
-        comparison.clear();comparisonColours.clear();data.clear();cursorHz=0;
+        pairedView=true;comparison.clear();comparisonColours.clear();data.clear();cursorHz=0;
         if(showA){data=a;comparison.push_back({first,std::move(a)});comparisonColours.push_back(accent);}
         if(showB){if(data.empty())data=b;comparison.push_back({second,std::move(b)});comparisonColours.push_back(traceColour(0));}
         repaint();
     }
     std::size_t comparisonCount()const{return comparison.size();}
-    void clear(){data.clear();comparison.clear();comparisonColours.clear();cursorHz=0;repaint();}
+    void setForegroundOpacity(float v){foregroundOpacity=std::clamp(v,0.f,1.f);repaint();}
+    float comparisonAlpha(std::size_t i)const{return comparison.size()>1&&i==comparison.size()-1?foregroundOpacity:1.f;}
+    void clear(){pairedView=false;data.clear();comparison.clear();comparisonColours.clear();cursorHz=0;repaint();}
     bool hasData()const{return !data.empty();}
     double magnitudeSpan()const{if(data.empty())return 0;auto limits=std::minmax_element(data.begin(),data.end(),[](auto& a,auto& b){return a.db<b.db;});return limits.second->db-limits.first->db;}
     double heldMagnitudeSpan()const{if(overlays.empty()||overlays.front().points.empty())return 0;auto& points=overlays.front().points;auto limits=std::minmax_element(points.begin(),points.end(),[](auto& a,auto& b){return a.db<b.db;});return limits.second->db-limits.first->db;}
@@ -245,7 +249,7 @@ public:
                 }g.setColour(colour);g.strokePath(line,PathStrokeType(1.8f));
             };
             for(std::size_t i=0;i<overlays.size();++i)draw(overlays[i].points,traceColour(i));
-            if(comparison.empty())draw(data,accent);else for(std::size_t i=0;i<comparison.size();++i)draw(comparison[i].points,comparisonColours[i]);
+            if(comparison.empty())draw(data,accent);else for(std::size_t i=0;i<comparison.size();++i)draw(comparison[i].points,comparisonColours[i].withAlpha(comparisonAlpha(i)));
             if(cursorHz>0){g.setColour(muted);g.drawVerticalLine(static_cast<int>(x(cursorHz)),r.getY(),r.getBottom());}
         }
         if(!comparison.empty()){
@@ -254,7 +258,7 @@ public:
         if(!overlays.empty()){
             int yLabel=20;for(std::size_t i=0;i<overlays.size();++i){g.setColour(traceColour(i));g.drawFittedText(overlays[i].name,r.toNearestInt().withY(yLabel).withHeight(14).removeFromRight(210),Justification::centredRight,1);yLabel+=14;}
         }
-        if(data.empty()){g.setColour(muted);g.drawText("Run a response measurement to display data",r.toNearestInt(),Justification::centred);}
+        if(data.empty()){g.setColour(muted);g.drawText(pairedView?"No visible trace data - tick a trace to display it":"Run a response measurement to display data",r.toNearestInt(),Justification::centred);}
         else if(cursorHz>0){
             auto it=std::min_element(data.begin(),data.end(),[&](auto& a,auto& b){return std::abs(a.hz-cursorHz)<std::abs(b.hz-cursorHz);});
             g.setColour(ink);g.drawText(String(it->hz,1)+" Hz  |  "+(std::isfinite(value(*it))?String(value(*it),2)+(mode==0?" dB":" deg"):String("N/A")),r.withY(0).withHeight(18).toNearestInt(),Justification::centredRight);
@@ -494,6 +498,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         args.add(String(sweepDensity.getSelectedId()));args.add(String(sweepBasis.getSelectedId()-1));
     }
     ToggleButton stereoFirst{"First"},stereoSecond{"Second"};
+    Slider stereoOpacity;
+    Label stereoOpacityLabel;
     static String stereoName(int id){const char* names[]={"Left (L -> L)","Right -> Left","Left -> Right","Right (R -> R)","Mid (M -> M)","Side -> Mid","Mid -> Side","Side (S -> S)"};return names[id];}
     std::array<std::vector<PlotPoint>,8> stereoPoints;
     TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"},openLogs{"Logs"};
@@ -510,6 +516,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     Label chainSummary;
     struct ChainStage {String path,name;int index=0;File state;bool bypass=false;int revision=0;bool stateFailed=false;};
     bool stageEditing=false,liveChain=false;
+    enum class ChainExit { none, hide, nullTest, savePreset };
+    ChainExit chainExit=ChainExit::none;
     int liveChainIndex=0;
     TextButton liveChainButton{"Open live chain"};
     String stageEditorTitle;
@@ -611,7 +619,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("logs");
         if(dir.createDirectory().failed()){diagnosticFailed=true;return;}
         diagnosticFile=dir.getChildFile("session-"+Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")+"-"+Uuid().toString().substring(0,8)+".log");
-        diagnostic("START","OpenPluginAnalyzer 0.1.40 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
+        diagnostic("START","OpenPluginAnalyzer 0.1.41 | "+SystemStats::getOperatingSystemName()+" | CPU: "+SystemStats::getCpuModel());
         // Retain at most 20 previous logs; never delete the current session.
         auto files=dir.findChildFiles(File::findFiles,false,"session-*.log");
         std::sort(files.begin(),files.end(),[](const File& a,const File& b){return a.getLastModificationTime()>b.getLastModificationTime();});
@@ -662,13 +670,13 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         stageChoice.clear(dontSendNotification);
         for(std::size_t i=0;i<stages.size();++i)stageChoice.addItem(String(i+1)+". "+stageLabel(stages[i]),static_cast<int>(i+1));
         if(!stages.empty())stageChoice.setSelectedId(std::clamp(previous,1,static_cast<int>(stages.size())),dontSendNotification);
-        chainSummary.setText("A: "+String(chains[0].size())+" stages  |  B: "+String(chains[1].size())+" stages",dontSendNotification);
+        chainSummary.setText(liveChain?"LIVE - stop & save to edit order":"A: "+String(chains[0].size())+" stages  |  B: "+String(chains[1].size())+" stages",dontSendNotification);
         auto i=stageChoice.getSelectedId();bypassStage.setButtonText(i>0&&i<=static_cast<int>(stages.size())&&stages[i-1].bypass?"Enable":"Bypass");
         addStage.setEnabled((!busy||(libraryEditorReady()&&!sessionPending))&&queuedAddChain<0&&types.getSelectedId()>0&&stages.size()<6);
         addStage.setButtonText(libraryEditorReady()?"Save and add":"Add selected");
-        bypassStage.setEnabled(!busy&&i>0);removeStage.setEnabled(!busy&&i>0);moveStageUp.setEnabled(!busy&&i>1);moveStageDown.setEnabled(!busy&&i>0&&i<static_cast<int>(stages.size()));saveChains.setEnabled(!busy&&hasChains());loadChains.setEnabled(!busy);
-        editStage.setEnabled((!busy&&i>0)||(stageEditing&&sessionReady&&!sessionClosing));
-        editStage.setButtonText(stageEditing?"Show stage UI":"Edit selected stage");
+        bypassStage.setEnabled(!busy&&i>0);removeStage.setEnabled(!busy&&i>0);moveStageUp.setEnabled(!busy&&i>1);moveStageDown.setEnabled(!busy&&i>0&&i<static_cast<int>(stages.size()));saveChains.setEnabled((!busy&&hasChains())||chainEditorReady());loadChains.setEnabled(!busy);
+        editStage.setEnabled(chainEditorReady()||(!busy&&i>0)||(stageEditing&&sessionReady&&!sessionClosing));
+        editStage.setButtonText(liveChain?"Stop & save":stageEditing?"Show stage UI":"Edit selected stage");
         liveChainButton.setTooltip("Open persistent VST3 chain editors; active CLAP stages use separate stage editing");liveChainButton.setButtonText(liveChain?"Show chain editors":"Open live chain");liveChainButton.setEnabled(chainEditorReady()||(!busy&&analysis.getSelectedId()!=8&&!stages.empty()&&chainUsable(selectedChain())&&std::any_of(stages.begin(),stages.end(),[](auto& s){return !s.bypass;})&&std::none_of(stages.begin(),stages.end(),[](auto& s){return !s.bypass&&s.path.endsWithIgnoreCase(".clap");})));
         compareChains.setButtonText("Measure linear A/B");compareChains.setEnabled(!busy&&(!chains[0].empty()||!chains[1].empty()));
         chainChoice.setEnabled(!busy||libraryEditorReady());stageChoice.setEnabled((!busy||libraryEditorReady())&&!stages.empty());
@@ -747,6 +755,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     void openLiveChain(){
         if(chainEditorReady()){sessionDir.getChildFile("raise").replaceWithText("show");return;}
         if(busy||sessionRunning||!liveChainButton.isEnabled())return;
+        chainExit=ChainExit::none;
         int index=selectedChain();auto& stages=chains[index];sessionDir=stateDirectory.getChildFile(Uuid().toString());
         if(sessionDir.createDirectory().failed()){status.setText("Cannot create chain session directory",dontSendNotification);return;}
         StringArray args{"--chain-session-vst3"};args.addArray(settings());args.add(sessionDir.getFullPathName());
@@ -759,10 +768,21 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             if(saved){for(auto& [i,file]:next){auto& s=stages[i];if(s.state!=File{})s.state.deleteFile();s.state=file;s.stateFailed=false;++s.revision;}}
             else for(auto& [i,file]:next)file.deleteFile();
             stopTimer();sessionDir.deleteRecursively();liveChain=false;sessionRunning=sessionReady=sessionPending=sessionClosing=false;driveMeters.setToggleState(false,dontSendNotification);autoRefresh.setToggleState(false,dontSendNotification);
+            auto action=chainExit;chainExit=ChainExit::none;
             clearResult();refreshChain();refreshLayout();status.setText(saved?"Live chain settings saved - click Measure":"Live chain ended without saving; previous saved states retained",dontSendNotification);log.setText(r.output,false);
+            if(saved){
+                if(action==ChainExit::hide){chainsOpen=false;chainsButton.setToggleState(false,dontSendNotification);refreshLayout();status.setText("Chain saved and closed - individual plugin mode",dontSendNotification);}
+                else if(action==ChainExit::nullTest){selectTab(8);status.setText("Live chain saved - configure and run Null test",dontSendNotification);}
+                else if(action==ChainExit::savePreset)chooseChains(true);
+            }else if(action!=ChainExit::none)status.setText("Live chain save failed - requested action cancelled; previous states retained",dontSendNotification);
         });startTimer(100);
     }
+    void leaveLiveChain(ChainExit action){
+        if(!chainEditorReady())return;
+        chainExit=action;closeSession();if(!sessionClosing){chainExit=ChainExit::none;status.setText("Could not request live chain save - try Stop & save again",dontSendNotification);}
+    }
     void editChainStage(){
+        if(liveChain){leaveLiveChain(ChainExit::none);return;}
         if(stageEditing&&sessionReady&&!sessionClosing){editSelected();return;}
         if(busy||sessionRunning)return;
         int chain=selectedChain(),index=stageChoice.getSelectedId()-1;
@@ -971,7 +991,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     void setBusy(bool b) {
         bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));showMeasureEditors.setEnabled(!b);validationButton.setEnabled(!b); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing&&!liveChain&&!sessionPending));search.setEnabled(!b||(libraryEditorReady()&&!sessionPending));types.setEnabled(!b&&types.getNumItems()>1);
-        for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing&&!stageEditing&&(!liveChain||tab!=&nullTab)));
+        for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing&&!stageEditing));
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
         inspect.setEnabled(!b&&currentPath.isNotEmpty());measure.setEnabled(!b&&types.getSelectedId()>0);
         editPlugin.setButtonText(sessionReady?"Show plugin UI":"Open plugin UI");
@@ -981,7 +1001,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         exportCsv.setEnabled(lastCsv.isNotEmpty()||spectrogramPlot.hasData());spectrogramPng.setEnabled(spectrogramPlot.hasData());
         savePreset.setEnabled(!b&&types.getSelectedId()>0);loadPreset.setEnabled(!b&&types.getSelectedId()>0);
         driveMeters.setEnabled(sessionRunning&&!sessionClosing&&sessionDir.getChildFile("ready").existsAsFile());
-        closeEditor.setEnabled(sessionRunning&&!sessionClosing);autoRefresh.setEnabled(sessionRunning&&!sessionClosing&&!stageEditing&&analysis.getSelectedId()<=2&&!extendedScope()&&(!linear()||linearMethod.getSelectedId()!=1));
+        chainsButton.setEnabled(!b||chainEditorReady());chainsButton.setButtonText(liveChain?"Save & close chains":"Chains");
+        closeEditor.setButtonText(liveChain?"Save & stop chain":"Close plugin UI");closeEditor.setEnabled(sessionRunning&&!sessionClosing);autoRefresh.setEnabled(sessionRunning&&!sessionClosing&&!stageEditing&&analysis.getSelectedId()<=2&&!extendedScope()&&(!linear()||linearMethod.getSelectedId()!=1));
         if(!autoRefresh.isEnabled())autoRefresh.setToggleState(false,dontSendNotification);
         genericParams.setEnabled(!b&&types.getSelectedId()>0&&clap());
         if(sessionRunning&&!sessionClosing){
@@ -1018,7 +1039,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     void setSource(String name){sourceLabel.setText(name,dontSendNotification);}
     void refreshLayout(){updateView();resized();repaint();}
     void selectTab(int id,bool scope=false){
-        if(liveChain&&id==8)return;
+        if(liveChain&&id==8){leaveLiveChain(ChainExit::nullTest);return;}
         if(busy&&(!sessionReady||sessionPending||sessionClosing))return;
         if(analysis.getSelectedId()!=id){if(id==10||analysis.getSelectedId()==10||id==3||analysis.getSelectedId()==3)plot.clearHold();analysis.setSelectedId(id,dontSendNotification);clearResult();}
         if(id==8){chainsOpen=true;chainsButton.setToggleState(true,dontSendNotification);}
@@ -1136,8 +1157,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         int a=selected-1,b=-1;
         if(selected==9){a=0;b=3;}else if(selected==10){a=4;b=7;}else if(selected==11){a=1;b=2;}else if(selected==12){a=5;b=6;}
         if(a<0||a>=8)return;
-        stereoFirst.setVisible(b>=0);stereoSecond.setVisible(b>=0);
-        stereoFirst.setButtonText(stereoName(a));if(b>=0)stereoSecond.setButtonText(stereoName(b));
+        stereoFirst.setVisible(b>=0);stereoSecond.setVisible(b>=0);stereoOpacity.setVisible(b>=0);stereoOpacityLabel.setVisible(b>=0);
+        stereoFirst.setButtonText("Show "+stereoName(a));if(b>=0)stereoSecond.setButtonText("Show "+stereoName(b));
+        stereoOpacity.setEnabled(b>=0&&stereoFirst.getToggleState()&&stereoSecond.getToggleState());
         auto pointsFor=[&](int id){
             auto points=stereoPoints[static_cast<std::size_t>(id)];
             if(phaseView.getSelectedId()!=1)points.erase(std::remove_if(points.begin(),points.end(),[](const auto& p){return p.db<=-240.;}),points.end());
@@ -1216,7 +1238,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         dynamicPlot.setVisible(ed);dynamicsRun.setVisible(dyn);for(auto* control:std::initializer_list<Component*>{&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel})control->setVisible(ed);
         scopePlot.setVisible(sc);for(auto* control:std::initializer_list<Component*>{&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeReset})control->setVisible(sc);scopeInput.setVisible(sc&&toneView.getSelectedId()==5);scopeOutput.setVisible(sc&&toneView.getSelectedId()==5);if(sc)updateScopeDisplay();
         distortionMapPlot.setVisible(dm);spectrogramPlot.setVisible(sp);plot.setVisible(lin||stereoMode||fs);tonePlot.setVisible(!lin&&!stereoMode&&!fs&&!sp&&!dm&&!pairMap&&!sc&&!ed&&!nz&&!rv);if(!fs){plot.setFrequencyMetric({},-200);plot.setMode(phaseView.getSelectedId()-1);}else{plot.setMode(0);plot.setFrequencyMetric(sweepMetric.getText(),-static_cast<double>(sweepFloor.getSelectedId()));}
-        sweepKind.setVisible(sweep);for(auto* control:std::initializer_list<Component*>{&sweepDensity,&sweepBasis})control->setVisible(fs);sweepMetric.setVisible(fs||dm);sweepFloor.setVisible(fs||sp||dm);sweepStart.setVisible(fs||sp||dm);sweepStop.setVisible(fs||sp||dm);for(auto* control:std::initializer_list<Component*>{&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramAxis,&spectrogramPng,&spectrogramReset})control->setVisible(sp);spectrogramChannel.setVisible(sp||dm);spectrogramTop.setVisible(sp||dm);for(auto* control:std::initializer_list<Component*>{&mapDensity,&mapLow,&mapHigh,&mapStep})control->setVisible(dm);phaseView.setVisible(lin||stereoMode);linearMethod.setVisible(lin);stereoPath.setVisible(stereoMode);stereoMethod.setVisible(stereoMode);plot.setStereoScale(stereoMode);stereoFirst.setVisible(stereoMode&&stereoPath.getSelectedId()>=9);stereoSecond.setVisible(stereoMode&&stereoPath.getSelectedId()>=9);
+        sweepKind.setVisible(sweep);for(auto* control:std::initializer_list<Component*>{&sweepDensity,&sweepBasis})control->setVisible(fs);sweepMetric.setVisible(fs||dm);sweepFloor.setVisible(fs||sp||dm);sweepStart.setVisible(fs||sp||dm);sweepStop.setVisible(fs||sp||dm);for(auto* control:std::initializer_list<Component*>{&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramAxis,&spectrogramPng,&spectrogramReset})control->setVisible(sp);spectrogramChannel.setVisible(sp||dm);spectrogramTop.setVisible(sp||dm);for(auto* control:std::initializer_list<Component*>{&mapDensity,&mapLow,&mapHigh,&mapStep})control->setVisible(dm);phaseView.setVisible(lin||stereoMode);linearMethod.setVisible(lin);stereoPath.setVisible(stereoMode);stereoMethod.setVisible(stereoMode);plot.setStereoScale(stereoMode);stereoFirst.setVisible(stereoMode&&stereoPath.getSelectedId()>=9);stereoSecond.setVisible(stereoMode&&stereoPath.getSelectedId()>=9);stereoOpacity.setVisible(stereoMode&&stereoPath.getSelectedId()>=9);stereoOpacityLabel.setVisible(stereoMode&&stereoPath.getSelectedId()>=9);
         analysis.setVisible(false);types.setVisible(types.getNumItems()>1);
         for(auto* c:std::initializer_list<Component*>{&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton})c->setVisible(chainsOpen);
         inspect.setVisible(advancedOpen);reference.setVisible(advancedOpen);showMeasureEditors.setVisible(advancedOpen);
@@ -2045,11 +2067,11 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&validationButton,&cancelWork})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&validationButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
-        sub.setText("0.1.40  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
+        sub.setText("0.1.41  /  AUDIO PLUGIN ANALYSIS",dontSendNotification);sub.setColour(Label::textColourId,muted);
         heading.setText("PLUGIN LIBRARY (0)",dontSendNotification);heading.setColour(Label::textColourId,accent);
         details.setText("Choose a plugin from the library",dontSendNotification);details.setColour(Label::textColourId,ink);details.setFont(16.f);
         sourceLabel.setColour(Label::textColourId,muted);sourceLabel.setFont(12.f);setSource("No measurement yet");
@@ -2106,9 +2128,9 @@ public:
         };
         hardwareButton.onClick=[this]{if(!hardwareWindow||!hardwareWindow->isVisible())hardwareWindow=std::make_unique<opa::HardwareWindow>();else hardwareWindow->toFront(true);};
         liveChainButton.onClick=[this]{openLiveChain();};
-        chainsButton.onClick=[this]{if(liveChain)return;chainsOpen=!chainsOpen;chainsButton.setToggleState(chainsOpen,dontSendNotification);refreshChain();refreshLayout();setBusy(busy);};
+        chainsButton.onClick=[this]{if(liveChain){leaveLiveChain(ChainExit::hide);return;}chainsOpen=!chainsOpen;chainsButton.setToggleState(chainsOpen,dontSendNotification);refreshChain();refreshLayout();setBusy(busy);};
         addStage.onClick=[this]{addChainStage();};bypassStage.onClick=[this]{changeStage(false);};removeStage.onClick=[this]{changeStage(true);};
-        compareChains.onClick=[this]{compareBoth();};editStage.onClick=[this]{editChainStage();};moveStageUp.onClick=[this]{reorderStage(-1);};moveStageDown.onClick=[this]{reorderStage(1);};saveChains.onClick=[this]{chooseChains(true);};loadChains.onClick=[this]{chooseChains(false);};
+        compareChains.onClick=[this]{compareBoth();};editStage.onClick=[this]{editChainStage();};moveStageUp.onClick=[this]{reorderStage(-1);};moveStageDown.onClick=[this]{reorderStage(1);};saveChains.onClick=[this]{if(liveChain)leaveLiveChain(ChainExit::savePreset);else chooseChains(true);};loadChains.onClick=[this]{chooseChains(false);};
         nullRepeat.setTooltip("Repeatability only: ignores Chain B entirely");nullRepeat.onClick=[this]{invalidateChainResult();status.setText(nullRepeat.getToggleState()?"Repeatability mode - Chain B ignored":"A/B mode - measure again",dontSendNotification);};
         nullMatch.setTooltip("Optional: fits only a constant nonnegative gain. Raw and aligned results remain unscaled.");
         initDiagnostics();addMouseListener(this,true);openLogs.onClick=[this]{if(diagnosticFailed||!diagnosticFile.existsAsFile())status.setText("Diagnostic log unavailable: check application data folder permissions",dontSendNotification);else diagnosticFile.revealToUser();};
@@ -2166,6 +2188,11 @@ public:
         stereoPath.setSelectedId(10,dontSendNotification);stereoPath.onChange=[this]{if(analysis.getSelectedId()==10){stereoFirst.setToggleState(true,dontSendNotification);stereoSecond.setToggleState(true,dontSendNotification);showStereoPath();}};
         stereoFirst.setToggleState(true,dontSendNotification);stereoSecond.setToggleState(true,dontSendNotification);
         stereoFirst.onClick=stereoSecond.onClick=[this]{showStereoPath();};
+        stereoFirst.setTooltip("Show or hide the first measured trace");stereoSecond.setTooltip("Show or hide the second measured trace (foreground)");
+        stereoFirst.setColour(ToggleButton::textColourId,accent);stereoSecond.setColour(ToggleButton::textColourId,Colour(0xffe9ad65));
+        stereoOpacityLabel.setText("Front opacity",dontSendNotification);stereoOpacityLabel.setColour(Label::textColourId,muted);
+        stereoOpacity.setSliderStyle(Slider::LinearHorizontal);stereoOpacity.setTextBoxStyle(Slider::TextBoxRight,false,58,22);stereoOpacity.setRange(0.,100.,1.);stereoOpacity.setTextValueSuffix("%");stereoOpacity.setValue(100.,dontSendNotification);stereoOpacity.setTooltip("Opacity of the foreground trace; single visible trace always stays opaque");
+        stereoOpacity.onValueChange=[this]{plot.setForegroundOpacity(static_cast<float>(stereoOpacity.getValue()/100.));};
         stereoMethod.addItem("Direct broadband",1);stereoMethod.addItem("Signed impulse",2);stereoMethod.setSelectedId(1,dontSendNotification);
         stereoMethod.setTooltip("Broadband directly excites L, R, Mid and Side in separate runs. Impulse derives M/S from the L/R matrix.");
         stereoMethod.onChange=[this]{clearResult();status.setText("Stereo method changed - click Measure",dontSendNotification);};
@@ -2475,8 +2502,12 @@ public:
         if(plot.comparisonCount()!=2||!plot.hasData())return false;
         stereoFirst.setToggleState(false,dontSendNotification);showStereoPath();
         if(plot.comparisonCount()!=1||!plot.hasData())return false;
-        stereoFirst.setToggleState(true,dontSendNotification);showStereoPath();
-        return !createComponentSnapshot(getLocalBounds()).isNull();
+        stereoFirst.setToggleState(true,dontSendNotification);stereoSecond.setToggleState(false,dontSendNotification);showStereoPath();
+        if(plot.comparisonCount()!=1||!plot.hasData()||plot.comparisonAlpha(0)!=1.f)return false;
+        stereoFirst.setToggleState(false,dontSendNotification);showStereoPath();if(plot.hasData()||plot.comparisonCount()!=0)return false;
+        stereoFirst.setToggleState(true,dontSendNotification);stereoSecond.setToggleState(true,dontSendNotification);showStereoPath();
+        stereoOpacity.setValue(35,sendNotificationSync);if(plot.comparisonAlpha(0)!=1.f||std::abs(plot.comparisonAlpha(1)-.35f)>1e-6)return false;
+        auto image=createComponentSnapshot(getLocalBounds());stereoOpacity.setValue(100,sendNotificationSync);return !image.isNull();
     }
     bool smokeAdvanced(Result r,int mode){
         analysis.setSelectedId(mode,dontSendNotification);updateView();handleAdvanced(std::move(r),mode);
@@ -2654,7 +2685,7 @@ public:
             }
         }else if(analysis.getSelectedId()==10){
             stereoPath.setBounds(display.removeFromLeft(165).reduced(2));stereoMethod.setBounds(display.removeFromLeft(155).reduced(2));zoom.setBounds(display.removeFromLeft(65).reduced(2));
-            auto toggles=r.removeFromTop(26);stereoFirst.setBounds(toggles.removeFromLeft(175).reduced(2));stereoSecond.setBounds(toggles.removeFromLeft(175).reduced(2));
+            auto toggles=r.removeFromTop(26);stereoFirst.setBounds(toggles.removeFromLeft(175).reduced(2));stereoSecond.setBounds(toggles.removeFromLeft(175).reduced(2));stereoOpacityLabel.setBounds(toggles.removeFromLeft(94));stereoOpacity.setBounds(toggles.removeFromLeft(200).reduced(2));
         }else{linearMethod.setBounds(display.removeFromLeft(136).reduced(2));hold.setBounds(display.removeFromLeft(85).reduced(2));clearHold.setBounds(display.removeFromLeft(85).reduced(2));zoom.setBounds(display.removeFromLeft(70).reduced(2));}
         if(analysis.getSelectedId()==9){
             auto first=r.removeFromTop(32);
@@ -2819,7 +2850,7 @@ class App final:public JUCEApplication,private Timer{
     }
 public:
     const String getApplicationName()override{return "OpenPluginAnalyzer";}
-    const String getApplicationVersion()override{return "0.1.40";}
+    const String getApplicationVersion()override{return "0.1.41";}
     void initialise(const String& commandLine)override{
         if(commandLine.contains("--smoke-test")){
             {MainView view;view.setSize(1200,800);auto startupOK=view.smokeStartup()&&view.smokeStateRecovery();auto image=view.createComponentSnapshot(view.getLocalBounds());

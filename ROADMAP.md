@@ -41,3 +41,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.39: mixed-format stereo-preserving chains, selected-chain analysis and configuration persistence (CI pending); persistent live multistage editing and true stereo null still open; next hardware calibration.
 
 - 0.1.40: stereo null and persistent VST3 chain sessions (CI pending); persistent CLAP multi-editor and live unsaved A/B null deferred; next hardware calibration.
+
+- 0.1.41: live-chain usability and stereo display follow-up; next hardware calibration.
