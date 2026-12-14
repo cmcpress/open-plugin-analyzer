@@ -95,6 +95,7 @@ static void saveState(juce::AudioPluginInstance& plugin,const juce::File& file,c
 }
 class EditorWindow final : public juce::DocumentWindow {
     bool background_;
+    bool hideOnClose_=false;
 #if JUCE_WINDOWS
     static bool outsideDesktop(HWND hwnd){
         RECT r{};if(!GetWindowRect(hwnd,&r))return false;
@@ -149,8 +150,8 @@ public:
         return isVisible()&&isOnDesktop();
 #endif
     }
-    explicit EditorWindow(juce::AudioPluginInstance& plugin,juce::String title={},bool background=false)
-        :DocumentWindow(title.isEmpty()?plugin.getName():title,juce::Colour(0xff20252d),juce::DocumentWindow::closeButton),background_(background){
+    explicit EditorWindow(juce::AudioPluginInstance& plugin,juce::String title={},bool background=false,bool hideOnClose=false)
+        :DocumentWindow(title.isEmpty()?plugin.getName():title,juce::Colour(0xff20252d),juce::DocumentWindow::closeButton),background_(background),hideOnClose_(hideOnClose){
         auto* editor=plugin.createEditorIfNeeded();
         if(!editor)editor=new juce::GenericAudioProcessorEditor(plugin);
         setUsingNativeTitleBar(true);setContentOwned(editor,true);
@@ -160,7 +161,7 @@ public:
         setVisible(true);
         if(background_)keepBehind();else toFront(true);
     }
-    void closeButtonPressed()override{setVisible(false);juce::MessageManager::getInstance()->stopDispatchLoop();}
+    void closeButtonPressed()override{setVisible(false);if(!hideOnClose_)juce::MessageManager::getInstance()->stopDispatchLoop();}
 };
 class Vst3Processor final : public opa::Processor {
     std::unique_ptr<juce::AudioPluginInstance> instance_;
@@ -290,6 +291,17 @@ static void renderWithEditors(const std::vector<Vst3Processor*>& stages,opa::Pro
     });
     job.run();
 }
+class ChainSessionTimer final:private juce::Timer{
+    opa::EditorSession& session_;opa::SerialChain& chain_;std::vector<std::unique_ptr<EditorWindow>>& windows_;bool failed_=false;
+    void timerCallback()override{
+        try{if(session_.takeRaise())for(auto& w:windows_){w->setVisible(true);w->toFront(true);}if(session_.tick(chain_))return;}
+        catch(const std::exception& e){failed_=true;std::cerr<<e.what()<<'\n';}
+        stopTimer();juce::MessageManager::getInstance()->stopDispatchLoop();
+    }
+public:
+    ChainSessionTimer(opa::EditorSession& s,opa::SerialChain& c,std::vector<std::unique_ptr<EditorWindow>>& w):session_(s),chain_(c),windows_(w){startTimer(20);}
+    bool failed()const{return failed_;}
+};
 class SessionTimer final:private juce::Timer {
     opa::EditorSession& session;Vst3Processor& processor;EditorWindow& window;
     bool failed_=false;
@@ -341,18 +353,18 @@ int main(int argc,char** argv)
             opa::emitOfflineMeasurement(gain,mode=="--linear-reference",opa::parseSettings(std::vector<std::string>(a.begin()+1,a.end())),imdProgress);return 0;
         }
 #ifdef OPA_WITH_VST3
-        if(mode=="--mixed-chain-tone"||mode=="--mixed-chain-linear"||mode=="--mixed-chain-capture"){
-            bool capture=mode=="--mixed-chain-capture",linear=mode=="--mixed-chain-linear";
+        if(mode=="--mixed-chain-tone"||mode=="--mixed-chain-linear"||mode=="--mixed-chain-capture"||mode=="--chain-session-vst3"){
+            bool capture=mode=="--mixed-chain-capture",linear=mode=="--mixed-chain-linear",sessionMode=mode=="--chain-session-vst3";
             auto stageStart=std::find(a.begin()+1,a.end(),"--stage");
             auto first=static_cast<std::size_t>(stageStart-a.begin());
-            if(first<6||(a.size()-first)%5||(a.size()-first)/5>6||(capture&&first!=8))throw std::invalid_argument("Invalid mixed chain arguments");
-            auto settings=opa::parseSettings(std::vector<std::string>(a.begin()+1,capture?a.begin()+6:stageStart));
+            if(first<6||(a.size()-first)%5||(a.size()-first)/5>6||(capture&&first!=8)||(sessionMode&&first!=7))throw std::invalid_argument("Invalid mixed chain arguments");
+            auto settings=opa::parseSettings(std::vector<std::string>(a.begin()+1,(capture||sessionMode)?a.begin()+6:stageStart));
             juce::ScopedJuceInitialiser_GUI gui;juce::AudioPluginFormatManager manager;
             auto* format=new juce::VST3PluginFormat();manager.addFormat(format);
 #ifdef OPA_MIXED_CHAIN
             opa::ClapModuleCache modules; // outlives all stage instances
 #endif
-            opa::SerialChain chain;std::vector<Vst3Processor*> vstStages;
+            opa::SerialChain chain;std::vector<Vst3Processor*> vstStages;std::vector<juce::File> liveStates;
             for(std::size_t i=first;i<a.size();i+=5){
                 if(a[i]!="--stage"||(a[i+4]!="0"&&a[i+4]!="1"))throw std::invalid_argument("Invalid chain stage");
                 if(a[i+4]=="1")continue;
@@ -360,6 +372,7 @@ int main(int argc,char** argv)
                 auto path=stateFile(a[i+1]);juce::File state;
                 if(a[i+3]!="-"){state=stateFile(a[i+3]);if(!state.existsAsFile())throw std::runtime_error("Chain state file missing");}
                 if(path.hasFileExtension("clap")){
+                    if(sessionMode)throw std::runtime_error("Live multi-editor sessions currently support VST3 stages only");
 #ifdef OPA_MIXED_CHAIN
                     chain.add(opa::makeClapChainStage(modules,std::filesystem::u8path(a[i+1]),static_cast<unsigned>(index),a[i+3]=="-"?std::filesystem::path{}:std::filesystem::u8path(a[i+3])));
 #else
@@ -370,8 +383,16 @@ int main(int argc,char** argv)
                     if(index>=types.size())throw std::runtime_error("Invalid VST3 chain index");
                     juce::String error;auto plugin=manager.createPluginInstance(*types[index],settings.spec.sampleRate,static_cast<int>(settings.spec.blockSize),error);
                     if(!plugin)throw std::runtime_error("Chain plugin "+a[i+1]+": "+error.toStdString());
-                    auto stage=std::make_unique<Vst3Processor>(std::move(plugin),state);vstStages.push_back(stage.get());chain.add(std::move(stage));
+                    auto stage=std::make_unique<Vst3Processor>(std::move(plugin),state);vstStages.push_back(stage.get());if(sessionMode)liveStates.push_back(stateFile(a[6]).getChildFile("stage-"+juce::String(static_cast<int>((i-first)/5))+".state"));chain.add(std::move(stage));
                 }else throw std::runtime_error("Unsupported chain format");
+            }
+            if(sessionMode){
+                if(vstStages.empty())throw std::runtime_error("No active VST3 stages");chain.prepare(settings.spec);
+                opa::EditorSession session(std::filesystem::u8path(a[6]));
+                {std::vector<std::unique_ptr<EditorWindow>> windows;for(std::size_t i=0;i<vstStages.size();++i){auto* p=vstStages[i];windows.push_back(std::make_unique<EditorWindow>(p->instance(),"OPA chain - "+juce::String(static_cast<int>(i+1))+" - "+p->instance().getName(),false,true));}
+                ChainSessionTimer timer(session,chain,windows);session.ready();juce::MessageManager::getInstance()->runDispatchLoop();if(timer.failed())throw std::runtime_error("Chain session failed");
+                for(std::size_t i=0;i<vstStages.size();++i){auto* p=vstStages[i];auto snapshot=captureParameters(p->instance());p->flushEditorChanges();saveState(p->instance(),liveStates[i],snapshot);}}
+                std::cout<<"chain_state_saved=1\n";return 0;
             }
             renderWithEditors(vstStages,settings.spec,headless||vstStages.empty(),showEditors,[&]{
                 if(capture){auto input=opa::readNullAudio(std::filesystem::u8path(a[6]));opa::writeNullAudio(std::filesystem::u8path(a[7]),opa::captureNull(chain,settings.spec,input));std::cout<<"capture_end=1\n";}
