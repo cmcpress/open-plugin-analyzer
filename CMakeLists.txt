@@ -12,6 +12,7 @@ add_library(opa_dsp src/dsp.cpp src/processor.cpp src/dynamics.cpp src/advanced_
 target_include_directories(opa_dsp PUBLIC include)
 add_executable(opa src/main.cpp)
 target_link_libraries(opa PRIVATE opa_dsp)
+target_compile_definitions(opa PRIVATE OPA_APP_VERSION="${PROJECT_VERSION}")
 add_executable(opa_supervise src/supervisor.cpp)
 target_link_libraries(opa_supervise PRIVATE Threads::Threads)
 add_executable(opa_discover src/discover.cpp)
@@ -32,7 +33,7 @@ if(OPA_WITH_VST3)
   target_compile_definitions(opa_probe PRIVATE OPA_WITH_VST3=1 JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
   target_link_libraries(opa_probe PRIVATE juce::juce_audio_processors)
 
-  juce_add_gui_app(opa_desktop PRODUCT_NAME "OpenPluginAnalyzer"
+  juce_add_gui_app(opa_desktop PRODUCT_NAME "OpenPluginAnalyzer" VERSION "${PROJECT_VERSION}"
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/opa.png"
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/packaging/icons/opa.png")
   set_target_properties(opa_desktop PROPERTIES OUTPUT_NAME "OpenPluginAnalyzer")
@@ -40,7 +41,7 @@ if(OPA_WITH_VST3)
   if(MSVC)
     target_compile_options(opa_desktop PRIVATE /utf-8)
   endif()
-  target_compile_definitions(opa_desktop PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+  target_compile_definitions(opa_desktop PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 OPA_APP_VERSION="${PROJECT_VERSION}")
   if(WIN32 AND OPA_WITH_ASIO)
     # Official 2.3.4 GPLv3 SDK; archive digest pinned to the MSYS2 SDK recipe.
     # Build-time headers only: no driver, installer or SDK tools distributed.
@@ -146,6 +147,8 @@ if(OPA_WITH_CLAP)
   endif()
 endif()
 if(BUILD_TESTING)
+  add_test(NAME application_version COMMAND opa --version)
+  set_tests_properties(application_version PROPERTIES PASS_REGULAR_EXPRESSION "OpenPluginAnalyzer ${PROJECT_VERSION}")
   add_test(NAME validation_lab COMMAND opa --validate)
   add_executable(opa_stereo_tests tests/stereo_tests.cpp)
   target_link_libraries(opa_stereo_tests PRIVATE opa_dsp)
