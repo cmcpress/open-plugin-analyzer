@@ -127,11 +127,14 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     if(o.folder.empty()||o.values.empty())throw std::invalid_argument("Missing capture destination or values");
     if(!o.state.empty()&&!deepfs::is_regular_file(o.state))throw std::invalid_argument("Saved plugin state missing");
     if(o.levels.empty())o.levels.push_back(20*std::log10(o.settings.peak));
-    if(o.pointCount()>32||o.pointCount()*o.levels.size()*(o.training.size()+1)>192)
-        throw std::invalid_argument("Plan exceeds 32 parameter combinations or 192 audio pairs");
     auto pointLevels=o.pointCount()*o.levels.size();
-    if((o.analysis=="core"&&pointLevels>32)||(o.analysis=="full"&&pointLevels>8))
-        throw std::invalid_argument("Analysis profile exceeds 32 core or 8 full point/level combinations");
+    auto pairs=pointLevels*(o.training.size()+1);
+    if(o.pointCount()>32||pairs>192)
+        throw std::invalid_argument("Plan: "+std::to_string(o.pointCount())+" settings, "+std::to_string(pairs)+" audio pairs. Maximum 32 settings / 192 pairs; reduce the grid, levels or signals.");
+    if(o.analysis=="full"&&pointLevels>8)
+        throw std::invalid_argument(std::to_string(pointLevels)+" setting/level combinations exceed Comprehensive's limit of 8. Use Core (up to 32) or reduce settings/levels.");
+    if(o.analysis=="core"&&pointLevels>32)
+        throw std::invalid_argument(std::to_string(pointLevels)+" setting/level combinations exceed Core's limit of 32. Use Raw audio only or reduce settings/levels.");
     // Preflight all measurement settings before creating a dataset.
     for(auto db:o.levels)deepAnalysisPlan(o.settings,db,o.analysis);
     // Conservative nominal stereo estimate; actual latency is checked before every write.

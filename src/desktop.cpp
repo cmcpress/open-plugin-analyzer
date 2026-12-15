@@ -6,6 +6,7 @@
 #include <set>
 #include <optional>
 #include "opa/measurement_csv.hpp"
+#include "opa/deep_capture.hpp"
 #include <array>
 #include <limits>
 #include "opa/mailbox.hpp"
@@ -560,7 +561,26 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     static constexpr int64 logLimit=4*1024*1024;
     std::unique_ptr<FileChooser> presetChooser;
     std::unique_ptr<FileChooser> exportChooser;
-    std::unique_ptr<FileChooser> deepChooser;
+    // Directory-only save-mode browser: enables JUCE's New Folder button,
+    // but neither its label nor its primary action implies opening/saving a file.
+    struct DeepFolderBrowser final:FileBrowserComponent{
+        explicit DeepFolderBrowser(const File& initial)
+            :FileBrowserComponent(FileBrowserComponent::saveMode|FileBrowserComponent::canSelectDirectories,initial,nullptr,nullptr){
+            setFilenameBoxLabel("Folder:");
+        }
+        String getActionVerb()const override{return "Use folder";}
+    };
+    struct DeepFolderPicker{
+        std::unique_ptr<DeepFolderBrowser> browser;
+        std::unique_ptr<FileChooserDialogBox> dialog;
+        DeepFolderPicker(const String& title,const File& initial,Component* parent){
+            browser=std::make_unique<DeepFolderBrowser>(initial);
+            dialog=std::make_unique<FileChooserDialogBox>(title,
+                "Choose an existing folder, type a new folder name, or click New Folder. OPA will create a separate dataset subfolder here.",
+                *browser,false,panel,parent);
+        }
+    };
+    std::unique_ptr<DeepFolderPicker> deepChooser;
     std::map<std::string,std::string> measurementMeta;
     String lastCsv;
     std::vector<opa::CsvTable> lastTables;
@@ -1453,19 +1473,32 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             // Avoid the Windows native chooser's cross-thread modal owner in this
             // two-dialog workflow. Use the same JUCE-managed picker on both OSes.
             auto initial=v->workflowTest?v->stateDirectory:File::getSpecialLocation(File::userDocumentsDirectory);
-            v->deepChooser=std::make_unique<FileChooser>(title,initial,"*",false,false,v);
+            v->deepChooser=std::make_unique<DeepFolderPicker>(title,initial,v);
+            v->status.setText("Choose or create the parent folder for the dataset",dontSendNotification);
+            v->deepChooser->dialog->centreWithDefaultSize(v);
             v->uiTrace("DEEP DIALOG","opening folder picker | "+v->uiInputState());
-            v->deepChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,[safe,done=std::move(done)](const FileChooser& fc)mutable{
-                auto parent=fc.getResult();
-                MessageManager::callAsync([safe,parent,done=std::move(done)]()mutable{
+            v->deepChooser->dialog->enterModalState(true,ModalCallbackFunction::create([safe,done=std::move(done)](int result)mutable{
+                auto* view=safe.getComponent();if(!view||!view->deepChooser)return;
+                auto parent=result==1?view->deepChooser->browser->getSelectedFile(0):File{};
+                MessageManager::callAsync([safe,parent,result,done=std::move(done)]()mutable{
                     auto* self=safe.getComponent();if(!self)return;
                     self->deepChooser.reset();
                     self->uiTrace("DEEP DIALOG","folder picker released | "+self->uiInputState());
                     if(self->busy)return;
-                    if(!parent.isDirectory()){self->status.setText("Deep Capture cancelled",dontSendNotification);self->setBusy(false);return;}
+                    if(result!=1){self->status.setText("Deep Capture cancelled",dontSendNotification);self->setBusy(false);return;}
+                    if(parent==File{}||(parent.exists()&&!parent.isDirectory())){
+                        self->status.setText("Choose a folder, not an existing file",dontSendNotification);return;
+                    }
+                    // Create a typed parent only after explicit confirmation; the
+                    // capture worker still creates the unique dataset subfolder.
+                    auto created=parent.createDirectory();
+                    if(created.failed()||!parent.isDirectory()){
+                        self->status.setText("Cannot create folder: "+created.getErrorMessage(),dontSendNotification);
+                        self->diagnostic("DEEP DESTINATION ERROR",parent.getFullPathName()+" | "+created.getErrorMessage());return;
+                    }
                     done(parent);
                 });
-            });
+            }),false);
         });
     }
     void startHardwareDeep(){
@@ -1515,6 +1548,33 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             });
         }),true);
     }
+    struct DeepDialogPlan{
+        String id,values;
+        StringArray options;
+        opa::DeepOptions parsed;
+    };
+    DeepDialogPlan readDeepDialogPlan(AlertWindow& dialog,const StringArray& ids)const{
+        DeepDialogPlan result;
+        int first=dialog.getComboBoxComponent("parameter")->getSelectedItemIndex();
+        int second=dialog.getComboBoxComponent("parameter2")->getSelectedItemIndex();
+        if(first<0||first>=ids.size()||second<0||second>=ids.size())throw std::invalid_argument("Choose a valid parameter");
+        result.id=ids[first];
+        result.values=result.id=="-"?String("-"):dialog.getTextEditorContents("values").trim();
+        if(second>0&&(result.id=="-"||ids[second]==result.id))throw std::invalid_argument("Choose two different controls, or disable the second control");
+        if(second>0){result.options.add("--axis");result.options.add(ids[second]);result.options.add(dialog.getTextEditorContents("values2").trim());}
+        result.options.add("--levels");result.options.add(dialog.getTextEditorContents("levels").trim());
+        result.options.add("--training");result.options.add(dialog.getTextEditorContents("training").trim());
+        result.options.add("--seconds");result.options.add(dialog.getTextEditorContents("seconds").trim());
+        auto profile=dialog.getComboBoxComponent("analysis")->getSelectedItemIndex();
+        result.options.add("--analysis");result.options.add(profile==2?"full":profile==1?"core":"none");
+        // Exact worker parser, using a placeholder destination. No directory is
+        // created and no plugin is loaded just to validate the user's plan.
+        auto args=settings();
+        args.add("OPA-preview");args.add(result.id);args.add(result.values);args.addArray(result.options);
+        std::vector<std::string> raw;for(auto& a:args)raw.push_back(a.toStdString());
+        result.parsed=opa::parseDeepOptions(raw);
+        return result;
+    }
     void startDeepCapture(){
         if(busy||deepChooser||hardwareMode()||sessionRunning||chainTarget()||types.getSelectedId()<=0)return;
         auto key=pluginKey();StringArray args{clap()?"--params":"--params-vst3",currentPath,String(types.getSelectedId()-1)};
@@ -1527,7 +1587,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(cols.size()!=5||!cols[0].containsOnly("0123456789"))continue;
                 labels.add(cols[4]+" ["+cols[1]+" ... "+cols[2]+"] current "+cols[3]);ids.add(cols[0]);
             }
-            auto* dialog=new AlertWindow("Deep Capture","Choose up to two controls and their comma-separated values. Each combination is captured at every selected input level. Pink noise is reserved for validation. Raw: 32 settings, 192 audio pairs, 2 GiB. Analysis: 32 core or 8 full setting/level pairs; full includes fixed sweeps up to 0 dBFS.",MessageBoxIconType::NoIcon,this);
+            auto* dialog=new AlertWindow("Deep Capture","Choose up to two controls and comma-separated values. Pink noise is reserved for validation. Full includes fixed internal sweeps up to 0 dBFS. The plan is checked before choosing a destination.",MessageBoxIconType::NoIcon,this);
             dialog->addComboBox("parameter",labels,"Parameter");
             dialog->getComboBoxComponent("parameter")->setSelectedItemIndex(0,dontSendNotification);
             dialog->addTextEditor("values","0,0.5,1","First control values");
@@ -1540,29 +1600,46 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             dialog->addTextEditor("seconds","2","Active duration (0.25-10 s)");
             dialog->addComboBox("analysis",StringArray{"Raw audio only","Core measurement suite (8 tests)","Comprehensive suite (24 tests)"},"Analysis profile");
             dialog->getComboBoxComponent("analysis")->setSelectedItemIndex(1,dontSendNotification);
+            auto summary=std::make_shared<Label>();
+            summary->setSize(500,55);
+            summary->setFont(Font(FontOptions(13.0f)));
+            summary->setJustificationType(Justification::centredLeft);
+            summary->setInterceptsMouseClicks(false,false);
+            dialog->addCustomComponent(summary.get());
             dialog->addButton("Choose folder",1,KeyPress(KeyPress::returnKey));
             dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
             auto safe=Component::SafePointer<MainView>(this);
+            auto refreshPlan=[safe,dialog,ids,summary]{
+                auto* self=safe.getComponent();if(!self)return;
+                try{
+                    auto plan=self->readDeepDialogPlan(*dialog,ids);
+                    auto& o=plan.parsed;auto settingLevels=o.pointCount()*o.levels.size();
+                    auto tests=settingLevels*(o.analysis=="full"?24:o.analysis=="core"?8:0);
+                    auto pairs=settingLevels*(o.training.size()+1);
+                    summary->setColour(Label::textColourId,accent);
+                    summary->setText(String(static_cast<int>(o.pointCount()))+" settings x "+String(static_cast<int>(o.levels.size()))+
+                        " levels = "+String(static_cast<int>(settingLevels))+" setting/level combinations\n"+
+                        String(static_cast<int>(pairs))+" audio pairs (including validation) | "+String(static_cast<int>(tests))+
+                        " planned analyses",dontSendNotification);
+                    dialog->getButton("Choose folder")->setEnabled(true);
+                }catch(const std::exception& e){
+                    summary->setColour(Label::textColourId,Colour(0xffffa88b));
+                    summary->setText(String::fromUTF8(e.what()),dontSendNotification);
+                    dialog->getButton("Choose folder")->setEnabled(false);
+                }
+            };
+            for(auto name:{"parameter","parameter2","analysis"})dialog->getComboBoxComponent(name)->onChange=refreshPlan;
+            for(auto name:{"values","values2","levels","training","seconds"})dialog->getTextEditor(name)->onTextChange=refreshPlan;
+            refreshPlan();
             uiTrace("DEEP DIALOG","opening configuration");
-            dialog->enterModalState(true,ModalCallbackFunction::create([safe,dialog,ids,key](int result){
+            dialog->enterModalState(true,ModalCallbackFunction::create([safe,dialog,ids,key,summary](int result){
                 auto* self=safe.getComponent();if(!self||self->busy||self->pluginKey()!=key)return;
                 self->uiTrace("DEEP DIALOG","configuration result="+String(result)+" | "+self->uiInputState());
                 if(result!=1){self->status.setText("Deep Capture cancelled",dontSendNotification);return;}
-                auto index=dialog->getComboBoxComponent("parameter")->getSelectedItemIndex();
-                if(index<0||index>=ids.size())return;
-                auto id=ids[index],values=id=="-"?String("-"):dialog->getTextEditorContents("values").trim();
-                auto second=dialog->getComboBoxComponent("parameter2")->getSelectedItemIndex();
-                if(second<0||second>=ids.size())return;
-                if(second>0&&(id=="-"||ids[second]==id)){
-                    self->status.setText("Choose two different controls, or disable the second control",dontSendNotification);return;
-                }
-                StringArray plan;
-                if(second>0){plan.add("--axis");plan.add(ids[second]);plan.add(dialog->getTextEditorContents("values2").trim());}
-                plan.add("--levels");plan.add(dialog->getTextEditorContents("levels").trim());
-                plan.add("--training");plan.add(dialog->getTextEditorContents("training").trim());
-                plan.add("--seconds");plan.add(dialog->getTextEditorContents("seconds").trim());
-                auto profile=dialog->getComboBoxComponent("analysis")->getSelectedItemIndex();
-                plan.add("--analysis");plan.add(profile==2?"full":profile==1?"core":"none");
+                DeepDialogPlan request;
+                try{request=self->readDeepDialogPlan(*dialog,ids);}
+                catch(const std::exception& e){self->status.setText("Deep Capture plan: "+String::fromUTF8(e.what()),dontSendNotification);return;}
+                auto id=request.id,values=request.values;auto plan=request.options;
                 StringArray command{self->clap()?"--deep-clap":"--deep-vst3",self->currentPath,String(self->types.getSelectedId()-1)};
                 command.addArray(self->settings());auto worker=self->tool();StringArray state;self->appendPluginSettings(state);
                 self->chooseDeepDatasetFolder("Choose parent folder for new dataset",[safe,key,command,worker,state,id,values,plan](File parent)mutable{
@@ -1573,7 +1650,10 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                         if(auto* v=safe.getComponent()){
                             bool ok=measured.code==0&&field(measured.output,"deep_end")=="1"&&folder.getChildFile("COMPLETE").existsAsFile();
                             v->log.setText(measured.output.substring(0,16384),false);
-                            v->status.setText(ok?"Deep Capture complete: "+field(measured.output,"deep_points")+" settings; "+field(measured.output,"deep_analysis_completed")+" analyses, "+field(measured.output,"deep_analysis_unavailable")+" unavailable":"Deep Capture failed - incomplete dataset; see Logs",dontSendNotification);
+                            auto lines=StringArray::fromLines(measured.output.trim());
+                            lines.removeEmptyStrings();
+                            auto reason=lines.isEmpty()?String("Worker exit code ")+String(measured.code):lines[lines.size()-1].trim().substring(0,180);
+                            v->status.setText(ok?"Deep Capture complete: "+field(measured.output,"deep_points")+" settings; "+field(measured.output,"deep_analysis_completed")+" analyses, "+field(measured.output,"deep_analysis_unavailable")+" unavailable":"Deep Capture failed: "+reason,dontSendNotification);
                             v->uiTrace("DEEP DIALOG","worker finished | "+v->uiInputState());
                             if(ok&&!v->workflowTest)folder.revealToUser();
                         }
@@ -2798,22 +2878,38 @@ public:
         }
         if((testPhase==18||testPhase==21)&&!busy){
             if(auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent())){
+                // A 9-point full plan must be blocked before showing the picker.
+                auto* axis=dialog->getComboBoxComponent("parameter");
+                if(axis->getNumItems()<2)return 1;
+                axis->setSelectedItemIndex(1,dontSendNotification);
+                dialog->getTextEditor("values")->setText("0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8",false);
+                dialog->getComboBoxComponent("analysis")->setSelectedItemIndex(2,dontSendNotification);
+                dialog->getComboBoxComponent("analysis")->onChange();
+                if(dialog->getButton("Choose folder")->isEnabled())return 1;
+                // Reduce to a valid one-point raw capture.
+                axis->setSelectedItemIndex(0,dontSendNotification);
                 dialog->getComboBoxComponent("analysis")->setSelectedItemIndex(0,dontSendNotification);
                 dialog->getTextEditor("seconds")->setText("0.25",false);
                 dialog->getTextEditor("training")->setText("sweep",false);
+                dialog->getComboBoxComponent("analysis")->onChange();
+                if(!dialog->getButton("Choose folder")->isEnabled())return 1;
                 testPhase=testPhase==18?19:22;dialog->exitModalState(1);return -1;
             }
         }
         if((testPhase==19||testPhase==22)&&deepChooser){
             if(auto* dialog=dynamic_cast<FileChooserDialogBox*>(Component::getCurrentlyModalComponent())){
-                bool accept=testPhase==22;testPhase=accept?23:20;dialog->exitModalState(accept?1:0);return -1;
+                bool accept=testPhase==22;
+                if(!deepChooser->browser->isSaveMode()||deepChooser->browser->getActionVerb()!="Use folder")return 1;
+                deepChooser->browser->setFileName(accept?"focus-test":"cancelled-test");
+                testPhase=accept?23:20;dialog->exitModalState(accept?1:0);return -1;
             }
         }
         if(testPhase==20&&deepUiReady()&&status.getText()=="Deep Capture cancelled"){
             testPhase=21;startDeepCapture();return -1;
         }
         if(testPhase==23&&deepUiReady()&&status.getText().startsWith("Deep Capture complete")){
-            return stateDirectory.getChildFile("OPA-deep-capture").getChildFile("COMPLETE").existsAsFile()?0:1;
+            return stateDirectory.getChildFile("focus-test").getChildFile("OPA-deep-capture").getChildFile("COMPLETE").existsAsFile()&&
+                !stateDirectory.getChildFile("cancelled-test").exists()?0:1;
         }
         if((testPhase==0||testPhase==14||testPhase==15)&&!busy&&!sessionRunning)return 1;
         return -1;

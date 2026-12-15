@@ -30,6 +30,19 @@ int main(){try{
     // Every preset must also parse at the supported extreme sample rates.
     for(double rate:{8000.,192000.}){auto spec=grid.settings;spec.spec.sampleRate=rate;spec.frequency=rate/3;auto tasks=opa::deepAnalysisPlan(spec,-18,"full");if(tasks.size()!=24)return 12;}
     if(!invalid({"--analysis","bogus"})||!invalid({"--axis","1","0,1,2","--analysis","full"}))return 13;
+    // Regression for the reported five-position stereo Focus capture and the
+    // rejected 5 x 5 full grid. The UI uses this same worker parser.
+    auto oneAxis=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","1","0,0.3,0.5,0.7,1","--levels","-18","--training","sweep,multitone","--seconds","2","--analysis","full"});
+    if(oneAxis.pointCount()!=5||oneAxis.levels.size()!=1||oneAxis.training.size()+1!=3||oneAxis.analysis!="full")return 31;
+    std::vector<std::string> focusGrid={"48000","512","65536","-18","1000","dataset","1","0,0.3,0.5,0.7,1","--axis","2","0,0.3,0.5,0.7,1","--levels","-18","--analysis","full"};
+    bool rejectedWithCount=false;
+    try{opa::parseDeepOptions(focusGrid);}catch(const std::invalid_argument& e){
+        auto what=std::string(e.what());
+        rejectedWithCount=what.find("25 setting/level combinations")!=std::string::npos&&what.find("limit of 8")!=std::string::npos;
+    }
+    if(!rejectedWithCount)return 32;
+    focusGrid.back()="core";auto coreGrid=opa::parseDeepOptions(focusGrid);
+    if(coreGrid.pointCount()!=25||coreGrid.levels.size()!=1||coreGrid.analysis!="core")return 33;
     auto replay=opa::replayDeepInput(g,s,r.input);
     if(replay.samples!=r.output.samples||replay.right!=r.output.right)return 14;
     auto metrics=opa::deepError(r.output.samples,replay.samples);
