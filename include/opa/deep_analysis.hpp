@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "opa/probe_measurement.hpp"
+#include "opa/measurement_csv.hpp"
+#include "opa/null_test.hpp"
+#include <bit>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <locale>
+#include <sstream>
+#include <cstdint>
+namespace opa {
+struct DeepAnalysisTask{
+    std::string id,marker;
+    ProbeSettings settings;
+    bool linear=false,stereoOnly=false;
+    std::string options;
+};
+inline std::string deepDecimal(double v){
+    std::ostringstream s;s.imbue(std::locale::classic());s<<std::setprecision(17)<<v;return s.str();
+}
+inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,double db,const std::string& profile){
+    if(profile=="none")return {};
+    if(profile!="core"&&profile!="full")throw std::invalid_argument("Unknown analysis profile");
+    // Explicit preset resolution, not dependent on the currently displayed tab.
+    auto n=std::clamp<std::size_t>(std::bit_floor(base.fftSize),16384,65536);
+    auto rate=base.spec.sampleRate;
+    auto hi=deepDecimal(std::min(20000.,rate*.4));
+    auto harmonicHi=deepDecimal(std::min(10000.,rate*.2));
+    auto tone=deepDecimal(std::clamp(base.frequency,20.,rate/8.));
+    auto imdHi=deepDecimal(std::min(7000.,rate*.35));
+    std::vector<DeepAnalysisTask> jobs;
+    auto add=[&](std::string id,std::string marker,std::vector<std::string> mode={},bool linear=false,bool stereo=false){
+        std::vector<std::string> args{deepDecimal(rate),std::to_string(base.spec.blockSize),std::to_string(n),deepDecimal(db),tone};
+        args.insert(args.end(),mode.begin(),mode.end());
+        std::string opts;for(auto& a:args){if(!opts.empty())opts+=' ';opts+=a;}
+        jobs.push_back({std::move(id),std::move(marker),parseSettings(args),linear,stereo,std::move(opts)});
+    };
+    add("linear","response_end",{},true);
+    add("harmonic","tone_end");
+    add("stereo","stereo_end",{"stereo"},false,true);
+    add("imd","imd_end",{"imd","60",imdHi,"4"});
+    add("hammerstein","hammerstein_end",{"hammerstein"});
+    add("dynamics-step","dynamic_capture_end",{"dynamics-step","-36","-6","0.25","0.5","1","0"});
+    add("noise-silent","noise_end",{"noise","0","8","0","0.25"});
+    add("reverb","reverb_end",{"reverb","1","0","0.25"});
+    if(profile=="full"){
+        add("linear-broadband","response_end",{"broadband"},true);
+        add("stereo-broadband","stereo_end",{"stereo-broadband"},false,true);
+        add("aliasing","alias_end",{"aliasing"});
+        add("scope","scope_end",{"scope","0","4","0"});
+        add("level-sweep","sweep_end",{"sweep"});
+        add("frequency-sweep","frequency_sweep_end",{"frequency-sweep","100",harmonicHi,"3","0"});
+        add("distortion-map","distortion_map_end",{"distortion-map","100",harmonicHi,"2","-60","0","20","0"});
+        add("imd-level","imd_end",{"imd-sweep","60",imdHi,"4","0","250","2000","2","10","20"});
+        add("imd-frequency","imd_end",{"imd-frequency-sweep","60",imdHi,"4","2","250","2000","2","10","20"});
+        add("imd-map","imd_end",{"imd-map","60",imdHi,"4","2","250","2000","2","10","20"});
+        add("imd-pair-map","imd_end",{"imd-pair-map","0","0","4","4","250","2000","2","10","20"});
+        add("dynamics-ramp","dynamic_capture_end",{"dynamics-ramp","-60","0","0.25","1","1","0"});
+        add("noise-driven","noise_end",{"noise","1","8","0","0.25"});
+        add("noise-level","noise_end",{"noise","2","4","0","0.25"});
+        add("spectrogram","spectrogram_end",{"spectrogram","20",hi,"1","1024","2","0","1"});
+        add("reverb-stereo","reverb_end",{"reverb","1","6","0.25"},false,true);
+    }
+    return jobs;
+}
+inline constexpr std::uint64_t deepAnalysisBudget=512ull*1024*1024;
+inline void deepAnalysisWrite(const std::filesystem::path& file,const std::string& contents,std::uint64_t& used){
+    if(contents.size()>deepAnalysisBudget-used)throw std::runtime_error("512 MiB analysis export budget reached");
+    if(std::filesystem::space(file.parent_path()).available<contents.size()+1024*1024)throw std::runtime_error("Insufficient free space for analysis");
+    std::ofstream out(file,std::ios::binary|std::ios::trunc);
+    out.write(contents.data(),static_cast<std::streamsize>(contents.size()));out.close();
+    if(!out)throw std::runtime_error("Cannot write analysis result");
+    used+=contents.size();
+}
+inline bool deepHasMarker(const std::string& text,const std::string& marker){
+    std::istringstream in(text);std::string line;while(std::getline(in,line))if(line==marker+"=1")return true;return false;
+}
+// Use the original measurement engine. Only expected domain unavailability
+// is skipped; unexpected processing or I/O failures abort the dataset.
+inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used){
+    if(job.stereoOnly&&!p.supportsStereo())return "not_applicable_mono";
+    if(!std::filesystem::create_directory(dir))throw std::runtime_error("Cannot create analysis folder");
+    std::ostringstream out;out.imbue(std::locale::classic());
+    try{
+        // Preserve exact float32 impulse chunks and spectrogram cells in the
+        // source record, in addition to decoded CSV exports.
+        emitMeasurement(p,job.linear,job.settings,out);
+    }catch(const ImdUnavailable& e){
+        deepAnalysisWrite(dir/"unavailable.txt",e.what(),used);return "unavailable_imd";
+    }
+    auto raw=out.str();
+    if(!deepHasMarker(raw,job.marker))throw std::runtime_error("Incomplete analysis: "+job.id);
+    deepAnalysisWrite(dir/"measurement.txt",raw,used);
+    std::map<std::string,std::string> metadata{{"analysis_id",job.id},{"arguments",job.options},{"linear",job.linear?"1":"0"},{"sample_rate",deepDecimal(job.settings.spec.sampleRate)},{"block_size",std::to_string(job.settings.spec.blockSize)},{"fft_size",std::to_string(job.settings.fftSize)},{"input_peak_dbfs",deepDecimal(20*std::log10(job.settings.peak))}};
+    for(auto& table:measurementTables(raw,metadata))deepAnalysisWrite(dir/(table.id+".csv"),table.csv,used);
+    if(job.settings.spectrogram){
+        auto spec=parseSpectrogram(raw);std::ostringstream csv;writeSpectrogramCsv(spec,csv);
+        deepAnalysisWrite(dir/"spectrogram.csv",csv.str(),used);
+    }
+    if(job.settings.reverb){
+        auto count=static_cast<std::size_t>(std::llround(job.settings.reverbDuration*job.settings.spec.sampleRate));
+        int channels=job.settings.reverbChannel==6?4:1;
+        // Store unnormalized measured amplitude, not convolution-normalized IR.
+        for(int c=0;c<channels;++c){
+            auto data=decodeReverbRaw(raw,count,c);std::vector<double> samples(data.begin(),data.end());
+            auto bytes=56ull+4ull*count;
+            if(bytes>deepAnalysisBudget-used||std::filesystem::space(dir).available<bytes+1024*1024)throw std::runtime_error("Analysis IR export exceeds budget or disk space");
+            writeFloatWav(dir/("ir-path-"+std::to_string(c)+".wav"),static_cast<unsigned>(job.settings.spec.sampleRate),samples);
+            used+=bytes;
+        }
+    }
+    return "complete";
+}
+}

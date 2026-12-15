@@ -3,6 +3,7 @@
 #include "opa/null_test.hpp"
 #include "opa/probe_measurement.hpp"
 #include "opa/measurement_csv.hpp"
+#include "opa/deep_analysis.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -26,6 +27,7 @@ struct DeepOptions{
     std::vector<double> secondValues{0},levels;
     std::vector<std::string> training{"sweep","multitone"};
     double seconds=2;
+    std::string analysis="none";
     std::size_t pointCount()const{return values.size()*secondValues.size();}
     std::vector<std::pair<unsigned,double>> controls(std::size_t point)const;
 };
@@ -79,7 +81,7 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     if(args.size()<8)throw std::invalid_argument("Expected rate block fft dBFS frequency output-directory parameter-id values");
     DeepOptions o;o.settings=parseSettings({args[0],args[1],args[2],args[3],args[4]});
     if(o.settings.spec.sampleRate>192000||o.settings.spec.sampleRate!=std::floor(o.settings.spec.sampleRate))throw std::invalid_argument("Deep Capture requires integer sample rate <=192 kHz");
-    bool axisSeen=false,levelsSeen=false,trainingSeen=false,secondsSeen=false;
+    bool axisSeen=false,levelsSeen=false,trainingSeen=false,secondsSeen=false,analysisSeen=false;
     o.folder=deepfs::u8path(args[5]);o.parameter=args[6];
     if(o.parameter=="-"){
         if(args[7]!="-")throw std::invalid_argument("Baseline requires '-' values");
@@ -117,6 +119,9 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
         }else if(flag=="--seconds"&&i<args.size()&&!secondsSeen){
             secondsSeen=true;o.seconds=deepNumber(args[i++]);
             if(o.seconds<.25||o.seconds>10)throw std::invalid_argument("Stimulus duration must be 0.25 to 10 seconds");
+        }else if(flag=="--analysis"&&i<args.size()&&!analysisSeen){
+            analysisSeen=true;o.analysis=args[i++];
+            if(o.analysis!="none"&&o.analysis!="core"&&o.analysis!="full")throw std::invalid_argument("Analysis profile must be none, core or full");
         }else throw std::invalid_argument("Invalid Deep Capture option");
     }
     if(o.folder.empty()||o.values.empty())throw std::invalid_argument("Missing capture destination or values");
@@ -124,6 +129,11 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     if(o.levels.empty())o.levels.push_back(20*std::log10(o.settings.peak));
     if(o.pointCount()>32||o.pointCount()*o.levels.size()*(o.training.size()+1)>192)
         throw std::invalid_argument("Plan exceeds 32 parameter combinations or 192 audio pairs");
+    auto pointLevels=o.pointCount()*o.levels.size();
+    if((o.analysis=="core"&&pointLevels>32)||(o.analysis=="full"&&pointLevels>8))
+        throw std::invalid_argument("Analysis profile exceeds 32 core or 8 full point/level combinations");
+    // Preflight all measurement settings before creating a dataset.
+    for(auto db:o.levels)deepAnalysisPlan(o.settings,db,o.analysis);
     // Conservative nominal stereo estimate; actual latency is checked before every write.
     auto nominal=std::ceil(o.settings.spec.sampleRate*(o.seconds+1.25))+o.settings.spec.blockSize;
     if(nominal*16*o.pointCount()*o.levels.size()*(o.training.size()+1)>deepAudioBudget)
@@ -168,16 +178,20 @@ class DeepDataset{
     DeepOptions o_;
     std::ostringstream rows_;
     std::size_t points_=0;
-    std::uint64_t audioBytes_=0;
+    std::uint64_t audioBytes_=0,analysisBytes_=0;
+    std::ostringstream analysisRows_;
+    std::size_t analysisCompleted_=0,analysisUnavailable_=0;
 public:
     DeepDataset(const DeepOptions& o,const std::string& format,const std::string& path,unsigned index,const std::string& name,const std::string& version,const std::string& identifier):o_(o){
         if(!deepfs::create_directory(o.folder))throw std::runtime_error("Dataset directory already exists or cannot be created");
         std::ostringstream m;m.imbue(std::locale::classic());
-        m<<"field,value\nschema_version,2\napplication_version,"<<csvCell(version)<<"\ntarget_format,"<<csvCell(format)
+        m<<"field,value\nschema_version,3\napplication_version,"<<csvCell(version)<<"\ntarget_format,"<<csvCell(format)
          <<"\nplugin_path,"<<csvCell(path)<<"\nplugin_index,"<<index<<"\nplugin_name,"<<csvCell(name)
          <<"\nplugin_identifier,"<<csvCell(identifier)<<"\nparameter_id,"<<csvCell(o.parameter)
          <<"\nparameter_units,"<<(format=="VST3"?"normalized":"native")<<"\nsecond_parameter_id,"<<csvCell(o.secondParameter)<<"\nexpected_points,"<<o.pointCount()
          <<"\nexpected_audio_pairs,"<<o.pointCount()*o.levels.size()*(o.training.size()+1)
+         <<"\nanalysis_profile,"<<o.analysis<<"\nanalysis_tasks_per_level,"<<deepAnalysisPlan(o.settings,o.levels.front(),o.analysis).size()
+         <<"\nanalysis_sweep_policy,full_profile_internal_sweeps_minus60_to_0_dbfs_and_dynamics_fixed_ranges"
          <<"\nstate_source,"<<(o.state.empty()?(o.overrides.empty()?"defaults":"defaults_with_overrides"):"saved_state")
          <<"\nsample_rate,"<<o.settings.spec.sampleRate<<"\nblock_size,"<<o.settings.spec.blockSize
          <<"\nrequested_peak,"<<std::setprecision(17)<<o.settings.peak
@@ -197,6 +211,8 @@ public:
         rows_.imbue(std::locale::classic());rows_<<std::setprecision(17);
         rows_<<"point,parameter_value,role,stimulus,input_wav,output_wav,channels,frames,preroll_frames,active_frames,latency_frames,state_file,parameter_file,second_parameter_value,input_dbfs,level_index\n";
         deepWrite(o.folder/"captures.csv",rows_.str());
+        analysisRows_<<"point,level_index,input_dbfs,analysis_id,status,relative_directory,arguments\n";
+        deepWrite(o.folder/"analyses.csv",analysisRows_.str());
     }
     deepfs::path beginPoint(){
         auto dir=o_.folder/("point-"+std::to_string(points_+1));
@@ -227,12 +243,30 @@ public:
             if(actual.size()>1)rows_<<actual[1];
             rows_<<','<<o_.levels[level]<<','<<level+1<<'\n';
         }
+        if(o_.analysis!="none"){
+            auto root=dir/"analyses";
+            if(!deepfs::create_directory(root))throw std::runtime_error("Cannot create analysis root");
+            for(std::size_t level=0;level<o_.levels.size();++level){
+                auto levelName="level-"+std::to_string(level+1);
+                auto sub=root/levelName;
+                if(!deepfs::create_directory(sub))throw std::runtime_error("Cannot create analysis level");
+                for(auto& job:deepAnalysisPlan(o_.settings,o_.levels[level],o_.analysis)){
+                    if(verify)verify();
+                    auto status=exportDeepAnalysis(p,job,sub/job.id,analysisBytes_);
+                    if(verify)verify();
+                    if(status=="complete")++analysisCompleted_;else ++analysisUnavailable_;
+                    analysisRows_<<points_+1<<','<<level+1<<','<<deepDecimal(o_.levels[level])<<','<<job.id<<','<<status<<','
+                        <<(status=="not_applicable_mono"?"":prefix+"analyses/"+levelName+"/"+job.id)<<','<<csvCell(job.options)<<'\n';
+                    deepWrite(o_.folder/"analyses.csv",analysisRows_.str());
+                }
+            }
+        }
         ++points_;deepWrite(o_.folder/"captures.csv",rows_.str());std::cout<<"deep_point="<<points_<<'\n';
     }
     void finish(){
         if(points_!=o_.pointCount())throw std::runtime_error("Incomplete dataset");
-        deepWrite(o_.folder/"COMPLETE","OPA behavioural dataset schema 2\n");
-        std::cout<<"deep_points="<<points_<<"\ndeep_end=1\n";
+        deepWrite(o_.folder/"COMPLETE","OPA behavioural dataset schema 3\n");
+        std::cout<<"deep_points="<<points_<<"\ndeep_analysis_completed="<<analysisCompleted_<<"\ndeep_analysis_unavailable="<<analysisUnavailable_<<"\ndeep_end=1\n";
     }
 };
 }
