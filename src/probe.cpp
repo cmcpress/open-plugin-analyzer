@@ -3,6 +3,7 @@
 #include "opa/probe_measurement.hpp"
 #include "opa/editor_session.hpp"
 #include "opa/null_test.hpp"
+#include "opa/deep_capture.hpp"
 #ifdef OPA_MIXED_CHAIN
 #include "opa/clap_chain.hpp"
 #endif
@@ -428,7 +429,7 @@ int main(int argc,char** argv)
                 else opa::emitMeasurement(chain,true,settings);
             });return 0;
         }
-        if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3"||mode=="--edit-vst3"||mode=="--edit-vst3-smoke"||mode=="--set-vst3-param"||mode=="--session-vst3")) {
+        if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3"||mode=="--edit-vst3"||mode=="--edit-vst3-smoke"||mode=="--set-vst3-param"||mode=="--session-vst3"||mode=="--params-vst3"||mode=="--deep-vst3")) {
             juce::ScopedJuceInitialiser_GUI gui;
             juce::AudioPluginFormatManager manager;
             auto* format=new juce::VST3PluginFormat();
@@ -443,6 +444,34 @@ int main(int argc,char** argv)
             }
             int index=a.size()>=3?std::stoi(a[2]):0;
             if(index<0||index>=types.size())throw std::runtime_error("Plugin index out of range");
+            if(mode=="--deep-vst3"){
+                auto o=opa::parseDeepOptions(std::vector<std::string>(a.begin()+3,a.end()));
+                if(!o.overrides.empty())throw std::invalid_argument("VST3 uses saved state");
+                opa::DeepDataset ds(o,"VST3",a[1],static_cast<unsigned>(index),types[index]->name.toStdString(),OPA_APP_VERSION,types[index]->createIdentifierString().toStdString());
+                for(double value:o.values){
+                    juce::String err;auto plugin=manager.createPluginInstance(*types[index],o.settings.spec.sampleRate,static_cast<int>(o.settings.spec.blockSize),err);
+                    if(!plugin)throw std::runtime_error(err.toStdString());
+                    Vst3Processor stage(std::move(plugin),o.state.empty()?juce::File{}:stateFile(opa::deepUtf8(o.state)));
+                    renderWithEditors({&stage},o.settings.spec,headless,showEditors,[&]{
+                        double actual=0;juce::AudioProcessorParameter* param=nullptr;
+                        if(o.parameter!="-"){
+                            auto id=opa::deepId(o.parameter);auto& ps=stage.instance().getParameters();
+                            if(id>=static_cast<unsigned>(ps.size())||value<0||value>1)throw std::invalid_argument("Invalid VST3 sweep parameter");
+                            param=ps[static_cast<int>(id)];if(!param->isAutomatable()||param->isMetaParameter())throw std::invalid_argument("Parameter is not automatable");
+                            param->beginChangeGesture();param->setValueNotifyingHost(static_cast<float>(value));param->endChangeGesture();stage.flushEditorChanges();
+                            actual=param->getValue();if(!std::isfinite(actual)||std::abs(actual-value)>1e-5)throw std::runtime_error("Parameter did not accept requested value");
+                        }
+                        auto dir=ds.beginPoint();auto snapshot=captureParameters(stage.instance());
+                        saveState(stage.instance(),stateFile(opa::deepUtf8(dir/"state.opa-state")),snapshot);
+                        std::ostringstream params;params.imbue(std::locale::classic());params<<std::setprecision(17)<<"id,name,value\n";
+                        for(auto& row:snapshot)params<<row.index<<','<<opa::csvCell(row.name.toStdString())<<','<<row.value<<'\n';
+                        opa::deepWrite(dir/"parameters.csv",params.str());
+                        ds.capturePoint(stage,dir,actual,"state.opa-state");
+                        if(param&&std::abs(param->getValue()-actual)>1e-5)throw std::runtime_error("Parameter changed during capture");
+                    });
+                }
+                ds.finish();return 0;
+            }
             bool sessionMode=mode=="--session-vst3";
             bool editing=mode=="--edit-vst3"||mode=="--edit-vst3-smoke",setting=mode=="--set-vst3-param";
             std::vector<std::string> options;
@@ -470,6 +499,12 @@ int main(int argc,char** argv)
                 if(!editing&&!setting&&!sessionMode&&!file.existsAsFile())throw std::runtime_error("Requested plugin state missing");
             }
             Vst3Processor p(std::move(instance),file);
+            if(mode=="--params-vst3"){
+                p.prepare(settings.spec);std::cout<<std::setprecision(17);
+                for(auto& row:captureParameters(p.instance()))
+                    std::cout<<"param="<<row.index<<'\t'<<0<<'\t'<<1<<'\t'<<row.value<<'\t'<<row.name.replaceCharacters("\r\n\t","   ").toStdString()<<'\n';
+                std::cout<<"params_end=1\n";return 0;
+            }
             if(sessionMode){
                 p.prepare(settings.spec);
                 opa::EditorSession session(std::filesystem::u8path(a[3]));

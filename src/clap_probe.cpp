@@ -3,6 +3,7 @@
 #include "opa/probe_measurement.hpp"
 #include "opa/editor_session.hpp"
 #include "opa/null_test.hpp"
+#include "opa/deep_capture.hpp"
 #include <map>
 #include <memory>
 #ifdef OPA_CLAP_GUI
@@ -247,6 +248,19 @@ public:
         }
         std::cout<<"params_end=1\n";
     }
+    double readParam(clap_id id)const{
+        auto* ext=params();double value=0;
+        if(!ext||!ext->get_value(plugin_,id,&value)||!std::isfinite(value))throw std::runtime_error("Cannot read parameter");return value;
+    }
+    void writeDeepParams(const fs::path& path)const{
+        std::ostringstream out;out.imbue(std::locale::classic());out<<std::setprecision(17)<<"id,name,value\n";
+        if(auto* ext=params())for(uint32_t i=0;i<ext->count(plugin_);++i){
+            clap_param_info_t info{};double value=0;
+            if(ext->get_info(plugin_,i,&info)&&!(info.flags&(CLAP_PARAM_IS_READONLY|CLAP_PARAM_IS_HIDDEN))&&ext->get_value(plugin_,info.id,&value)&&std::isfinite(value))
+                out<<info.id<<','<<opa::csvCell(info.name)<<','<<value<<'\n';
+        }
+        opa::deepWrite(path,out.str());
+    }
     void setParam(clap_id id,double value){
         auto* ext=params();
         if(!ext||active_)throw std::runtime_error("CLAP parameter editing requires inactive parameter extension");
@@ -442,7 +456,7 @@ int main(int argc,char** argv)
             if(capture){auto input=opa::readNullAudio(fs::path(argv[7]));opa::writeNullAudio(fs::path(argv[8]),opa::captureNull(chain,settings.spec,input));std::cout<<"capture_end=1\n";}
             else opa::emitMeasurement(chain,true,settings);return 0;
         }
-        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params"&&mode!="--session-clap"&&mode!="--save-clap-state")throw std::invalid_argument("Unknown mode");
+        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params"&&mode!="--session-clap"&&mode!="--save-clap-state"&&mode!="--deep-clap")throw std::invalid_argument("Unknown mode");
 #ifdef OPA_CLAP_GUI
         std::unique_ptr<juce::ScopedJuceInitialiser_GUI> guiInit;
         if(mode=="--session-clap")guiInit=std::make_unique<juce::ScopedJuceInitialiser_GUI>();
@@ -459,6 +473,24 @@ int main(int argc,char** argv)
         if(index>=count||(argc>=4&&consumed!=utf8(fs::path(argv[3])).size()))throw std::invalid_argument("Invalid plugin index");
         auto* desc=m.factory->get_plugin_descriptor(m.factory,static_cast<uint32_t>(index));
         if(!desc||!desc->id||!clap_version_is_compatible(desc->clap_version))throw std::runtime_error("Invalid descriptor");
+        if(mode=="--deep-clap"){
+            std::vector<std::string> args;for(int i=4;i<argc;++i)args.push_back(utf8(fs::path(argv[i])));
+            auto o=opa::parseDeepOptions(args);
+            opa::DeepDataset ds(o,"CLAP",utf8(fs::path(argv[2])),static_cast<unsigned>(index),desc->name?desc->name:"",OPA_APP_VERSION,desc->id);
+            for(double value:o.values){
+                ClapProcessor point(m,desc->id);
+                if(!o.state.empty())point.loadState(o.state);
+                for(auto& [id,v]:o.overrides)point.setParam(opa::deepId(id),v);
+                double actual=0;
+                if(o.parameter!="-"){point.setParam(opa::deepId(o.parameter),value);actual=point.readParam(opa::deepId(o.parameter));}
+                auto dir=ds.beginPoint();std::string state;
+                if(point.hasState()){state="state.opa-state";point.saveState(dir/state);}
+                point.writeDeepParams(dir/"parameters.csv");point.prepare(o.settings.spec);
+                auto check=[&]{if(o.parameter!="-"){auto v=point.readParam(opa::deepId(o.parameter));if(std::abs(v-actual)>1e-6*std::max(1.,std::abs(actual)))throw std::runtime_error("Parameter changed during capture");}};
+                check();ds.capturePoint(point,dir,actual,state);check();
+            }
+            ds.finish();return 0;
+        }
         ClapProcessor p(m,desc->id);
         std::vector<std::string> options;
         int firstOption=4;
