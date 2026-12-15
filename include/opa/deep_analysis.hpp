@@ -93,7 +93,7 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
     auto raw=out.str();
     if(!deepHasMarker(raw,job.marker))throw std::runtime_error("Incomplete analysis: "+job.id);
     deepAnalysisWrite(dir/"measurement.txt",raw,used);
-    std::map<std::string,std::string> metadata{{"analysis_id",job.id},{"arguments",job.options},{"linear",job.linear?"1":"0"},{"sample_rate",deepDecimal(job.settings.spec.sampleRate)},{"block_size",std::to_string(job.settings.spec.blockSize)},{"fft_size",std::to_string(job.settings.fftSize)},{"input_peak_dbfs",deepDecimal(20*std::log10(job.settings.peak))}};
+    std::map<std::string,std::string> metadata{{"analysis_id",job.id},{"arguments",job.options},{"linear",job.linear?"1":"0"},{"requested_sample_rate",deepDecimal(job.settings.spec.sampleRate)},{"requested_block_size",std::to_string(job.settings.spec.blockSize)},{"requested_fft_size",std::to_string(job.settings.fftSize)},{"requested_input_peak_dbfs",deepDecimal(20*std::log10(job.settings.peak))}};
     for(auto& table:measurementTables(raw,metadata))deepAnalysisWrite(dir/(table.id+".csv"),table.csv,used);
     if(job.settings.spectrogram){
         auto spec=parseSpectrogram(raw);std::ostringstream csv;writeSpectrogramCsv(spec,csv);

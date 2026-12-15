@@ -1386,7 +1386,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(cols.size()!=5||!cols[0].containsOnly("0123456789"))continue;
                 labels.add(cols[4]+" ["+cols[1]+" ... "+cols[2]+"] current "+cols[3]);ids.add(cols[0]);
             }
-            auto* dialog=new AlertWindow("Deep Capture","Choose up to two controls and their comma-separated values. Each combination is captured at every selected input level. Pink noise is reserved for validation. Limits: 32 settings, 192 audio pairs, 2 GiB raw audio.",MessageBoxIconType::NoIcon,this);
+            auto* dialog=new AlertWindow("Deep Capture","Choose up to two controls and their comma-separated values. Each combination is captured at every selected input level. Pink noise is reserved for validation. Raw: 32 settings, 192 audio pairs, 2 GiB. Analysis: 32 core or 8 full setting/level pairs; full includes fixed sweeps up to 0 dBFS.",MessageBoxIconType::NoIcon,this);
             dialog->addComboBox("parameter",labels,"Parameter");
             dialog->getComboBoxComponent("parameter")->setSelectedItemIndex(0,dontSendNotification);
             dialog->addTextEditor("values","0,0.5,1","First control values");
@@ -1397,6 +1397,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             dialog->addTextEditor("levels",String(level.getSelectedId()-101),"Input levels (dBFS, up to 4)");
             dialog->addTextEditor("training","sweep,multitone","Training: sweep, multitone, white, sine, impulse");
             dialog->addTextEditor("seconds","2","Active duration (0.25-10 s)");
+            dialog->addComboBox("analysis",StringArray{"Raw audio only","Core measurement suite (8 tests)","Comprehensive suite (23 tests)"},"Analysis profile");
+            dialog->getComboBoxComponent("analysis")->setSelectedItemIndex(1,dontSendNotification);
             dialog->addButton("Choose folder",1,KeyPress(KeyPress::returnKey));
             dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
             auto safe=Component::SafePointer<MainView>(this);
@@ -1415,6 +1417,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 plan.add("--levels");plan.add(dialog->getTextEditorContents("levels").trim());
                 plan.add("--training");plan.add(dialog->getTextEditorContents("training").trim());
                 plan.add("--seconds");plan.add(dialog->getTextEditorContents("seconds").trim());
+                auto profile=dialog->getComboBoxComponent("analysis")->getSelectedItemIndex();
+                plan.add("--analysis");plan.add(profile==2?"full":profile==1?"core":"none");
                 StringArray command{self->clap()?"--deep-clap":"--deep-vst3",self->currentPath,String(self->types.getSelectedId()-1)};
                 command.addArray(self->settings());auto worker=self->tool();StringArray state;self->appendPluginSettings(state);
                 self->exportChooser=std::make_unique<FileChooser>("Choose parent folder for new dataset",File::getSpecialLocation(File::userDocumentsDirectory),"*");
@@ -1427,7 +1431,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                         if(auto* v=safe.getComponent()){
                             bool ok=measured.code==0&&field(measured.output,"deep_end")=="1"&&folder.getChildFile("COMPLETE").existsAsFile();
                             v->log.setText(measured.output.substring(0,16384),false);
-                            v->status.setText(ok?"Deep Capture complete: "+field(measured.output,"deep_points")+" settings":"Deep Capture failed - incomplete dataset; see Logs",dontSendNotification);
+                            v->status.setText(ok?"Deep Capture complete: "+field(measured.output,"deep_points")+" settings; "+field(measured.output,"deep_analysis_completed")+" analyses, "+field(measured.output,"deep_analysis_unavailable")+" unavailable":"Deep Capture failed - incomplete dataset; see Logs",dontSendNotification);
                             if(ok)folder.revealToUser();
                         }
                     });
