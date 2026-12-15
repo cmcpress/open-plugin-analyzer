@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/deep_capture.hpp"
+#include "opa/deep_validation.hpp"
 int main(){try{
     opa::ProcessSpec s{48000,127};opa::ReferenceGain g(.5);g.prepare(s);
     auto r=opa::captureDeepPair(g,s,.25,opa::NullSignal::pink);
@@ -27,5 +28,11 @@ int main(){try{
     // Every preset must also parse at the supported extreme sample rates.
     for(double rate:{8000.,192000.}){auto spec=grid.settings;spec.spec.sampleRate=rate;spec.frequency=rate/3;auto tasks=opa::deepAnalysisPlan(spec,-18,"full");if(tasks.size()!=24)return 12;}
     if(!invalid({"--analysis","bogus"})||!invalid({"--axis","1","0,1,2","--analysis","full"}))return 13;
+    auto replay=opa::replayDeepInput(g,s,r.input);
+    if(replay.samples!=r.output.samples||replay.right!=r.output.right)return 14;
+    auto metrics=opa::deepError(r.output.samples,replay.samples);
+    if(!metrics.perfect||metrics.silent)return 15;
+    replay.samples[0]=.125;
+    if(opa::deepError(r.output.samples,replay.samples).peak!=.125)return 16;
     return 0;
 }catch(...){return 6;}}

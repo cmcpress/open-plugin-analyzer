@@ -4,6 +4,7 @@
 #include "opa/editor_session.hpp"
 #include "opa/null_test.hpp"
 #include "opa/deep_capture.hpp"
+#include "opa/deep_validation.hpp"
 #ifdef OPA_MIXED_CHAIN
 #include "opa/clap_chain.hpp"
 #endif
@@ -451,7 +452,7 @@ int main(int argc,char** argv)
                 else opa::emitMeasurement(chain,true,settings);
             });return 0;
         }
-        if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3"||mode=="--edit-vst3"||mode=="--edit-vst3-smoke"||mode=="--set-vst3-param"||mode=="--session-vst3"||mode=="--params-vst3"||mode=="--deep-vst3")) {
+        if(a.size()>=2&&(mode=="--scan"||mode=="--vst3"||mode=="--linear-vst3"||mode=="--edit-vst3"||mode=="--edit-vst3-smoke"||mode=="--set-vst3-param"||mode=="--session-vst3"||mode=="--params-vst3"||mode=="--deep-vst3"||mode=="--validate-vst3")) {
             juce::ScopedJuceInitialiser_GUI gui;
             juce::AudioPluginFormatManager manager;
             auto* format=new juce::VST3PluginFormat();
@@ -466,6 +467,20 @@ int main(int argc,char** argv)
             }
             int index=a.size()>=3?std::stoi(a[2]):0;
             if(index<0||index>=types.size())throw std::runtime_error("Plugin index out of range");
+            if(mode=="--validate-vst3"){
+                auto v=opa::parseDeepValidation(std::vector<std::string>(a.begin()+3,a.end()));
+                if(!v.options.overrides.empty())throw std::invalid_argument("VST3 uses saved state");
+                juce::String err;auto plugin=manager.createPluginInstance(*types[index],v.spec.sampleRate,static_cast<int>(v.spec.blockSize),err);
+                if(!plugin)throw std::runtime_error(err.toStdString());
+                Vst3Processor stage(std::move(plugin),v.options.state.empty()?juce::File{}:stateFile(opa::deepUtf8(v.options.state)));
+                stage.prepare(v.spec);
+                renderWithEditors({&stage},v.spec,headless,showEditors,[&]{
+                    opa::exportDeepValidation(stage,v,types[index]->createIdentifierString().toStdString(),OPA_APP_VERSION,[&]{
+                        auto snapshot=captureParameters(stage.instance());
+                        saveState(stage.instance(),stateFile(opa::deepUtf8(v.folder/"replica.opa-state")),snapshot);
+                    });
+                });return 0;
+            }
             if(mode=="--deep-vst3"){
                 auto o=opa::parseDeepOptions(std::vector<std::string>(a.begin()+3,a.end()));
                 if(!o.overrides.empty())throw std::invalid_argument("VST3 uses saved state");

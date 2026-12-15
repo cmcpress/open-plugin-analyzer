@@ -4,6 +4,7 @@
 #include "opa/editor_session.hpp"
 #include "opa/null_test.hpp"
 #include "opa/deep_capture.hpp"
+#include "opa/deep_validation.hpp"
 #include <map>
 #include <memory>
 #ifdef OPA_CLAP_GUI
@@ -456,7 +457,7 @@ int main(int argc,char** argv)
             if(capture){auto input=opa::readNullAudio(fs::path(argv[7]));opa::writeNullAudio(fs::path(argv[8]),opa::captureNull(chain,settings.spec,input));std::cout<<"capture_end=1\n";}
             else opa::emitMeasurement(chain,true,settings);return 0;
         }
-        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params"&&mode!="--session-clap"&&mode!="--save-clap-state"&&mode!="--deep-clap")throw std::invalid_argument("Unknown mode");
+        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params"&&mode!="--session-clap"&&mode!="--save-clap-state"&&mode!="--deep-clap"&&mode!="--validate-clap")throw std::invalid_argument("Unknown mode");
 #ifdef OPA_CLAP_GUI
         std::unique_ptr<juce::ScopedJuceInitialiser_GUI> guiInit;
         if(mode=="--session-clap")guiInit=std::make_unique<juce::ScopedJuceInitialiser_GUI>();
@@ -473,6 +474,17 @@ int main(int argc,char** argv)
         if(index>=count||(argc>=4&&consumed!=utf8(fs::path(argv[3])).size()))throw std::invalid_argument("Invalid plugin index");
         auto* desc=m.factory->get_plugin_descriptor(m.factory,static_cast<uint32_t>(index));
         if(!desc||!desc->id||!clap_version_is_compatible(desc->clap_version))throw std::runtime_error("Invalid descriptor");
+        if(mode=="--validate-clap"){
+            std::vector<std::string> args;for(int i=4;i<argc;++i)args.push_back(utf8(fs::path(argv[i])));
+            auto v=opa::parseDeepValidation(args);ClapProcessor point(m,desc->id);
+            if(!v.options.state.empty())point.loadState(v.options.state);
+            for(auto& [id,value]:v.options.overrides)point.setParam(opa::deepId(id),value);
+            point.prepare(v.spec);
+            opa::exportDeepValidation(point,v,desc->id,OPA_APP_VERSION,[&]{
+                if(point.hasState())point.saveState(v.folder/"replica.opa-state");
+                point.writeDeepParams(v.folder/"replica-parameters.csv");
+            });return 0;
+        }
         if(mode=="--deep-clap"){
             std::vector<std::string> args;for(int i=4;i<argc;++i)args.push_back(utf8(fs::path(argv[i])));
             auto o=opa::parseDeepOptions(args);
