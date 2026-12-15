@@ -648,6 +648,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     bool cancelRequested=false;
     String cancelReason;
     double closeRequestedAt=0,workerStartedAt=0;
+    int deepWorkerDeadlineMinutes=0,deepElapsedSeconds=-1;
     TextButton cancelWork{"Cancel"};
     bool busy=false;
     String currentPath;
@@ -1601,7 +1602,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             dialog->addComboBox("analysis",StringArray{"Raw audio only","Core measurement suite (8 tests)","Comprehensive suite (24 tests)"},"Analysis profile");
             dialog->getComboBoxComponent("analysis")->setSelectedItemIndex(1,dontSendNotification);
             auto summary=std::make_shared<Label>();
-            summary->setSize(500,55);
+            summary->setSize(500,72);
             summary->setFont(Font(FontOptions(13.0f)));
             summary->setJustificationType(Justification::centredLeft);
             summary->setInterceptsMouseClicks(false,false);
@@ -1620,7 +1621,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     summary->setText(String(static_cast<int>(o.pointCount()))+" settings x "+String(static_cast<int>(o.levels.size()))+
                         " levels = "+String(static_cast<int>(settingLevels))+" setting/level combinations\n"+
                         String(static_cast<int>(pairs))+" audio pairs (including validation) | "+String(static_cast<int>(tests))+
-                        " planned analyses",dontSendNotification);
+                        " planned analyses\nWorker time limit: "+String(opa::deepTimeoutMinutes(o))+" min (not an estimate)",dontSendNotification);
                     dialog->getButton("Choose folder")->setEnabled(true);
                 }catch(const std::exception& e){
                     summary->setColour(Label::textColourId,Colour(0xffffa88b));
@@ -1640,24 +1641,36 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 try{request=self->readDeepDialogPlan(*dialog,ids);}
                 catch(const std::exception& e){self->status.setText("Deep Capture plan: "+String::fromUTF8(e.what()),dontSendNotification);return;}
                 auto id=request.id,values=request.values;auto plan=request.options;
+                const auto timeoutMinutes=opa::deepTimeoutMinutes(request.parsed),expectedPoints=static_cast<int>(request.parsed.pointCount());
                 StringArray command{self->clap()?"--deep-clap":"--deep-vst3",self->currentPath,String(self->types.getSelectedId()-1)};
                 command.addArray(self->settings());auto worker=self->tool();StringArray state;self->appendPluginSettings(state);
-                self->chooseDeepDatasetFolder("Choose parent folder for new dataset",[safe,key,command,worker,state,id,values,plan](File parent)mutable{
+                self->chooseDeepDatasetFolder("Choose parent folder for new dataset",[safe,key,command,worker,state,id,values,plan,timeoutMinutes,expectedPoints](File parent)mutable{
                     auto* view=safe.getComponent();if(!view||view->busy||view->pluginKey()!=key||view->hardwareMode()||view->sessionRunning||view->chainTarget()||!parent.isDirectory())return;
                     auto folder=parent.getNonexistentChildFile("OPA-deep-capture","",false);
                     command.add(folder.getFullPathName());command.add(id);command.add(values);command.addArray(plan);command.addArray(state);
-                    view->launch("Deep Capture running - Cancel stops worker; incomplete datasets have no COMPLETE marker",supervised(worker,command,540000),545000,[safe,folder](Result measured){
+                    const auto timeoutMs=timeoutMinutes*60000;
+                    view->launch("Deep Capture running - "+String(timeoutMinutes)+" min time limit; Cancel to stop",supervised(worker,command,timeoutMs),timeoutMs+10000,[safe,folder,timeoutMinutes,expectedPoints](Result measured){
                         if(auto* v=safe.getComponent()){
                             bool ok=measured.code==0&&field(measured.output,"deep_end")=="1"&&folder.getChildFile("COMPLETE").existsAsFile();
                             v->log.setText(measured.output.substring(0,16384),false);
                             auto lines=StringArray::fromLines(measured.output.trim());
                             lines.removeEmptyStrings();
-                            auto reason=lines.isEmpty()?String("Worker exit code ")+String(measured.code):lines[lines.size()-1].trim().substring(0,180);
+                            auto reason="Worker exit "+String(measured.code)+(lines.isEmpty()?String{}:": "+lines[lines.size()-1].trim().substring(0,150));
+                            int completed=0;
+                            for(auto& line:lines)if(line.startsWith("deep_point=")){
+                                auto n=line.substring(11).trim();
+                                if(n.isNotEmpty()&&n.containsOnly("0123456789"))completed=std::max(completed,std::clamp(n.getIntValue(),0,expectedPoints));
+                            }
+                            if(measured.code==124)reason="timed out after "+String(timeoutMinutes)+" min; "+String(completed)+"/"+String(expectedPoints)+" settings finished; incomplete dataset";
+                            else if(measured.code==-1||measured.code==125)reason="could not launch or monitor worker; see Logs";
+                            else if(measured.code==126)reason="worker exited abnormally; see Logs";
+                            else if(measured.code==0&&!ok)reason="incomplete dataset (missing completion confirmation)";
                             v->status.setText(ok?"Deep Capture complete: "+field(measured.output,"deep_points")+" settings; "+field(measured.output,"deep_analysis_completed")+" analyses, "+field(measured.output,"deep_analysis_unavailable")+" unavailable":"Deep Capture failed: "+reason,dontSendNotification);
                             v->uiTrace("DEEP DIALOG","worker finished | "+v->uiInputState());
                             if(ok&&!v->workflowTest)folder.revealToUser();
                         }
                     });
+                    if(view->busy)view->deepWorkerDeadlineMinutes=timeoutMinutes;
                 });
             }),true);
         });
@@ -1790,7 +1803,16 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         diagnostic("IMD IDLE","Closed editor | measure="+String(measure.isEnabled()?1:0)+" tabs="+String(linearTab.isEnabled()?1:0)+" export="+String(exportCsv.isEnabled()?1:0)+" | "+status.getText());
     }
     void timerCallback()override{
-        if(!sessionRunning){pollOfflineImd();return;}
+        if(!sessionRunning){
+            if(busy&&!cancelRequested&&deepWorkerDeadlineMinutes>0){
+                auto elapsed=std::max(0,static_cast<int>((Time::getMillisecondCounterHiRes()-workerStartedAt)/1000.));
+                if(elapsed!=deepElapsedSeconds){
+                    deepElapsedSeconds=elapsed;
+                    status.setText("Deep Capture running - "+String(elapsed/60)+"m "+String(elapsed%60)+"s elapsed / "+String(deepWorkerDeadlineMinutes)+" min limit; Cancel to stop",dontSendNotification);
+                }
+            }
+            pollOfflineImd();return;
+        }
         auto now=Time::getMillisecondCounterHiRes();
         if(cancelRequested)return;
         if(softCancelAt>0&&now-softCancelAt>4000){softCancelAt=0;cancelActive("Measurement stop timed out");return;}
@@ -2402,6 +2424,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(worker.joinable())worker.join();
         if(stateDirectory.createDirectory().failed()){status.setText("Cannot create worker control directory",dontSendNotification);if(sessionRunning){sessionRunning=false;sessionReady=false;sessionPending=false;sessionClosing=false;stageEditing=false;liveChain=false;}setBusy(false);return;}
         workerStartedAt=Time::getMillisecondCounterHiRes();softCancelAt=0;
+        deepWorkerDeadlineMinutes=0;deepElapsedSeconds=-1;
         workerCancel=stateDirectory.getChildFile(Uuid().toString()+".cancel");cancelRequested=false;cancelReason.clear();closeRequestedAt=0;
         auto cancelFile=workerCancel;args.insert(2,"--cancel-file");args.insert(3,cancelFile.getFullPathName());
         setBusy(true);status.setText(label,dontSendNotification);log.clear();
@@ -2415,6 +2438,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(auto* self=safe.getComponent()){
                     self->diagnosticResult(label,r);auto cancelled=self->cancelRequested||r.code==130;auto reason=self->cancelReason;
                     self->busy=false;self->cancelRequested=false;self->softCancelAt=0;self->workerCancel=File{};
+                    self->deepWorkerDeadlineMinutes=0;self->deepElapsedSeconds=-1;
                     if(self->offlineImdDir!=File{}){self->finishOfflineImd(std::move(r),cancelled,reason);self->restoreLostForeground(wasForeground);return;}
                     // Session callbacks must clean up their mailbox/state; other cancelled operations must not chain new work.
                     if(!cancelled||self->sessionRunning){if(cancelled)r.code=130;done(std::move(r));}

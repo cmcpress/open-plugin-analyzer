@@ -11,7 +11,7 @@ int main(){try{
         if(r.output.samples[i]!=.5*r.input.samples[i]||r.output.right[i]!=.5*r.input.right[i])return 2;
     if(!std::all_of(r.input.samples.begin(),r.input.samples.begin()+r.preroll,[](double x){return x==0;}))return 3;
     auto o=opa::parseDeepOptions({"48000","127","4096","-18","1000","dataset","0","0, 0.5, 1"});
-    if(o.values.size()!=3||o.values[1]!=.5)return 4;
+    if(o.values.size()!=3||o.values[1]!=.5||opa::deepTimeoutMinutes(o)!=9)return 4;
     bool rejected=false;try{opa::parseDeepOptions({"48000","127","4096","-18","1000","dataset","0","0,0"});}catch(...){rejected=true;}
     if(!rejected)return 5;
     auto grid=opa::parseDeepOptions({"48000","127","4096","-18","1000","dataset","0","0.25,0.75","--axis","1","0,0.5","--levels","-24,-12","--training","sine,white","--seconds","0.25"});
@@ -33,7 +33,7 @@ int main(){try{
     // Regression for the reported five-position stereo Focus capture and the
     // rejected 5 x 5 full grid. The UI uses this same worker parser.
     auto oneAxis=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","1","0,0.3,0.5,0.7,1","--levels","-18","--training","sweep,multitone","--seconds","2","--analysis","full"});
-    if(oneAxis.pointCount()!=5||oneAxis.levels.size()!=1||oneAxis.training.size()+1!=3||oneAxis.analysis!="full")return 31;
+    if(oneAxis.pointCount()!=5||oneAxis.levels.size()!=1||oneAxis.training.size()+1!=3||oneAxis.analysis!="full"||opa::deepTimeoutMinutes(oneAxis)!=30)return 31;
     std::vector<std::string> focusGrid={"48000","512","65536","-18","1000","dataset","1","0,0.3,0.5,0.7,1","--axis","2","0,0.3,0.5,0.7,1","--levels","-18","--analysis","full"};
     bool rejectedWithCount=false;
     try{opa::parseDeepOptions(focusGrid);}catch(const std::invalid_argument& e){
@@ -42,7 +42,11 @@ int main(){try{
     }
     if(!rejectedWithCount)return 32;
     focusGrid.back()="core";auto coreGrid=opa::parseDeepOptions(focusGrid);
-    if(coreGrid.pointCount()!=25||coreGrid.levels.size()!=1||coreGrid.analysis!="core")return 33;
+    if(coreGrid.pointCount()!=25||coreGrid.levels.size()!=1||coreGrid.analysis!="core"||opa::deepTimeoutMinutes(coreGrid)!=55)return 33;
+    // Largest allowed analyzed grids must remain inside the supervisor's 75-minute cap.
+    auto maxFull=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","1","0,0.25,0.5,0.75","--levels","-18,-12","--analysis","full"});
+    auto maxCore=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","1","0,0.25,0.5,0.75","--axis","2","0,0.25,0.5,0.75","--levels","-18,-12","--analysis","core"});
+    if(opa::deepTimeoutMinutes(maxFull)!=45||opa::deepTimeoutMinutes(maxCore)!=69)return 34;
     auto replay=opa::replayDeepInput(g,s,r.input);
     if(replay.samples!=r.output.samples||replay.right!=r.output.right)return 14;
     auto metrics=opa::deepError(r.output.samples,replay.samples);

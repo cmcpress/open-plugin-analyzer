@@ -31,6 +31,12 @@ struct DeepOptions{
     std::size_t pointCount()const{return values.size()*secondValues.size();}
     std::vector<std::pair<unsigned,double>> controls(std::size_t point)const;
 };
+// Desktop wall-clock budget for a validated capture plan, not an ETA.
+// Analysis cost scales with setting/level combinations, not raw signal count.
+inline int deepTimeoutMinutes(const DeepOptions& o){
+    const auto combinations=static_cast<int>(o.pointCount()*o.levels.size());
+    return std::max(9,5+(o.analysis=="full"?5:o.analysis=="core"?2:0)*combinations);
+}
 inline double deepNumber(const std::string& t){
     std::size_t used=0;auto v=std::stod(t,&used);
     if(used!=t.size()||!std::isfinite(v))throw std::invalid_argument("Invalid capture parameter value");
@@ -264,7 +270,7 @@ public:
                 }
             }
         }
-        ++points_;deepWrite(o_.folder/"captures.csv",rows_.str());std::cout<<"deep_point="<<points_<<'\n';
+        ++points_;deepWrite(o_.folder/"captures.csv",rows_.str());std::cout<<"deep_point="<<points_<<std::endl;
     }
     void finish(){
         if(points_!=o_.pointCount())throw std::runtime_error("Incomplete dataset");
