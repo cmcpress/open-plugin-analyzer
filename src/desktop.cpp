@@ -509,7 +509,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     String hardwareArmedRoute;
     int savedPluginRate=48000,savedPluginBlock=512,savedPluginLevel=83,savedPluginMethod=3;
     bool hardwareMode()const{return hardwareTarget.getToggleState();}
-    bool hardwareTabSupported(int id)const{return id==1||id==2||id==3||id==4||id==5||id==8||id==9||id==11||id==12||(id==10&&hardwareWindow&&hardwareWindow->view().stereoEnabled());}
+    bool hardwareTabSupported(int id)const{return id==1||id==2||id==3||id==4||id==5||id==6||id==8||id==9||id==11||id==12||(id==10&&hardwareWindow&&hardwareWindow->view().stereoEnabled());}
     void disarmHardware(){hardwareArm.setToggleState(false,dontSendNotification);hardwareArmedRoute.clear();}
     std::unique_ptr<ValidationWindow> validationWindow;
     std::unique_ptr<opa::HardwareWindow> hardwareWindow;
@@ -1043,7 +1043,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             bool hwNull=analysis.getSelectedId()==8;
             measure.setButtonText(hwNull?(hardwareNullAReady?"Capture B":"Capture A"):"Measure hardware");measure.setEnabled(ready&&hardwareArm.getToggleState());
             if(hwNull){nullRepeat.setVisible(false);nullAlign.setEnabled(!b&&!hardwareNullAReady);nullMatch.setEnabled(!b&&!hardwareNullAReady);nullChannels.setEnabled(!b&&!hardwareNullAReady);nullSignal.setEnabled(!b&&!hardwareNullAReady);nullDuration.setEnabled(!b&&!hardwareNullAReady);nullImport.setEnabled(!b&&!hardwareNullAReady);level.setEnabled(!b&&!hardwareNullAReady);toneFrequency.setEnabled(!b&&!hardwareNullAReady);hardwareNullReset.setEnabled(!b&&(hardwareNullAReady||valid));}cancelWork.setEnabled(b&&hardwareWindow&&hardwareWindow->view().isRunning());
-            for(auto* tab:{&hammerTab,&perfTab})tab->setEnabled(false);stereoTab.setEnabled(!b&&hardwareWindow&&hardwareWindow->view().stereoEnabled());
+            hammerTab.setEnabled(!b);perfTab.setEnabled(false);stereoTab.setEnabled(!b&&hardwareWindow&&hardwareWindow->view().stereoEnabled());
             for(auto* control:std::initializer_list<Component*>{&list,&search,&types,&chainsButton,&reference,&inspect,&editPlugin,&closeEditor,&savePreset,&loadPreset,&resetSettings,&genericParams,&paramChoice,&paramValue,&applyParam,&rate,&block,&linearMethod,&driveMeters,&autoRefresh})control->setEnabled(false);
             hardwareRaw.setEnabled(!hwNull&&!b&&valid&&hardwareWindow&&hardwareWindow->view().hasRaw());hardwareRaw.setVisible(!hwNull);
         }
@@ -1701,7 +1701,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             int mode=analysis.getSelectedId();if(!hardwareTabSupported(mode))throw std::runtime_error("Hardware mode not yet supported");
             if(mode==4&&!extendedDynamics())throw std::runtime_error("Hardware Dynamics requires Continuous ramp or Configurable step");
             auto args=settings();auto s=view.spec();args.set(0,String(static_cast<int>(s.sampleRate)));args.set(1,String(static_cast<int>(s.blockSize)));
-            if(extendedScope())appendScope(args);if(mode==3)appendSweep(args);if(mode==4)appendDynamics(args);if(mode==5)args.add("aliasing");if(mode==9)appendImd(args);if(mode==10)args.add(stereoMethod.getSelectedId()==1?"stereo-broadband":"stereo");if(mode==11)appendNoise(args);if(mode==12)appendReverb(args);
+            if(extendedScope())appendScope(args);if(mode==3)appendSweep(args);if(mode==4)appendDynamics(args);if(mode==5)args.add("aliasing");if(mode==6)args.add("hammerstein");if(mode==9)appendImd(args);if(mode==10)args.add(stereoMethod.getSelectedId()==1?"stereo-broadband":"stereo");if(mode==11)appendNoise(args);if(mode==12)appendReverb(args);
             std::vector<std::string> opts;for(auto& arg:args)opts.push_back(arg.toStdString());auto settings=opa::parseSettings(opts);
             if(!view.stereoEnabled()&&(settings.stereo||settings.scopeChannel||settings.dynamicsChannel||settings.spectrogramChannel||settings.noiseChannel||settings.reverbChannel||settings.frequencyBasis||settings.mapChannel))throw std::runtime_error("Apply and calibrate a stereo route first");
             if(settings.fftSize>65536)throw std::runtime_error("Hardware FFT limit is 65536");
@@ -1711,7 +1711,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             view.startMeasurement(settings,mode==2,[safe=Component::SafePointer<MainView>(this),mode](bool ok,String output,String message){if(auto* self=safe.getComponent()){
                 self->setBusy(false);if(!ok){self->clearResult();self->status.setText(message,dontSendNotification);self->setBusy(false);return;}
                 Result r{0,std::move(output)};if(mode==2)self->handleResponse(std::move(r));else if(mode==3)self->handleSweep(std::move(r));else if(mode==4)self->handleDynamics(std::move(r));else if(mode==10)self->handleStereo(std::move(r));else if(mode>=6)self->handleAdvanced(std::move(r),mode);else self->handleMeasurement(std::move(r));
-                if(self->valid){self->status.setText(mode==2?"Hardware complete | left loopback-relative transfer":"Hardware complete | loopback delay removed; converter response retained",dontSendNotification);self->setSource("External hardware | "+self->hardwareWindow->view().route());self->log.setText(mode==2?"Left route loopback-relative magnitude and phase. Integer converter delay removed.":"Common DSP analysis of measured hardware return. Each return aligned by its own direct-loopback roundtrip delay; no converter gain/noise/distortion subtraction. Cross-path timing assumes equal send delays. Physical reset replaced by silence.",false);}self->setBusy(false);
+                if(self->valid){self->status.setText(mode==2?"Hardware complete | left loopback-relative transfer":"Hardware complete | loopback delay removed; converter response retained",dontSendNotification);self->setSource("External hardware | "+self->hardwareWindow->view().route());if(mode!=6)self->log.setText(mode==2?"Left route loopback-relative magnitude and phase. Integer converter delay removed.":"Common DSP analysis of measured hardware return. Each return aligned by its own direct-loopback roundtrip delay; no converter gain/noise/distortion subtraction. Cross-path timing assumes equal send delays. Physical reset replaced by silence.",false);}self->setBusy(false);
             }},[safe=Component::SafePointer<MainView>(this)](String progress){if(auto* self=safe.getComponent())self->status.setText(progress,dontSendNotification);});setBusy(busy);
         }catch(const std::exception& e){status.setText(String::fromUTF8(e.what()),dontSendNotification);setBusy(false);}
     }
@@ -1841,7 +1841,11 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         latency=field(r.output,"latency_samples")+" samples";frequency=formatHz(field(r.output,"sample_rate").getDoubleValue());
         if(hammer){
             gain=String(field(r.output,"validation_residual_ratio").getDoubleValue()*100,4)+" %";thd=thdn="N/A";
-            log.setText("Generalized Hammerstein model from signed impulse amplitudes; hold-out residual is an interpolation check, not proof of model validity. Orders 1-7.",false);
+            if(field(r.output,"hardware_hammerstein")=="1"){
+                measurementMeta["hammerstein_method"]="periodic broadband amplitude fit; left send/return only; full complex kernels for u=input/peak";
+                measurementMeta.erase("requested_tone_hz");
+                log.setText("Hardware Hammerstein: 16 training captures and independent holdout. AC prediction residual "+gain+"; worst period repeatability residual "+String(field(r.output,"hammerstein_worst_period_residual_ratio").getDoubleValue()*100,4)+" %. Converter response retained; high orders may be noise-limited. Export full complex kernels and settings CSV.",false);
+            }else log.setText("Generalized Hammerstein model from signed impulse amplitudes; hold-out residual is an interpolation check, not proof of model validity. Orders 1-7.",false);
         }else{
             gain=String(field(r.output,"mean_us").getDoubleValue(),2)+" us";
             thd=String(field(r.output,"p95_us").getDoubleValue(),2)+" us";

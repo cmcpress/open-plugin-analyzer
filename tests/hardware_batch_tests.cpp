@@ -42,5 +42,42 @@ int main(){try{
     auto mapped=runSynthetic(map);std::ostringstream expectedMap;opa::emitMeasurement(g,false,map,expectedMap);if(mapped!=expectedMap.str())return 18;
     auto ls=opa::parseSettings({"48000","127","4096","-18","1000","sweep"});auto levels=runSynthetic(ls);std::ostringstream expectedLevels;opa::emitMeasurement(g,false,ls,expectedLevels,nullptr,-12);if(levels!=expectedLevels.str()||levels.find("sweep=-10,")!=std::string::npos)return 19;
     auto imd=opa::parseSettings({"48000","127","4096","-18","1000","imd-sweep","250","7000","4","0","20","20000","3","30","10"});auto imdWire=runSynthetic(imd);if(imdWire.find("imd_end=1")==std::string::npos||imdWire.find("imd_max_level_dbfs=-20")==std::string::npos)return 20;
+    // Broadband hardware identification through the real segmented planner/replay.
+    auto hs=opa::parseSettings({"48000","127","1024","-12","1000","hammerstein"});
+    opa::HardwareSweepTask hammer(hs,false);
+    std::optional<opa::HardwareSweepResult> fitted;std::size_t points=0;
+    for(int i=0;i<10000&&!fitted;++i){
+        if(auto request=hammer.takeRequest()){
+            double previous=0;
+            for(auto& v:request->left){
+                auto x=v;
+                // Independent known polynomial with one delayed branch.
+                v=.5*x+.2*x*x+.3*previous*previous*previous+.001;
+                previous=x;
+            }
+            hammer.provide(std::move(*request));++points;
+        }
+        fitted=hammer.takeResult();if(!fitted)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if(!fitted||!fitted->ok||points!=17||hammer.total()!=17)return 21;
+    std::istringstream rows(fitted->output);std::string line;bool checked=false,validated=false;
+    std::size_t fullBins=0;
+    while(std::getline(rows,line)){
+        if(line.starts_with("validation_residual_ratio=")){validated=std::stod(line.substr(line.find('=')+1))<1e-6;}
+        if(line.starts_with("hardware_kernel_bin=")){
+            ++fullBins;std::istringstream cells(line.substr(line.find('=')+1));std::vector<double> v;std::string cell;
+            while(std::getline(cells,cell,','))v.push_back(std::stod(cell));
+            if(v.size()!=16)return 22;
+            if(v[0]==37){
+                const auto h3=.3*std::pow(hs.peak,3),phase=-2*std::numbers::pi*37./1024.;
+                if(std::abs(v[2]-.5*hs.peak)>1e-7||std::abs(v[3])>1e-7||
+                   std::abs(v[4]-.2*hs.peak*hs.peak)>1e-7||std::abs(v[5])>1e-7||
+                   std::abs(v[6]-h3*std::cos(phase))>1e-7||std::abs(v[7]-h3*std::sin(phase))>1e-7)return 23;
+                for(std::size_t j=8;j<v.size();++j)if(std::abs(v[j])>1e-7)return 24;
+                checked=true;
+            }
+        }
+    }
+    if(!validated||!checked||fullBins!=513)return 25;
     return 0;
 }catch(...){return 6;}}

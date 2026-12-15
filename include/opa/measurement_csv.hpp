@@ -37,6 +37,7 @@ inline std::vector<CsvTable> measurementTables(const std::string& raw,const std:
         {"stereo_point","Stereo transfer matrix",{"path_index","frequency_hz","magnitude_db","wrapped_phase_deg","unwrapped_phase_deg","real","imaginary","phase_valid"}},
         {"point","Frequency response",{"frequency_hz","magnitude_db","wrapped_phase_deg","unwrapped_phase_deg"}},
         {"kernel","Hammerstein orders 1-7",{"polynomial_order","frequency_hz","scaled_magnitude_db","phase_deg"}},
+        {"hardware_kernel_bin","Hardware Hammerstein full complex kernels",{"fft_bin","frequency_hz","h1_real","h1_imag","h2_real","h2_imag","h3_real","h3_imag","h4_real","h4_imag","h5_real","h5_imag","h6_real","h6_imag","h7_real","h7_imag"}},
         {"perf_block","Performance blocks",{"block_index","elapsed_us"}},
         {"alias","Alias candidates",{"harmonic_order","unfolded_frequency_hz","folded_frequency_hz","relative_dbc"}},
         {"distortion_map_cell","Frequency x level distortion map",{"input_peak_dbfs","channel","actual_frequency_hz","fundamental_gain_db","thd_ratio","thdn_ratio","thd_valid","carrier_valid","observable_harmonics"}},

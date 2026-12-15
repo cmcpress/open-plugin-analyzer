@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "opa/hardware_batch.hpp"
+#include "opa/hardware_hammerstein.hpp"
 #include "opa/probe_measurement.hpp"
 #include <atomic>
 #include <condition_variable>
@@ -11,8 +12,9 @@
 namespace opa {
 struct HardwareSweepRequest {std::vector<double> left,right;};
 struct HardwareSweepResult {bool ok=false;std::string output,error;};
-inline bool isHardwareSweep(const ProbeSettings& s){return s.sweep||s.frequencySweep||s.distortionMap||s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap||(s.noise&&s.noiseMode==2);}
+inline bool isHardwareSweep(const ProbeSettings& s){return s.hammerstein||s.sweep||s.frequencySweep||s.distortionMap||s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap||(s.noise&&s.noiseMode==2);}
 inline std::size_t hardwareSweepPoints(const ProbeSettings& s){
+    if(s.hammerstein)return hardwareHammersteinPoints;
     if(s.distortionMap&&(s.mapHigh>-12||s.mapLow>=s.mapHigh||s.mapStep<1||(s.mapHigh-s.mapLow)%s.mapStep))throw std::invalid_argument("Invalid hardware map grid or unsafe level");
     if(s.frequencySweep||s.distortionMap){auto n=harmonicFrequencyBins(s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions).size();return s.distortionMap?n*static_cast<std::size_t>((s.mapHigh-s.mapLow)/s.mapStep+1):n*(s.frequencyBasis?2:1);}
     if(s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap)return ImdSweepJob(s,-12).size();
@@ -53,7 +55,9 @@ public:
                     else{HardwareBatch replay(s.spec,left,captured.left);point(replay);replay.verify();}
                     check();
                 };
-                emitMeasurement(placeholder,false,s,out,&runner,-12);check();
+                if(s.hammerstein)emitHardwareHammerstein(placeholder,s.spec,s.peak,s.fftSize,out,runner);
+                else emitMeasurement(placeholder,false,s,out,&runner,-12);
+                check();
                 result.output=out.str();if(result.output.size()>32*1024*1024)throw std::runtime_error("Hardware sweep output exceeds display limit");result.ok=true;
             }catch(const std::exception& e){result.ok=false;result.output.clear();result.error=e.what();}
             {std::lock_guard lock(mutex_);result_=std::move(result);}

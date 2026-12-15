@@ -1,6 +1,6 @@
 # OpenPluginAnalyzer roadmap
 
-Goal: open-source plugin and hardware analysis, behavioural capture and independent DSP replication. Measurements must be mathematically validated and reproducible.
+Goal: open-source plugin and hardware analysis, behavioural capture and validation of independently developed replicas. Measurements must be mathematically validated and reproducible. Replica development, DSP code generation, neural training and VST creation are outside OPA's scope.
 
 ## Phase 1 — Measurement confidence
 - [x] Auto refresh opt-in (0.1.26).
@@ -17,8 +17,8 @@ Goal: open-source plugin and hardware analysis, behavioural capture and independ
 ## Phase 3 — Deep Capture
 Select plugin or hardware, sweep controls and excitation ranges, collect frequency/phase, nonlinear response, dynamics/memory, stereo, raw input/output and reproducibility metadata. Export structured, versioned datasets. Hardware controls can be manually stepped. Validate replicas using held-out stimuli and null/error metrics.
 
-## Phase 4 — Replica development
-EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neural Amp Modeler integration, independent DSP code generation and iterative fitting. Distinguish linear transfer measurement from nonlinear/time-varying identification.
+## Replica validation workflow (part of Deep Capture)
+Reuse the existing measurement tools for original-versus-replica comparisons. Add direct hardware-to-plugin comparison, repeatable identical stimuli, held-out captures and machine-readable discrepancy reports. Review the usefulness of Validation Lab after development; retain it as an internal measurement-regression tool.
 
 ## Plugindoctor parity additions
 - 0.1.31: 1D harmonic frequency sweep (CI pending).
@@ -57,3 +57,5 @@ EQ/filter fitting, saturation/waveshaper fitting, compressor identification, Neu
 - 0.1.47: hardware A/B and repeatability null testing (CI pending). Next bounded hardware sweeps and maps, then Deep Capture; physical tests deferred.
 
 - 0.1.48: hardware stepped sweeps, THD/IMD maps and noise-vs-level. Remaining Hammerstein hardware and Deep Capture.
+
+- 0.1.49: hardware-specific broadband Hammerstein kernel identification, independent holdout and full complex kernel export (CI and physical verification pending). Completes the planned Phase 2 measurement implementation; next Deep Capture, including replica validation workflow using existing measurements.
