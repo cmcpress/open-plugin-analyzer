@@ -452,6 +452,7 @@ int main(int argc,char** argv)
                     juce::String err;auto plugin=manager.createPluginInstance(*types[index],o.settings.spec.sampleRate,static_cast<int>(o.settings.spec.blockSize),err);
                     if(!plugin)throw std::runtime_error(err.toStdString());
                     Vst3Processor stage(std::move(plugin),o.state.empty()?juce::File{}:stateFile(opa::deepUtf8(o.state)));
+                    stage.prepare(o.settings.spec);
                     renderWithEditors({&stage},o.settings.spec,headless,showEditors,[&]{
                         double actual=0;juce::AudioProcessorParameter* param=nullptr;
                         if(o.parameter!="-"){

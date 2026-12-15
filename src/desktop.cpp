@@ -503,7 +503,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     static String stereoName(int id){const char* names[]={"Left (L -> L)","Right -> Left","Left -> Right","Right (R -> R)","Mid (M -> M)","Side -> Mid","Mid -> Side","Side (S -> S)"};return names[id];}
     std::array<std::vector<PlotPoint>,8> stereoPoints;
     TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"},openLogs{"Logs"};
-    TextButton hardwareButton{"Hardware settings"},validationButton{"Validation Lab"};
+    TextButton hardwareButton{"Hardware settings"},validationButton{"Validation Lab"},deepButton{"Deep Capture"};
     ToggleButton hardwareTarget{"External hardware"},hardwareArm{"Arm hardware"};
     TextButton hardwareRaw{"Export I/O WAVs"};
     String hardwareArmedRoute;
@@ -1005,7 +1005,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!chains[0].empty())measureChain(0,!chains[1].empty());else measureChain(1,false);
     }
     void setBusy(bool b) {
-        bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));showMeasureEditors.setEnabled(!b);validationButton.setEnabled(!b); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
+        bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));showMeasureEditors.setEnabled(!b);validationButton.setEnabled(!b);deepButton.setEnabled(!b&&!hardwareMode()&&!sessionRunning&&!chainTarget()&&types.getSelectedId()>0); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing&&!liveChain&&!sessionPending));search.setEnabled(!b||(libraryEditorReady()&&!sessionPending));types.setEnabled(!b&&types.getNumItems()>1);
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing&&!stageEditing));
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
@@ -1373,6 +1373,50 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto it=overrides.find(key);
             if(it!=overrides.end())for(auto& [id,value]:it->second){args.add("--param");args.add(id);args.add(value);}
         }
+    }
+    void startDeepCapture(){
+        if(busy||hardwareMode()||sessionRunning||chainTarget()||types.getSelectedId()<=0)return;
+        auto key=pluginKey();StringArray args{clap()?"--params":"--params-vst3",currentPath,String(types.getSelectedId()-1)};
+        if(!clap())args.addArray(settings());appendPluginSettings(args);
+        launch("Reading capture parameters...",supervised(tool(),args,30000),35000,[this,key](Result r){
+            if(r.code!=0||field(r.output,"params_end")!="1"){status.setText("Cannot discover parameters - see Logs",dontSendNotification);log.setText(r.output,false);return;}
+            StringArray labels,ids;labels.add("Current saved state (no sweep)");ids.add("-");
+            for(auto& line:StringArray::fromLines(r.output)){
+                if(!line.startsWith("param="))continue;auto cols=StringArray::fromTokens(line.substring(6),"\t","");
+                if(cols.size()!=5||!cols[0].containsOnly("0123456789"))continue;
+                labels.add(cols[4]+" ["+cols[1]+" ... "+cols[2]+"] current "+cols[3]);ids.add(cols[0]);
+            }
+            auto* dialog=new AlertWindow("Deep Capture","Choose one parameter or current state. Enter up to 16 comma-separated values in the displayed units. Uses current rate, block and input level. Each point captures two training signals and one validation signal.",MessageBoxIconType::NoIcon,this);
+            dialog->addComboBox("parameter",labels,"Parameter");
+            dialog->getComboBoxComponent("parameter")->setSelectedItemIndex(0,dontSendNotification);
+            dialog->addTextEditor("values","0,0.5,1","Values");
+            dialog->addButton("Choose folder",1,KeyPress(KeyPress::returnKey));
+            dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
+            auto safe=Component::SafePointer<MainView>(this);
+            dialog->enterModalState(true,ModalCallbackFunction::create([safe,dialog,ids,key](int result){
+                auto* self=safe.getComponent();if(result!=1||!self||self->busy||self->pluginKey()!=key)return;
+                auto index=dialog->getComboBoxComponent("parameter")->getSelectedItemIndex();
+                if(index<0||index>=ids.size())return;
+                auto id=ids[index],values=id=="-"?String("-"):dialog->getTextEditorContents("values").trim();
+                StringArray command{self->clap()?"--deep-clap":"--deep-vst3",self->currentPath,String(self->types.getSelectedId()-1)};
+                command.addArray(self->settings());auto worker=self->tool();StringArray state;self->appendPluginSettings(state);
+                self->exportChooser=std::make_unique<FileChooser>("Choose parent folder for new dataset",File::getSpecialLocation(File::userDocumentsDirectory),"*");
+                self->exportChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,[safe,key,command,worker,state,id,values](const FileChooser& fc)mutable{
+                    auto* view=safe.getComponent();if(!view||view->busy||view->pluginKey()!=key||view->hardwareMode()||view->sessionRunning)return;
+                    auto parent=fc.getResult();if(!parent.isDirectory())return;
+                    auto folder=parent.getNonexistentChildFile("OPA-deep-capture","",false);
+                    command.add(folder.getFullPathName());command.add(id);command.add(values);command.addArray(state);
+                    view->launch("Deep Capture running - Cancel stops worker; incomplete datasets have no COMPLETE marker",supervised(worker,command,540000),545000,[safe,folder](Result measured){
+                        if(auto* v=safe.getComponent()){
+                            bool ok=measured.code==0&&field(measured.output,"deep_end")=="1"&&folder.getChildFile("COMPLETE").existsAsFile();
+                            v->log.setText(measured.output.substring(0,16384),false);
+                            v->status.setText(ok?"Deep Capture complete: "+field(measured.output,"deep_points")+" settings":"Deep Capture failed - incomplete dataset; see Logs",dontSendNotification);
+                            if(ok)folder.revealToUser();
+                        }
+                    });
+                });
+            }),true);
+        });
     }
     void readParams(){
         clearParams();
@@ -2205,7 +2249,7 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&hardwareNullReset,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&cancelWork})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&hardwareNullReset,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&deepButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
@@ -2255,6 +2299,7 @@ public:
         stageChoice.setTextWhenNothingSelected("No stages");chainSummary.setColour(Label::textColourId,muted);
         chainChoice.onChange=[this]{invalidateChainResult();refreshChain();setBusy(busy);};stageChoice.onChange=[this]{refreshChain();};
         cancelWork.onClick=[this]{cancelMeasurement();};cancelWork.setEnabled(false);cancelWork.setTooltip("Stops the isolated worker. Unsaved editor changes may be lost.");
+        deepButton.setTooltip("Capture raw input/output WAVs for a saved plugin state or one parameter sweep; close editors first.");deepButton.onClick=[this]{startDeepCapture();};
         validationButton.setTooltip("Run mathematical reference checks. Close any plugin editor before running.");
         validationButton.onClick=[this]{
             if(busy)return;
@@ -2762,7 +2807,7 @@ public:
         heading.setBounds(left.removeFromTop(24));
         auto buttons=left.removeFromTop(32);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         search.setBounds(left.removeFromTop(32).reduced(2));
-        chainsButton.setBounds(left.removeFromTop(30).reduced(2));auto labs=left.removeFromTop(30);hardwareButton.setBounds(labs.removeFromLeft(labs.getWidth()/2).reduced(2));validationButton.setBounds(labs.reduced(2));hardwareTarget.setBounds(left.removeFromTop(28).reduced(2));
+        auto captureRow=left.removeFromTop(30);chainsButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/2).reduced(2));deepButton.setBounds(captureRow.reduced(2));auto labs=left.removeFromTop(30);hardwareButton.setBounds(labs.removeFromLeft(labs.getWidth()/2).reduced(2));validationButton.setBounds(labs.reduced(2));hardwareTarget.setBounds(left.removeFromTop(28).reduced(2));
         if(chainsOpen){
             chainSummary.setBounds(left.removeFromTop(22).reduced(2));
             auto select=left.removeFromTop(30);chainChoice.setBounds(select.removeFromLeft(95).reduced(2));addStage.setBounds(select.reduced(2));

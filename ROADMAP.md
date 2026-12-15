@@ -59,3 +59,5 @@ Reuse the existing measurement tools for original-versus-replica comparisons. Ad
 - 0.1.48: hardware stepped sweeps, THD/IMD maps and noise-vs-level. Remaining Hammerstein hardware and Deep Capture.
 
 - 0.1.49: hardware-specific broadband Hammerstein kernel identification, independent holdout and full complex kernel export (CI and physical verification pending). Completes the planned Phase 2 measurement implementation; next Deep Capture, including replica validation workflow using existing measurements.
+
+- 0.1.50: Deep Capture initial plugin dataset schema 1; raw float WAV pairs, two training and one held-out signal, saved state/parameter snapshots and explicit single-control sweeps (CI pending). Next configurable stimulus/level plans, multi-control sweeps, existing analysis-suite capture, hardware manual settings and replica comparison.
