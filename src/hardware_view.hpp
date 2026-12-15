@@ -3,6 +3,7 @@
 #include "opa/hardware_capture.hpp"
 #include "opa/hardware_batch.hpp"
 #include "opa/hardware_null.hpp"
+#include "opa/hardware_deep.hpp"
 #include "opa/hardware_sweep.hpp"
 #include "opa/probe_measurement.hpp"
 #include <functional>
@@ -283,6 +284,19 @@ public:
     }
     std::size_t calibrationDelay()const{return baseline?baseline->delay:0;}
     std::size_t rightCalibrationDelay()const{return baselineR?baselineR->delay:0;}
+    std::string deepCalibration()const{
+        if(!calibrated())throw std::runtime_error("Calibrated route required");
+        std::ostringstream out;out.imbue(std::locale::classic());out<<std::setprecision(17);
+        auto put=[&](const char* side,const HardwareCalibration& c){out<<side<<"_delay="<<c.delay<<'\n'<<side<<"_gain_db="<<c.gainDb<<'\n'<<side<<"_polarity="<<c.polarity<<'\n'<<side<<"_correlation="<<c.correlation<<'\n'<<side<<"_noise_dbfs="<<c.noiseDbfs<<'\n'<<side<<"_repeatability_db="<<c.repeatabilityDb<<'\n';};
+        out<<"route="<<route().toStdString()<<"\ncalibration_level_dbfs="<<baselineLevel<<'\n';put("left",*baseline);if(baselineR)put("right",*baselineR);
+        if(voltageReference)out<<"input_rms_to_dbu_offset="<<voltageReference->inputOffsetDbu()<<"\noutput_rms_to_dbu_offset="<<voltageReference->outputOffsetDbu()<<'\n';
+        return out.str();
+    }
+    HardwareDeepRaw deepRaw()const{
+        if(running||recorder.state.load()!=1||!calibrated()||captureRoute!=route())throw std::runtime_error("No complete hardware raw capture");
+        auto& s=recorder.stimulus;
+        return {{s.rate,0,s.samples,recorder.right},{s.rate,0,recorder.captured[0],recorder.captured[1]},s.payloadStart,s.payloadLength-static_cast<std::size_t>(s.rate/4)};
+    }
     void cancel(){if(sweepTask){sweepCancelled=true;sweepTask->cancel("Hardware sweep cancelled");}if(running)finish(true);}
     void startNullCapture(const NullAudio& input,std::function<void(bool,NullAudio,juce::String)> done){
         if(!canMeasure()){done(false,{},"Apply and calibrate hardware route first");return;}

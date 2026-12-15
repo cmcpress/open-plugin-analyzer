@@ -503,7 +503,10 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     static String stereoName(int id){const char* names[]={"Left (L -> L)","Right -> Left","Left -> Right","Right (R -> R)","Mid (M -> M)","Side -> Mid","Mid -> Side","Side (S -> S)"};return names[id];}
     std::array<std::vector<PlotPoint>,8> stereoPoints;
     TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"},openLogs{"Logs"};
-    TextButton hardwareButton{"Hardware settings"},validationButton{"Validation Lab"},deepButton{"Deep Capture"};
+    TextButton hardwareButton{"Hardware settings"},validationButton{"Validation Lab"},deepButton{"Deep Capture"},replicaButton{"Replica test"};
+    std::unique_ptr<opa::HardwareDeepDataset> hardwareDeep;
+    std::size_t hardwareDeepSignal=0,hardwareDeepAnalysis=0;
+    bool hardwareDeepClosing=false;
     ToggleButton hardwareTarget{"External hardware"},hardwareArm{"Arm hardware"};
     TextButton hardwareRaw{"Export I/O WAVs"};
     String hardwareArmedRoute;
@@ -1005,7 +1008,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!chains[0].empty())measureChain(0,!chains[1].empty());else measureChain(1,false);
     }
     void setBusy(bool b) {
-        bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));showMeasureEditors.setEnabled(!b);validationButton.setEnabled(!b);deepButton.setEnabled(!b&&!hardwareMode()&&!sessionRunning&&!chainTarget()&&types.getSelectedId()>0); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
+        bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));showMeasureEditors.setEnabled(!b);validationButton.setEnabled(!b);deepButton.setEnabled(!b&&!sessionRunning&&(hardwareMode()?(hardwareWindow&&!hardwareWindow->isVisible()&&hardwareWindow->view().canMeasure()&&hardwareArm.getToggleState()):(!chainTarget()&&types.getSelectedId()>0)));replicaButton.setEnabled(!b&&!hardwareMode()&&!sessionRunning&&!chainTarget()&&types.getSelectedId()>0); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing&&!liveChain&&!sessionPending));search.setEnabled(!b||(libraryEditorReady()&&!sessionPending));types.setEnabled(!b&&types.getNumItems()>1);
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing&&!stageEditing));
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
@@ -1374,6 +1377,118 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             if(it!=overrides.end())for(auto& [id,value]:it->second){args.add("--param");args.add(id);args.add(value);}
         }
     }
+    void startReplicaValidation(){
+        if(busy||hardwareMode()||sessionRunning||chainTarget()||types.getSelectedId()<=0)return;
+        auto key=pluginKey();auto safe=Component::SafePointer<MainView>(this);
+        exportChooser=std::make_unique<FileChooser>("Choose a captured -input.wav from a completed dataset",File::getSpecialLocation(File::userDocumentsDirectory),"*.wav");
+        exportChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe,key](const FileChooser& fc){
+            auto* self=safe.getComponent();if(!self||self->busy||self->pluginKey()!=key||self->hardwareMode()||self->sessionRunning)return;
+            auto input=fc.getResult();if(!input.existsAsFile())return;
+            auto folder=input.getParentDirectory().getNonexistentChildFile("replica-validation","",false);
+            StringArray args{self->clap()?"--validate-clap":"--validate-vst3",self->currentPath,String(self->types.getSelectedId()-1)};
+            args.addArray(self->settings());args.add(input.getFullPathName());args.add(folder.getFullPathName());self->appendPluginSettings(args);
+            self->launch("Replaying captured stimulus against selected replica...",supervised(self->tool(),args,120000),125000,[safe,folder](Result r){
+                if(auto* v=safe.getComponent()){
+                    bool ok=r.code==0&&field(r.output,"replica_end")=="1"&&folder.getChildFile("COMPLETE").existsAsFile();
+                    v->log.setText(r.output.substring(0,16384),false);
+                    v->status.setText(ok?"Replica comparison complete | worst aligned RMS error "+field(r.output,"replica_aligned_worst_rms"):"Replica comparison failed - see Logs",dontSendNotification);
+                    if(ok)folder.revealToUser();
+                }
+            });
+        });
+    }
+    void hardwareDeepFailed(String why){
+        hardwareDeep.reset();hardwareDeepSignal=hardwareDeepAnalysis=0;disarmHardware();setBusy(false);
+        status.setText("Hardware Deep Capture incomplete: "+why,dontSendNotification);
+    }
+    void advanceHardwareDeep(){
+        if(hardwareDeepClosing||!hardwareDeep||!hardwareWindow)return;
+        auto safe=Component::SafePointer<MainView>(this);
+        try{
+            auto& view=hardwareWindow->view();
+            if(!view.canMeasure()||!hardwareDeep->matches(view.spec(),view.route().toStdString(),view.deepCalibration(),view.stereoEnabled()))throw std::runtime_error("Hardware route or calibration changed");
+            auto next=[safe]{MessageManager::callAsync([safe]{if(auto* self=safe.getComponent())self->advanceHardwareDeep();});};
+            if(hardwareDeepSignal<3){
+                auto signal=hardwareDeep->stimulus(hardwareDeepSignal);
+                status.setText("Hardware Deep Capture setting "+String(static_cast<int>(hardwareDeep->completed()+1))+" | signal "+String(static_cast<int>(hardwareDeepSignal+1))+" / 3",dontSendNotification);
+                view.startNullCapture(signal,[safe,next](bool ok,opa::NullAudio,String msg){
+                    if(auto* self=safe.getComponent();self&&!self->hardwareDeepClosing){
+                        if(!ok){self->hardwareDeepFailed(msg);return;}
+                        try{self->hardwareDeep->append(self->hardwareWindow->view().deepRaw());++self->hardwareDeepSignal;next();}
+                        catch(const std::exception& e){self->hardwareDeepFailed(String::fromUTF8(e.what()));}
+                    }
+                });setBusy(busy);return;
+            }
+            auto plan=hardwareDeep->analysisPlan();
+            if(hardwareDeepAnalysis<plan.size()){
+                auto job=plan[hardwareDeepAnalysis];
+                if(job.stereoOnly&&!view.stereoEnabled()){
+                    hardwareDeep->appendAnalysis(job,{},false);++hardwareDeepAnalysis;next();return;
+                }
+                status.setText("Hardware Deep Capture analysis "+String(static_cast<int>(hardwareDeepAnalysis+1))+" / "+String(static_cast<int>(plan.size()))+" | "+String(job.id),dontSendNotification);
+                view.startMeasurement(job.settings,job.linear,[safe,next,job](bool ok,String wire,String msg){
+                    if(auto* self=safe.getComponent();self&&!self->hardwareDeepClosing){
+                        if(!ok){self->hardwareDeepFailed(msg);return;}
+                        try{self->hardwareDeep->appendAnalysis(job,wire.toStdString(),true);++self->hardwareDeepAnalysis;next();}
+                        catch(const std::exception& e){self->hardwareDeepFailed(String::fromUTF8(e.what()));}
+                    }
+                });setBusy(busy);return;
+            }
+            auto complete=hardwareDeep->finishPoint();auto folder=hardwareDeep->folder();auto count=hardwareDeep->completed(),total=hardwareDeep->total();
+            if(complete)hardwareDeep.reset();
+            disarmHardware();setBusy(false);
+            status.setText(complete?"Hardware Deep Capture complete":("Setting "+String(static_cast<int>(count))+" / "+String(static_cast<int>(total))+" saved. Adjust hardware, re-arm and click Deep Capture."),dontSendNotification);
+            if(complete)File(String::fromUTF8(opa::deepUtf8(folder).c_str())).revealToUser();
+        }catch(const std::exception& e){hardwareDeepFailed(String::fromUTF8(e.what()));}
+    }
+    void startHardwareDeep(){
+        if(busy||!hardwareWindow||hardwareWindow->isVisible()||!hardwareArm.getToggleState())return;
+        auto& view=hardwareWindow->view();if(!view.canMeasure()||hardwareArmedRoute!=view.route()){syncHardware();return;}
+        auto safe=Component::SafePointer<MainView>(this);bool existing=bool(hardwareDeep);
+        auto* dialog=new AlertWindow("Hardware Deep Capture",existing?"Enter the next actual knob/switch positions. No output until confirmed.":"Enter device identity and actual knob/switch positions. Fixed 2-second sweep, multitone and pink validation at the current level. Optional core analyses add real-time captures. Each manual point requires re-arming.",MessageBoxIconType::NoIcon,this);
+        if(!existing){
+            dialog->addTextEditor("device","","Hardware name");
+            dialog->addTextEditor("count","1","Number of manual settings (1-16)");
+            dialog->addComboBox("profile",StringArray{"Raw audio only","Raw + core hardware analyses"},"Profile");
+            dialog->getComboBoxComponent("profile")->setSelectedItemIndex(0,dontSendNotification);
+        }
+        dialog->addTextEditor("controls","","Control positions / switches / notes");
+        dialog->addButton(existing?"Capture setting":"Choose folder",1,KeyPress(KeyPress::returnKey));
+        dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
+        if(existing)dialog->addButton("Abandon dataset",2);
+        dialog->enterModalState(true,ModalCallbackFunction::create([safe,dialog,existing](int result){
+            auto* self=safe.getComponent();if(!self||self->busy)return;
+            if(result==2&&existing){self->hardwareDeepFailed("remaining settings abandoned");return;}if(result!=1)return;
+            auto controls=dialog->getTextEditorContents("controls").trim();
+            if(controls.isEmpty()){self->status.setText("Enter actual hardware control positions",dontSendNotification);return;}
+            auto start=[safe,controls]{
+                auto* v=safe.getComponent();if(!v||v->busy||!v->hardwareDeep||!v->hardwareWindow||!v->hardwareArm.getToggleState())return;
+                try{
+                    auto& hw=v->hardwareWindow->view();
+                    if(v->hardwareArmedRoute!=hw.route()||!v->hardwareDeep->matches(hw.spec(),hw.route().toStdString(),hw.deepCalibration(),hw.stereoEnabled()))throw std::runtime_error("Route/calibration changed");
+                    v->hardwareDeep->begin(controls.toStdString());v->hardwareDeepSignal=v->hardwareDeepAnalysis=0;
+                    v->clearResult();v->disarmHardware();v->setBusy(true);v->advanceHardwareDeep();
+                }catch(const std::exception& e){v->hardwareDeepFailed(String::fromUTF8(e.what()));}
+            };
+            if(existing){start();return;}
+            auto device=dialog->getTextEditorContents("device").trim(),countText=dialog->getTextEditorContents("count").trim();
+            bool core=dialog->getComboBoxComponent("profile")->getSelectedItemIndex()==1;
+            if(device.isEmpty()||countText.isEmpty()||!countText.containsOnly("0123456789")||countText.getIntValue()<1||countText.getIntValue()>16||(core&&countText.getIntValue()>4)){
+                self->status.setText("Enter device name and 1-16 raw or 1-4 core settings",dontSendNotification);return;
+            }
+            auto count=countText.getIntValue(),db=self->level.getSelectedId()-101;
+            self->exportChooser=std::make_unique<FileChooser>("Choose parent folder for hardware dataset",File::getSpecialLocation(File::userDocumentsDirectory),"*");
+            self->exportChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,[safe,device,count,core,db,start](const FileChooser& fc){
+                auto* v=safe.getComponent();if(!v||v->busy||!v->hardwareMode()||!v->hardwareWindow||!v->hardwareArm.getToggleState()||!fc.getResult().isDirectory())return;
+                try{
+                    auto& hw=v->hardwareWindow->view();if(!hw.canMeasure()||v->hardwareArmedRoute!=hw.route())throw std::runtime_error("Re-arm calibrated hardware");
+                    auto folder=fc.getResult().getNonexistentChildFile("OPA-hardware-deep","",false);
+                    v->hardwareDeep=std::make_unique<opa::HardwareDeepDataset>(std::filesystem::u8path(folder.getFullPathName().toStdString()),hw.spec(),hw.route().toStdString(),device.toStdString(),hw.deepCalibration(),hw.calibrationDelay(),hw.rightCalibrationDelay(),hw.stereoEnabled(),db,count,core,OPA_APP_VERSION);
+                    start();
+                }catch(const std::exception& e){v->hardwareDeepFailed(String::fromUTF8(e.what()));}
+            });
+        }),true);
+    }
     void startDeepCapture(){
         if(busy||hardwareMode()||sessionRunning||chainTarget()||types.getSelectedId()<=0)return;
         auto key=pluginKey();StringArray args{clap()?"--params":"--params-vst3",currentPath,String(types.getSelectedId()-1)};
@@ -1725,7 +1840,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(active){sweepKind.setSelectedId(3,dontSendNotification);if(dynamicsRun.getSelectedId()==1)dynamicsRun.setSelectedId(2,sendNotificationSync);if(dynamicHigh.getSelectedId()>89)dynamicHigh.setSelectedId(89,dontSendNotification);imdRun.setSelectedId(1,dontSendNotification);if(noiseMode.getSelectedId()==3)noiseMode.setSelectedId(1,sendNotificationSync);}
     }
     void changeHardwareTarget(){
-        if(busy)return;clearResult();plot.clearHold();disarmHardware();
+        if(busy)return;hardwareDeep.reset();clearResult();plot.clearHold();disarmHardware();
         if(hardwareMode()){
             savedPluginRate=rate.getSelectedId();savedPluginBlock=block.getSelectedId();savedPluginLevel=level.getSelectedId();savedPluginMethod=linearMethod.getSelectedId();chainsOpen=false;chainsButton.setToggleState(false,dontSendNotification);
             analysis.setSelectedId(2,dontSendNotification);linearMethod.setSelectedId(3,dontSendNotification);level.setSelectedId(65,dontSendNotification);restrictHardwareOptions(true);syncHardware();if(!hardwareWindow)showHardwareSettings();
@@ -2133,6 +2248,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         else status.setText(editorFailure.isEmpty()?"Measurement complete":"Measured without editor - "+editorFailure,dontSendNotification);repaint();
     }
     void cancelMeasurement(){
+        if(hardwareDeep&&busy&&hardwareWindow){if(hardwareWindow->view().isRunning())hardwareWindow->view().cancel();else hardwareDeepFailed("cancelled");return;}
         if(hardwareMode()&&hardwareWindow&&hardwareWindow->view().isRunning()){hardwareWindow->view().cancel();return;}
         if(liveChain&&chainEditorReady()){closeSession();return;}
         if(offlineImdDir!=File{}&&offlineImdFinalAt==0&&softCancelAt==0){
@@ -2270,7 +2386,7 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&hardwareNullReset,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&deepButton,&cancelWork})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&hardwareNullReset,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&deepButton,&replicaButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
@@ -2320,7 +2436,7 @@ public:
         stageChoice.setTextWhenNothingSelected("No stages");chainSummary.setColour(Label::textColourId,muted);
         chainChoice.onChange=[this]{invalidateChainResult();refreshChain();setBusy(busy);};stageChoice.onChange=[this]{refreshChain();};
         cancelWork.onClick=[this]{cancelMeasurement();};cancelWork.setEnabled(false);cancelWork.setTooltip("Stops the isolated worker. Unsaved editor changes may be lost.");
-        deepButton.setTooltip("Capture raw input/output WAVs for a saved state or a two-control grid; configure levels and stimuli. Close editors first.");deepButton.onClick=[this]{startDeepCapture();};
+        deepButton.setTooltip("Capture raw input/output WAVs for a saved state or a two-control grid; configure levels and stimuli. Close editors first.");deepButton.onClick=[this]{if(hardwareMode())startHardwareDeep();else startDeepCapture();};replicaButton.onClick=[this]{startReplicaValidation();};replicaButton.setTooltip("Replay a completed Deep Capture input into the selected replica plugin, using the saved sample rate and block size.");
         validationButton.setTooltip("Run mathematical reference checks. Close any plugin editor before running.");
         validationButton.onClick=[this]{
             if(busy)return;
@@ -2797,7 +2913,7 @@ public:
         else if(c==&list||(c&&list.isParentOf(c)))uiTrace("RELEASE","Plugin library");
     }
     ~MainView() override {
-        removeMouseListener(this);validationWindow.reset();hardwareWindow.reset();diagnostic("STOP","Application closing");stopTimer();if(busy&&workerCancel!=File{})workerCancel.replaceWithText("cancel\n");
+        removeMouseListener(this);hardwareDeepClosing=true;hardwareDeep.reset();validationWindow.reset();hardwareWindow.reset();diagnostic("STOP","Application closing");stopTimer();if(busy&&workerCancel!=File{})workerCancel.replaceWithText("cancel\n");
         presetChooser.reset();exportChooser.reset();chooser.reset();
         if(worker.joinable())worker.join();
         stateDirectory.deleteRecursively();
@@ -2828,7 +2944,7 @@ public:
         heading.setBounds(left.removeFromTop(24));
         auto buttons=left.removeFromTop(32);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         search.setBounds(left.removeFromTop(32).reduced(2));
-        auto captureRow=left.removeFromTop(30);chainsButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/2).reduced(2));deepButton.setBounds(captureRow.reduced(2));auto labs=left.removeFromTop(30);hardwareButton.setBounds(labs.removeFromLeft(labs.getWidth()/2).reduced(2));validationButton.setBounds(labs.reduced(2));hardwareTarget.setBounds(left.removeFromTop(28).reduced(2));
+        auto captureRow=left.removeFromTop(30);chainsButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/3).reduced(2));deepButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/2).reduced(2));replicaButton.setBounds(captureRow.reduced(2));auto labs=left.removeFromTop(30);hardwareButton.setBounds(labs.removeFromLeft(labs.getWidth()/2).reduced(2));validationButton.setBounds(labs.reduced(2));hardwareTarget.setBounds(left.removeFromTop(28).reduced(2));
         if(chainsOpen){
             chainSummary.setBounds(left.removeFromTop(22).reduced(2));
             auto select=left.removeFromTop(30);chainChoice.setBounds(select.removeFromLeft(95).reduced(2));addStage.setBounds(select.reduced(2));
