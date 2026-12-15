@@ -266,6 +266,28 @@ public:
         if(!completed_)throw std::runtime_error("Measurement cancelled before editor initialization completed");
     }
 };
+// JUCE's stopDispatchLoop is terminal for this MessageManager. A multi-point
+// capture must keep one loop alive until the final point, not restart it.
+class OfflineSweepRun final:private juce::Timer {
+    std::function<bool()> step_;
+    std::exception_ptr error_;
+    bool completed_=false;
+    void timerCallback() override {
+        try{if(!step_())return;completed_=true;}
+        catch(...){error_=std::current_exception();}
+        stopTimer();
+        juce::MessageManager::getInstance()->stopDispatchLoop();
+    }
+public:
+    explicit OfflineSweepRun(std::function<bool()> step):step_(std::move(step)){}
+    void run(){
+        startTimer(50);
+        juce::MessageManager::getInstance()->runDispatchLoop();
+        stopTimer();
+        if(error_)std::rethrow_exception(error_);
+        if(!completed_)throw std::runtime_error("Capture interrupted before sweep completed");
+    }
+};
 static void renderWithEditors(const std::vector<Vst3Processor*>& stages,opa::ProcessSpec spec,bool headless,bool showEditors,
                               const std::function<void()>& render){
     if(headless){std::cout<<"vst3_editor_compatibility=0\n";render();return;}
@@ -448,12 +470,35 @@ int main(int argc,char** argv)
                 auto o=opa::parseDeepOptions(std::vector<std::string>(a.begin()+3,a.end()));
                 if(!o.overrides.empty())throw std::invalid_argument("VST3 uses saved state");
                 opa::DeepDataset ds(o,"VST3",a[1],static_cast<unsigned>(index),types[index]->name.toStdString(),OPA_APP_VERSION,types[index]->createIdentifierString().toStdString());
-                for(double value:o.values){
-                    juce::String err;auto plugin=manager.createPluginInstance(*types[index],o.settings.spec.sampleRate,static_cast<int>(o.settings.spec.blockSize),err);
-                    if(!plugin)throw std::runtime_error(err.toStdString());
-                    Vst3Processor stage(std::move(plugin),o.state.empty()?juce::File{}:stateFile(opa::deepUtf8(o.state)));
-                    stage.prepare(o.settings.spec);
-                    renderWithEditors({&stage},o.settings.spec,headless,showEditors,[&]{
+                std::size_t point=0;
+                int ticks=0;
+                // Window must be destroyed before its owning processor.
+                std::unique_ptr<Vst3Processor> processor;
+                std::unique_ptr<EditorWindow> window;
+                auto step=[&]() -> bool {
+                    if(!processor){
+                        juce::String err;auto plugin=manager.createPluginInstance(*types[index],o.settings.spec.sampleRate,static_cast<int>(o.settings.spec.blockSize),err);
+                        if(!plugin)throw std::runtime_error(err.toStdString());
+                        processor=std::make_unique<Vst3Processor>(std::move(plugin),o.state.empty()?juce::File{}:stateFile(opa::deepUtf8(o.state)));
+                        processor->prepare(o.settings.spec);
+                        ticks=0;
+                        if(!headless){
+                            reportParameters("editor_preopen",captureParameters(processor->instance()));
+                            if(processor->instance().hasEditor())
+                                window=std::make_unique<EditorWindow>(processor->instance(),"OPA measurement - "+processor->instance().getName(),!showEditors);
+                            return false;
+                        }
+                    }
+                    auto& stage=*processor;
+                    if(!headless){
+                        if(window)window->keepBehind();
+                        stage.flushEditorChanges();
+                        if(++ticks<8)return false;
+                        if(window&&!showEditors&&!window->backgroundStyleOK())throw std::runtime_error("Measurement editor is not attached as a visible background window");
+                        reportParameters("editor_ready",captureParameters(stage.instance()));
+                    }
+                    const double value=o.values[point];
+                    {
                         double actual=0;juce::AudioProcessorParameter* param=nullptr;
                         if(o.parameter!="-"){
                             auto id=opa::deepId(o.parameter);auto& ps=stage.instance().getParameters();
@@ -469,8 +514,12 @@ int main(int argc,char** argv)
                         opa::deepWrite(dir/"parameters.csv",params.str());
                         ds.capturePoint(stage,dir,actual,"state.opa-state");
                         if(param&&std::abs(param->getValue()-actual)>1e-5)throw std::runtime_error("Parameter changed during capture");
-                    });
-                }
+                    }
+                    window.reset();processor.reset();
+                    return ++point==o.values.size();
+                };
+                if(headless){while(!step()){}}
+                else {OfflineSweepRun job(step);job.run();}
                 ds.finish();return 0;
             }
             bool sessionMode=mode=="--session-vst3";
