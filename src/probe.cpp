@@ -487,6 +487,7 @@ int main(int argc,char** argv)
                 opa::DeepDataset ds(o,"VST3",a[1],static_cast<unsigned>(index),types[index]->name.toStdString(),OPA_APP_VERSION,types[index]->createIdentifierString().toStdString());
                 std::size_t point=0;
                 int ticks=0;
+                bool controlsApplied=false;
                 // Window must be destroyed before its owning processor.
                 std::unique_ptr<Vst3Processor> processor;
                 std::unique_ptr<EditorWindow> window;
@@ -496,7 +497,7 @@ int main(int argc,char** argv)
                         if(!plugin)throw std::runtime_error(err.toStdString());
                         processor=std::make_unique<Vst3Processor>(std::move(plugin),o.state.empty()?juce::File{}:stateFile(opa::deepUtf8(o.state)));
                         processor->prepare(o.settings.spec);
-                        ticks=0;
+                        ticks=0;controlsApplied=false;
                         if(!headless){
                             reportParameters("editor_preopen",captureParameters(processor->instance()));
                             if(processor->instance().hasEditor())
@@ -510,20 +511,37 @@ int main(int argc,char** argv)
                         stage.flushEditorChanges();
                         if(++ticks<8)return false;
                         if(window&&!showEditors&&!window->backgroundStyleOK())throw std::runtime_error("Measurement editor is not attached as a visible background window");
-                        reportParameters("editor_ready",captureParameters(stage.instance()));
+                        if(!controlsApplied)reportParameters("editor_ready",captureParameters(stage.instance()));
                     }
-                    {
-                        auto controls=o.controls(point);
-                        std::vector<double> actual;
-                        std::vector<juce::AudioProcessorParameter*> paramsToCheck;
+                    auto controls=o.controls(point);
+                    if(!controlsApplied){
                         for(auto [id,value]:controls){
                             auto& ps=stage.instance().getParameters();
                             if(id>=static_cast<unsigned>(ps.size())||value<0||value>1)throw std::invalid_argument("Invalid VST3 sweep parameter");
                             auto* param=ps[static_cast<int>(id)];if(!param->isAutomatable()||param->isMetaParameter())throw std::invalid_argument("Parameter is not automatable");
-                            paramsToCheck.push_back(param);
                             param->beginChangeGesture();param->setValueNotifyingHost(static_cast<float>(value));param->endChangeGesture();stage.flushEditorChanges();
                         }
-                        // Read both values only after all controls have been applied.
+                        controlsApplied=true;
+                        // Parameter readback alone does not prove that DSP has
+                        // received controller updates. Yield to the native
+                        // message loop and process silence before saving state
+                        // or measuring. As at editor open, allow eight ticks.
+                        if(!headless&&!controls.empty()){
+                            std::cout<<"deep_controls_applied="<<point+1<<std::endl;
+                            ticks=0;return false;
+                        }
+                    }
+                    {
+                        std::vector<double> actual;
+                        std::vector<juce::AudioProcessorParameter*> paramsToCheck;
+                        auto& ps=stage.instance().getParameters();
+                        for(auto [id,value]:controls){
+                            if(id>=static_cast<unsigned>(ps.size()))throw std::runtime_error("VST3 parameter layout changed during settling");
+                            auto* param=ps[static_cast<int>(id)];
+                            if(!param->isAutomatable()||param->isMetaParameter())throw std::runtime_error("VST3 parameter changed during settling");
+                            paramsToCheck.push_back(param);
+                        }
+                        // Read both values only after all controls have applied and settled.
                         for(std::size_t i=0;i<controls.size();++i){
                             auto v=paramsToCheck[i]->getValue();
                             if(!std::isfinite(v)||std::abs(v-controls[i].second)>1e-5)throw std::runtime_error("Parameter combination not accepted");
@@ -533,6 +551,7 @@ int main(int argc,char** argv)
                             auto v=paramsToCheck[i]->getValue();
                             if(!std::isfinite(v)||std::abs(v-actual[i])>1e-5)throw std::runtime_error("Parameter changed during capture");
                         }};
+                        if(!headless&&!controls.empty())std::cout<<"deep_controls_settled="<<point+1<<std::endl;
                         auto dir=ds.beginPoint();auto snapshot=captureParameters(stage.instance());
                         saveState(stage.instance(),stateFile(opa::deepUtf8(dir/"state.opa-state")),snapshot);
                         std::ostringstream params;params.imbue(std::locale::classic());params<<std::setprecision(17)<<"id,name,value\n";

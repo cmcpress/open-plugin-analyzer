@@ -225,6 +225,20 @@ file(READ "${dataset}/captures.csv" captured)
 if(NOT captured MATCHES "parameters.csv,0.5,-12,2" OR NOT captured MATCHES "validation,pink")
   message(FATAL_ERROR "Missing actual grid values and level metadata")
 endif()
+# Shape is deliberately applied by the fixture UI timer rather than
+# immediately by the host parameter setter. A point must match a fresh
+# instance restoring that point's saved state and settling its editor.
+if(NOT out MATCHES "deep_controls_applied=4" OR NOT out MATCHES "deep_controls_settled=4")
+  message(FATAL_ERROR "Missing post-automation settle phase: ${out}")
+endif()
+execute_process(COMMAND "${PROBE}" --validate-vst3 "${PLUGIN}" 0 48000 127 4096 -12 1000 "${dataset}/point-4/level-2-pink-input.wav" "${dataset}/validation-report" --state "${dataset}/point-4/state.opa-state" RESULT_VARIABLE code OUTPUT_VARIABLE replay ERROR_VARIABLE err TIMEOUT 60)
+if(NOT "${code}" STREQUAL "0" OR NOT replay MATCHES "replica_end=1")
+  message(FATAL_ERROR "Settled grid point replay failed: ${code}; ${replay}; ${err}")
+endif()
+file(READ "${dataset}/validation-report/metrics.csv" replay_metrics)
+if(NOT replay_metrics MATCHES "reported_delay_aligned,[^\n]*,0,1")
+  message(FATAL_ERROR "Automated DSP response differs from restored point: ${replay_metrics}")
+endif()
 file(REMOVE_RECURSE "${dataset}")
 
 # Comprehensive suite export, including exact source records and decoded payloads.

@@ -1670,7 +1670,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                             if(ok&&!v->workflowTest)folder.revealToUser();
                         }
                     });
-                    if(view->busy)view->deepWorkerDeadlineMinutes=timeoutMinutes;
+                    if(view->busy){view->deepWorkerDeadlineMinutes=timeoutMinutes;view->startTimer(100);}
                 });
             }),true);
         });
@@ -2438,6 +2438,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(auto* self=safe.getComponent()){
                     self->diagnosticResult(label,r);auto cancelled=self->cancelRequested||r.code==130;auto reason=self->cancelReason;
                     self->busy=false;self->cancelRequested=false;self->softCancelAt=0;self->workerCancel=File{};
+                    if(self->deepWorkerDeadlineMinutes>0)self->stopTimer();
                     self->deepWorkerDeadlineMinutes=0;self->deepElapsedSeconds=-1;
                     if(self->offlineImdDir!=File{}){self->finishOfflineImd(std::move(r),cancelled,reason);self->restoreLostForeground(wasForeground);return;}
                     // Session callbacks must clean up their mailbox/state; other cancelled operations must not chain new work.

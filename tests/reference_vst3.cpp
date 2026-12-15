@@ -5,11 +5,17 @@ class ReferenceGain final : public juce::AudioProcessor {
     juce::AudioParameterFloat* gain=nullptr,*shape=nullptr;
     float previous[2]={};
     std::atomic<bool> editorAttached{false};
-    class View final:public juce::AudioProcessorEditor {
+    std::atomic<float> settledShape{0.f};
+    // A controller-dependent effect whose DSP shape updates only after the
+    // message loop is dispatched. Immediate automation readback is not enough.
+    class View final:public juce::AudioProcessorEditor,private juce::Timer {
         ReferenceGain& owner;
+        void timerCallback()override{owner.settledShape.store(owner.shape->get());}
     public:
-        explicit View(ReferenceGain& p):AudioProcessorEditor(p),owner(p){setSize(320,180);owner.editorAttached.store(true);}
-        ~View() override{owner.editorAttached.store(false);}
+        explicit View(ReferenceGain& p):AudioProcessorEditor(p),owner(p){
+            setSize(320,180);owner.settledShape.store(owner.shape->get());owner.editorAttached.store(true);startTimer(20);
+        }
+        ~View() override{stopTimer();owner.editorAttached.store(false);}
         void paint(juce::Graphics& g) override{g.fillAll(juce::Colours::darkgrey);g.setColour(juce::Colours::white);g.drawText("Editor-dependent EQ fixture",getLocalBounds(),juce::Justification::centred);}
     };
 public:
@@ -28,7 +34,8 @@ public:
         return in==out&&(in==juce::AudioChannelSet::mono()||in==juce::AudioChannelSet::stereo());
     }
     void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer&) override {
-        for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i){auto x=b.getSample(c,i);b.setSample(c,i,gain->get()*(x+(editorAttached.load()?shape->get():0.f)*previous[c]));previous[c]=x;}
+        const auto activeShape=editorAttached.load()?settledShape.load():0.f;
+        for(int c=0;c<b.getNumChannels();++c)for(int i=0;i<b.getNumSamples();++i){auto x=b.getSample(c,i);b.setSample(c,i,gain->get()*(x+activeShape*previous[c]));previous[c]=x;}
     }
     bool acceptsMidi() const override {return false;}
     bool producesMidi() const override {return false;}
