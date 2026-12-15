@@ -1397,7 +1397,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             dialog->addTextEditor("levels",String(level.getSelectedId()-101),"Input levels (dBFS, up to 4)");
             dialog->addTextEditor("training","sweep,multitone","Training: sweep, multitone, white, sine, impulse");
             dialog->addTextEditor("seconds","2","Active duration (0.25-10 s)");
-            dialog->addComboBox("analysis",StringArray{"Raw audio only","Core measurement suite (8 tests)","Comprehensive suite (23 tests)"},"Analysis profile");
+            dialog->addComboBox("analysis",StringArray{"Raw audio only","Core measurement suite (8 tests)","Comprehensive suite (24 tests)"},"Analysis profile");
             dialog->getComboBoxComponent("analysis")->setSelectedItemIndex(1,dontSendNotification);
             dialog->addButton("Choose folder",1,KeyPress(KeyPress::returnKey));
             dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));

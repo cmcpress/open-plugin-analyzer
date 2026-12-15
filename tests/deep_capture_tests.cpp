@@ -22,10 +22,10 @@ int main(){try{
     };
     if(!invalid({"--axis","0","0,1"})||!invalid({"--training","pink"})||!invalid({"--levels","1"})||!invalid({"--seconds","11"})||!invalid({"--axis","1","0,1,2,3,4,5,6,7,8,9,10,11"}))return 9;
     auto core=opa::deepAnalysisPlan(grid.settings,-18,"core"),full=opa::deepAnalysisPlan(grid.settings,-18,"full");
-    if(core.size()!=8||full.size()!=23||!opa::deepAnalysisPlan(grid.settings,-18,"none").empty())return 10;
+    if(core.size()!=8||full.size()!=24||!opa::deepAnalysisPlan(grid.settings,-18,"none").empty())return 10;
     for(auto& job:full)if(job.settings.fftSize!=16384||job.settings.spec.blockSize!=127||job.marker.empty())return 11;
     // Every preset must also parse at the supported extreme sample rates.
-    for(double rate:{8000.,192000.}){auto spec=grid.settings;spec.spec.sampleRate=rate;spec.frequency=rate/3;auto tasks=opa::deepAnalysisPlan(spec,-18,"full");if(tasks.size()!=23)return 12;}
+    for(double rate:{8000.,192000.}){auto spec=grid.settings;spec.spec.sampleRate=rate;spec.frequency=rate/3;auto tasks=opa::deepAnalysisPlan(spec,-18,"full");if(tasks.size()!=24)return 12;}
     if(!invalid({"--analysis","bogus"})||!invalid({"--axis","1","0,1,2","--analysis","full"}))return 13;
     return 0;
 }catch(...){return 6;}}
