@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/deep_capture.hpp"
 #include "opa/deep_validation.hpp"
+#include "opa/hardware_deep.hpp"
+#include "opa/hardware_null.hpp"
 int main(){try{
     opa::ProcessSpec s{48000,127};opa::ReferenceGain g(.5);g.prepare(s);
     auto r=opa::captureDeepPair(g,s,.25,opa::NullSignal::pink);
@@ -34,5 +36,32 @@ int main(){try{
     if(!metrics.perfect||metrics.silent)return 15;
     replay.samples[0]=.125;
     if(opa::deepError(r.output.samples,replay.samples).peak!=.125)return 16;
+    // Two manual points, simulated interface loopback with known independent
+    // channel delays and gain. No physical-device claim from this fixture.
+    auto root=opa::deepfs::current_path()/"hardware-deep-test-fixture";
+    opa::deepfs::remove_all(root);
+    opa::HardwareDeepDataset hw(root,s,"fixture route","fixture gain","calibration fixture",7,11,true,-18,2,false,"test");
+    for(int point=0;point<2;++point){
+        hw.begin(point?"Gain=0.5":"Gain=0.25");
+        for(int i=0;i<3;++i){
+            auto x=hw.stimulus(i);auto plan=opa::makeHardwareNullPlan(x,7,11,true);
+            auto n=plan.stimulus.samples.size();opa::NullAudio a{48000,0,plan.stimulus.samples,plan.right},b{48000,0,std::vector<double>(n),std::vector<double>(n)};
+            for(std::size_t j=0;j<n;++j){
+                if(j>=7)b.samples[j]=.5*static_cast<float>(a.samples[j-7]);
+                if(j>=11)b.right[j]=.5*static_cast<float>(a.right[j-11]);
+            }
+            hw.append({std::move(a),std::move(b),48000,96000});
+        }
+        bool complete=hw.finishPoint();
+        if(complete!=(point==1)||opa::deepfs::exists(root/"COMPLETE")!=complete)return 17;
+    }
+    auto src=root/"point-2"/"pink-input.wav",report=root/"comparison";
+    auto validation=opa::parseDeepValidation({"48000","512","4096","-18","1000",opa::deepUtf8(src),opa::deepUtf8(report)});
+    if(validation.spec.blockSize!=127||validation.delayL!=7||validation.delayR!=11||validation.role!="validation")return 18;
+    opa::exportDeepValidation(g,validation,"fixture","test");
+    if(!opa::deepfs::exists(report/"COMPLETE"))return 19;
+    auto residual=opa::readDeepWav(report/"residual-aligned.wav");
+    for(auto* ch:{&residual.samples,&residual.right})for(auto sample:*ch)if(sample!=0)return 20;
+    opa::deepfs::remove_all(root);
     return 0;
 }catch(...){return 6;}}

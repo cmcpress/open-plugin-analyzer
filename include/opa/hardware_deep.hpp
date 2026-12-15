@@ -16,7 +16,7 @@ class HardwareDeepDataset{
 public:
     HardwareDeepDataset(deepfs::path folder,ProcessSpec s,std::string route,std::string name,std::string calibration,std::size_t dl,std::size_t dr,bool stereo,double db,std::size_t expected,bool core,const std::string& version)
       :folder_(std::move(folder)),spec_(s),route_(std::move(route)),name_(std::move(name)),calibration_(std::move(calibration)),delayL_(dl),delayR_(dr),expected_(expected),stereo_(stereo),core_(core),db_(db){
-        if(expected<1||expected>16||db< -100||db> -12||!std::isfinite(db)||s.sampleRate<8000||s.sampleRate>192000||s.sampleRate!=std::floor(s.sampleRate)||!s.blockSize||s.blockSize>65536||dl>s.sampleRate/2||dr>s.sampleRate/2||name_.empty())throw std::invalid_argument("Invalid hardware dataset plan");
+        if(expected<1||expected>16||(core&&expected>4)||db< -100||db> -12||!std::isfinite(db)||s.sampleRate<8000||s.sampleRate>192000||s.sampleRate!=std::floor(s.sampleRate)||!s.blockSize||s.blockSize>65536||dl>s.sampleRate/2||dr>s.sampleRate/2||name_.empty())throw std::invalid_argument("Invalid hardware dataset plan");
         if(!deepfs::create_directory(folder_))throw std::runtime_error("Cannot create hardware dataset");
         std::ostringstream m;m.imbue(std::locale::classic());m<<std::setprecision(17)<<"field,value\nschema_version,4\napplication_version,"<<csvCell(version)
             <<"\ntarget_format,hardware\nplugin_name,"<<csvCell(name_)<<"\nhardware_route,"<<csvCell(route_)<<"\nsample_rate,"<<s.sampleRate<<"\nblock_size,"<<s.blockSize

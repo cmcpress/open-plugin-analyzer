@@ -1045,7 +1045,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             hardwareArm.setEnabled(ready);if(!b&&!ready)disarmHardware();
             bool hwNull=analysis.getSelectedId()==8;
             measure.setButtonText(hwNull?(hardwareNullAReady?"Capture B":"Capture A"):"Measure hardware");measure.setEnabled(ready&&hardwareArm.getToggleState());
-            if(hwNull){nullRepeat.setVisible(false);nullAlign.setEnabled(!b&&!hardwareNullAReady);nullMatch.setEnabled(!b&&!hardwareNullAReady);nullChannels.setEnabled(!b&&!hardwareNullAReady);nullSignal.setEnabled(!b&&!hardwareNullAReady);nullDuration.setEnabled(!b&&!hardwareNullAReady);nullImport.setEnabled(!b&&!hardwareNullAReady);level.setEnabled(!b&&!hardwareNullAReady);toneFrequency.setEnabled(!b&&!hardwareNullAReady);hardwareNullReset.setEnabled(!b&&(hardwareNullAReady||valid));}cancelWork.setEnabled(b&&hardwareWindow&&hardwareWindow->view().isRunning());
+            if(hwNull){nullRepeat.setVisible(false);nullAlign.setEnabled(!b&&!hardwareNullAReady);nullMatch.setEnabled(!b&&!hardwareNullAReady);nullChannels.setEnabled(!b&&!hardwareNullAReady);nullSignal.setEnabled(!b&&!hardwareNullAReady);nullDuration.setEnabled(!b&&!hardwareNullAReady);nullImport.setEnabled(!b&&!hardwareNullAReady);level.setEnabled(!b&&!hardwareNullAReady);toneFrequency.setEnabled(!b&&!hardwareNullAReady);hardwareNullReset.setEnabled(!b&&(hardwareNullAReady||valid));}cancelWork.setEnabled(b&&hardwareWindow&&(hardwareWindow->view().isRunning()||bool(hardwareDeep)));
             hammerTab.setEnabled(!b);perfTab.setEnabled(false);stereoTab.setEnabled(!b&&hardwareWindow&&hardwareWindow->view().stereoEnabled());
             for(auto* control:std::initializer_list<Component*>{&list,&search,&types,&chainsButton,&reference,&inspect,&editPlugin,&closeEditor,&savePreset,&loadPreset,&resetSettings,&genericParams,&paramChoice,&paramValue,&applyParam,&rate,&block,&linearMethod,&driveMeters,&autoRefresh})control->setEnabled(false);
             hardwareRaw.setEnabled(!hwNull&&!b&&valid&&hardwareWindow&&hardwareWindow->view().hasRaw());hardwareRaw.setVisible(!hwNull);
@@ -1412,7 +1412,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 auto signal=hardwareDeep->stimulus(hardwareDeepSignal);
                 status.setText("Hardware Deep Capture setting "+String(static_cast<int>(hardwareDeep->completed()+1))+" | signal "+String(static_cast<int>(hardwareDeepSignal+1))+" / 3",dontSendNotification);
                 view.startNullCapture(signal,[safe,next](bool ok,opa::NullAudio,String msg){
-                    if(auto* self=safe.getComponent();self&&!self->hardwareDeepClosing){
+                    if(auto* self=safe.getComponent();self&&!self->hardwareDeepClosing&&self->hardwareDeep){
                         if(!ok){self->hardwareDeepFailed(msg);return;}
                         try{self->hardwareDeep->append(self->hardwareWindow->view().deepRaw());++self->hardwareDeepSignal;next();}
                         catch(const std::exception& e){self->hardwareDeepFailed(String::fromUTF8(e.what()));}
@@ -1427,7 +1427,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 }
                 status.setText("Hardware Deep Capture analysis "+String(static_cast<int>(hardwareDeepAnalysis+1))+" / "+String(static_cast<int>(plan.size()))+" | "+String(job.id),dontSendNotification);
                 view.startMeasurement(job.settings,job.linear,[safe,next,job](bool ok,String wire,String msg){
-                    if(auto* self=safe.getComponent();self&&!self->hardwareDeepClosing){
+                    if(auto* self=safe.getComponent();self&&!self->hardwareDeepClosing&&self->hardwareDeep){
                         if(!ok){self->hardwareDeepFailed(msg);return;}
                         try{self->hardwareDeep->appendAnalysis(job,wire.toStdString(),true);++self->hardwareDeepAnalysis;next();}
                         catch(const std::exception& e){self->hardwareDeepFailed(String::fromUTF8(e.what()));}
