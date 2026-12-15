@@ -31,7 +31,7 @@ NullMetrics metrics(std::span<const double> a,std::span<const double> b,double f
     return r;
 }
 }
-NullAudio makeNullSignal(ProcessSpec s,double peak,double hz,NullSignal kind,double seconds){
+NullAudio makeNullSignal(ProcessSpec s,double peak,double hz,NullSignal kind,double seconds,std::uint32_t seed){
     if(!std::isfinite(s.sampleRate)||s.sampleRate<8000||s.sampleRate>384000||!std::isfinite(peak)||peak<=0||peak>1||
        !std::isfinite(hz)||hz<=0||hz>=s.sampleRate/2||!std::isfinite(seconds)||seconds<.25||seconds>10)
         throw std::invalid_argument("Invalid null signal settings");
@@ -39,7 +39,8 @@ NullAudio makeNullSignal(ProcessSpec s,double peak,double hz,NullSignal kind,dou
     auto active=static_cast<std::size_t>(std::llround(s.sampleRate*seconds));
     auto tail=static_cast<std::size_t>(s.sampleRate*.25);
     x.samples.resize(active+tail);
-    uint32_t rng=0xabc12345;auto random=[&]{rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return 2.*rng/4294967295.-1.;};
+    if(!seed)throw std::invalid_argument("Noise seed must be nonzero");
+    uint32_t rng=seed;auto random=[&]{rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return 2.*rng/4294967295.-1.;};
     double pink[7]={};
     const double hi=std::min(20000.,.45*s.sampleRate),ratio=hi/20.,duration=active/s.sampleRate;
     for(std::size_t i=0;i<active;++i){

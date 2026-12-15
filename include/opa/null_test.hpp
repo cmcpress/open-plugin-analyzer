@@ -5,6 +5,7 @@
 #include <string>
 #include <optional>
 #include <array>
+#include <cstdint>
 namespace opa {
 struct NullAudio {
     unsigned rate=48000;
@@ -14,7 +15,7 @@ struct NullAudio {
 };
 constexpr std::size_t maxNullSamples=4000000;
 enum class NullSignal { sine, sweep, multitone, white, pink, impulse };
-NullAudio makeNullSignal(ProcessSpec,double peak,double hz,NullSignal,double seconds=2);
+NullAudio makeNullSignal(ProcessSpec,double peak,double hz,NullSignal,double seconds=2,std::uint32_t seed=0xabc12345u);
 NullAudio captureNull(Processor&,ProcessSpec,const NullAudio&);
 void writeNullAudio(const std::filesystem::path&,const NullAudio&);
 NullAudio readNullAudio(const std::filesystem::path&);

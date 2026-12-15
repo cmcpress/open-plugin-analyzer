@@ -139,7 +139,7 @@ struct DeepPair{NullAudio input,output;std::size_t preroll=0,active=0;};
 // Capture all measured silence and raw latency, not just the active payload.
 inline DeepPair captureDeepPair(Processor& p,ProcessSpec s,double peak,NullSignal kind,double seconds=2.,double hz=1000.){
     if(!s.blockSize||s.blockSize>65536)throw std::invalid_argument("Invalid block size");
-    auto x=makeNullSignal(s,peak,hz,kind,seconds);
+    auto x=makeNullSignal(s,peak,hz,kind,seconds,kind==NullSignal::pink?0x6d2b79f5u:0xabc12345u);
     auto active=static_cast<std::size_t>(std::llround(s.sampleRate*seconds));
     bool stereo=p.supportsStereo();if(stereo)makeStereoNullSignal(x,active);
     p.reset();auto latency=p.latency();
@@ -183,7 +183,7 @@ public:
          <<"\nrequested_peak,"<<std::setprecision(17)<<o.settings.peak
          <<"\nactive_seconds,"<<o.seconds<<"\nsine_frequency_hz,"<<o.settings.frequency<<"\nnominal_preroll_seconds,1\nnominal_tail_seconds,0.25"
          <<"\nchannel_policy,native_mono_or_stereo_rotated_right_137_samples"
-         <<"\naudio_format,float32_interleaved_wav\noutput_alignment,raw_no_alignment_or_gain_matching\n";
+         <<"\ntraining_noise_seed,2881561413\nvalidation_noise_seed,1831565813\naudio_format,float32_interleaved_wav\noutput_alignment,raw_no_alignment_or_gain_matching\n";
         deepWrite(o.folder/"manifest.csv",m.str());
         std::ostringstream plan;plan.imbue(std::locale::classic());plan<<std::setprecision(17)<<"point,parameter_id,requested_value\n";
         for(std::size_t i=0;i<o.pointCount();++i)for(auto [id,value]:o.controls(i))plan<<i+1<<','<<id<<','<<value<<'\n';

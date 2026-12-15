@@ -1386,10 +1386,17 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(cols.size()!=5||!cols[0].containsOnly("0123456789"))continue;
                 labels.add(cols[4]+" ["+cols[1]+" ... "+cols[2]+"] current "+cols[3]);ids.add(cols[0]);
             }
-            auto* dialog=new AlertWindow("Deep Capture","Choose one parameter or current state. Enter up to 16 comma-separated values in the displayed units. Uses current rate, block and input level. Each point captures two training signals and one validation signal.",MessageBoxIconType::NoIcon,this);
+            auto* dialog=new AlertWindow("Deep Capture","Choose up to two controls and their comma-separated values. Each combination is captured at every selected input level. Pink noise is reserved for validation. Limits: 32 settings, 192 audio pairs, 2 GiB raw audio.",MessageBoxIconType::NoIcon,this);
             dialog->addComboBox("parameter",labels,"Parameter");
             dialog->getComboBoxComponent("parameter")->setSelectedItemIndex(0,dontSendNotification);
-            dialog->addTextEditor("values","0,0.5,1","Values");
+            dialog->addTextEditor("values","0,0.5,1","First control values");
+            auto secondLabels=labels;secondLabels.set(0,"No second control");
+            dialog->addComboBox("parameter2",secondLabels,"Second control");
+            dialog->getComboBoxComponent("parameter2")->setSelectedItemIndex(0,dontSendNotification);
+            dialog->addTextEditor("values2","0,0.5,1","Second control values");
+            dialog->addTextEditor("levels",String(level.getSelectedId()-101),"Input levels (dBFS, up to 4)");
+            dialog->addTextEditor("training","sweep,multitone","Training: sweep, multitone, white, sine, impulse");
+            dialog->addTextEditor("seconds","2","Active duration (0.25-10 s)");
             dialog->addButton("Choose folder",1,KeyPress(KeyPress::returnKey));
             dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
             auto safe=Component::SafePointer<MainView>(this);
@@ -1398,14 +1405,24 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 auto index=dialog->getComboBoxComponent("parameter")->getSelectedItemIndex();
                 if(index<0||index>=ids.size())return;
                 auto id=ids[index],values=id=="-"?String("-"):dialog->getTextEditorContents("values").trim();
+                auto second=dialog->getComboBoxComponent("parameter2")->getSelectedItemIndex();
+                if(second<0||second>=ids.size())return;
+                if(second>0&&(id=="-"||ids[second]==id)){
+                    self->status.setText("Choose two different controls, or disable the second control",dontSendNotification);return;
+                }
+                StringArray plan;
+                if(second>0){plan.add("--axis");plan.add(ids[second]);plan.add(dialog->getTextEditorContents("values2").trim());}
+                plan.add("--levels");plan.add(dialog->getTextEditorContents("levels").trim());
+                plan.add("--training");plan.add(dialog->getTextEditorContents("training").trim());
+                plan.add("--seconds");plan.add(dialog->getTextEditorContents("seconds").trim());
                 StringArray command{self->clap()?"--deep-clap":"--deep-vst3",self->currentPath,String(self->types.getSelectedId()-1)};
                 command.addArray(self->settings());auto worker=self->tool();StringArray state;self->appendPluginSettings(state);
                 self->exportChooser=std::make_unique<FileChooser>("Choose parent folder for new dataset",File::getSpecialLocation(File::userDocumentsDirectory),"*");
-                self->exportChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,[safe,key,command,worker,state,id,values](const FileChooser& fc)mutable{
+                self->exportChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,[safe,key,command,worker,state,id,values,plan](const FileChooser& fc)mutable{
                     auto* view=safe.getComponent();if(!view||view->busy||view->pluginKey()!=key||view->hardwareMode()||view->sessionRunning)return;
                     auto parent=fc.getResult();if(!parent.isDirectory())return;
                     auto folder=parent.getNonexistentChildFile("OPA-deep-capture","",false);
-                    command.add(folder.getFullPathName());command.add(id);command.add(values);command.addArray(state);
+                    command.add(folder.getFullPathName());command.add(id);command.add(values);command.addArray(plan);command.addArray(state);
                     view->launch("Deep Capture running - Cancel stops worker; incomplete datasets have no COMPLETE marker",supervised(worker,command,540000),545000,[safe,folder](Result measured){
                         if(auto* v=safe.getComponent()){
                             bool ok=measured.code==0&&field(measured.output,"deep_end")=="1"&&folder.getChildFile("COMPLETE").existsAsFile();
@@ -2299,7 +2316,7 @@ public:
         stageChoice.setTextWhenNothingSelected("No stages");chainSummary.setColour(Label::textColourId,muted);
         chainChoice.onChange=[this]{invalidateChainResult();refreshChain();setBusy(busy);};stageChoice.onChange=[this]{refreshChain();};
         cancelWork.onClick=[this]{cancelMeasurement();};cancelWork.setEnabled(false);cancelWork.setTooltip("Stops the isolated worker. Unsaved editor changes may be lost.");
-        deepButton.setTooltip("Capture raw input/output WAVs for a saved plugin state or one parameter sweep; close editors first.");deepButton.onClick=[this]{startDeepCapture();};
+        deepButton.setTooltip("Capture raw input/output WAVs for a saved state or a two-control grid; configure levels and stimuli. Close editors first.");deepButton.onClick=[this]{startDeepCapture();};
         validationButton.setTooltip("Run mathematical reference checks. Close any plugin editor before running.");
         validationButton.onClick=[this]{
             if(busy)return;
