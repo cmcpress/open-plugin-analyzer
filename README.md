@@ -2,6 +2,8 @@
 
 Free, open-source audio plugin measurement workstation for Windows 10+ and Linux, written in C++20. This is a pre-alpha desktop and command-line project (0.1.3). The desktop is built when VST3 is enabled.
 
+**Documentation plan:** [Illustrated user manual roadmap](docs/OPA_Manual_Roadmap.md) (proposed structure and screenshot plan; not a published manual).
+
 ## What exists
 - Alpha candidate: optional idle native meter signal, mouse-wheel logarithmic zoom and drag pan, up to five held response traces with measurement labels, and release packaging.
 - Dedicated coherent-tone foldback candidate measurement, with predicted above-Nyquist harmonic orders 2–20 and collision exclusion.
