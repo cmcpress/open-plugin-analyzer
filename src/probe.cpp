@@ -497,26 +497,36 @@ int main(int argc,char** argv)
                         if(window&&!showEditors&&!window->backgroundStyleOK())throw std::runtime_error("Measurement editor is not attached as a visible background window");
                         reportParameters("editor_ready",captureParameters(stage.instance()));
                     }
-                    const double value=o.values[point];
                     {
-                        double actual=0;juce::AudioProcessorParameter* param=nullptr;
-                        if(o.parameter!="-"){
-                            auto id=opa::deepId(o.parameter);auto& ps=stage.instance().getParameters();
+                        auto controls=o.controls(point);
+                        std::vector<double> actual;
+                        std::vector<juce::AudioProcessorParameter*> paramsToCheck;
+                        for(auto [id,value]:controls){
+                            auto& ps=stage.instance().getParameters();
                             if(id>=static_cast<unsigned>(ps.size())||value<0||value>1)throw std::invalid_argument("Invalid VST3 sweep parameter");
-                            param=ps[static_cast<int>(id)];if(!param->isAutomatable()||param->isMetaParameter())throw std::invalid_argument("Parameter is not automatable");
+                            auto* param=ps[static_cast<int>(id)];if(!param->isAutomatable()||param->isMetaParameter())throw std::invalid_argument("Parameter is not automatable");
+                            paramsToCheck.push_back(param);
                             param->beginChangeGesture();param->setValueNotifyingHost(static_cast<float>(value));param->endChangeGesture();stage.flushEditorChanges();
-                            actual=param->getValue();if(!std::isfinite(actual)||std::abs(actual-value)>1e-5)throw std::runtime_error("Parameter did not accept requested value");
                         }
+                        // Read both values only after all controls have been applied.
+                        for(std::size_t i=0;i<controls.size();++i){
+                            auto v=paramsToCheck[i]->getValue();
+                            if(!std::isfinite(v)||std::abs(v-controls[i].second)>1e-5)throw std::runtime_error("Parameter combination not accepted");
+                            actual.push_back(v);
+                        }
+                        auto verify=[&]{for(std::size_t i=0;i<actual.size();++i){
+                            auto v=paramsToCheck[i]->getValue();
+                            if(!std::isfinite(v)||std::abs(v-actual[i])>1e-5)throw std::runtime_error("Parameter changed during capture");
+                        }};
                         auto dir=ds.beginPoint();auto snapshot=captureParameters(stage.instance());
                         saveState(stage.instance(),stateFile(opa::deepUtf8(dir/"state.opa-state")),snapshot);
                         std::ostringstream params;params.imbue(std::locale::classic());params<<std::setprecision(17)<<"id,name,value\n";
                         for(auto& row:snapshot)params<<row.index<<','<<opa::csvCell(row.name.toStdString())<<','<<row.value<<'\n';
                         opa::deepWrite(dir/"parameters.csv",params.str());
-                        ds.capturePoint(stage,dir,actual,"state.opa-state");
-                        if(param&&std::abs(param->getValue()-actual)>1e-5)throw std::runtime_error("Parameter changed during capture");
+                        ds.capturePoint(stage,dir,actual,"state.opa-state",verify);
                     }
                     window.reset();processor.reset();
-                    return ++point==o.values.size();
+                    return ++point==o.pointCount();
                 };
                 if(headless){while(!step()){}}
                 else {OfflineSweepRun job(step);job.run();}

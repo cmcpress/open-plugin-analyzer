@@ -10,5 +10,16 @@ int main(){try{
     auto o=opa::parseDeepOptions({"48000","127","4096","-18","1000","dataset","0","0, 0.5, 1"});
     if(o.values.size()!=3||o.values[1]!=.5)return 4;
     bool rejected=false;try{opa::parseDeepOptions({"48000","127","4096","-18","1000","dataset","0","0,0"});}catch(...){rejected=true;}
-    if(!rejected)return 5;return 0;
+    if(!rejected)return 5;
+    auto grid=opa::parseDeepOptions({"48000","127","4096","-18","1000","dataset","0","0.25,0.75","--axis","1","0,0.5","--levels","-24,-12","--training","sine,white","--seconds","0.25"});
+    if(grid.pointCount()!=4||grid.controls(2)!=std::vector<std::pair<unsigned,double>>{{0,.75},{1,0}}||grid.levels.size()!=2||grid.seconds!=.25)return 7;
+    auto shortPair=opa::captureDeepPair(g,s,.25,opa::NullSignal::sine,.25,3000.);
+    if(shortPair.active!=12000)return 8;
+    auto invalid=[&](std::vector<std::string> extra){
+        auto args=std::vector<std::string>{"48000","127","4096","-18","1000","dataset","0","0,0.5,1"};
+        args.insert(args.end(),extra.begin(),extra.end());
+        try{opa::parseDeepOptions(args);return false;}catch(...){return true;}
+    };
+    if(!invalid({"--axis","0","0,1"})||!invalid({"--training","pink"})||!invalid({"--levels","1"})||!invalid({"--seconds","11"})||!invalid({"--axis","1","0,1,2,3,4,5,6,7,8,9,10,11"}))return 9;
+    return 0;
 }catch(...){return 6;}}

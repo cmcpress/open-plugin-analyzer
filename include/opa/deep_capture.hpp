@@ -7,6 +7,8 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <cstdint>
 #include <iomanip>
 #include <iostream>
 #include <locale>
@@ -20,6 +22,12 @@ struct DeepOptions{
     std::string parameter;
     std::vector<double> values;
     std::vector<std::pair<std::string,double>> overrides;
+    std::string secondParameter="-";
+    std::vector<double> secondValues{0},levels;
+    std::vector<std::string> training{"sweep","multitone"};
+    double seconds=2;
+    std::size_t pointCount()const{return values.size()*secondValues.size();}
+    std::vector<std::pair<unsigned,double>> controls(std::size_t point)const;
 };
 inline double deepNumber(const std::string& t){
     std::size_t used=0;auto v=std::stod(t,&used);
@@ -30,10 +38,48 @@ inline unsigned deepId(const std::string& t){
     if(t.empty()||t.find_first_not_of("0123456789")!=std::string::npos)throw std::invalid_argument("Invalid parameter ID");
     auto v=std::stoull(t);if(v>4294967295ull)throw std::invalid_argument("Parameter ID too large");return static_cast<unsigned>(v);
 }
+inline std::vector<std::string> deepTokens(const std::string& raw){
+    if(raw.empty()||raw.back()==',')throw std::invalid_argument("Missing list values");
+    std::vector<std::string> out;std::istringstream in(raw);std::string t;
+    while(std::getline(in,t,',')){
+        auto first=t.find_first_not_of(" \t"),last=t.find_last_not_of(" \t");
+        if(first==std::string::npos)throw std::invalid_argument("Empty list value");
+        t=t.substr(first,last-first+1);if(out.size()>=16)throw std::invalid_argument("Too many list values");
+        out.push_back(t);
+    }
+    return out;
+}
+inline std::vector<double> deepValues(const std::string& raw,std::size_t limit){
+    std::vector<double> out;
+    for(auto& t:deepTokens(raw)){
+        auto v=deepNumber(t);
+        if(std::find(out.begin(),out.end(),v)!=out.end())throw std::invalid_argument("Duplicate value");
+        out.push_back(v);if(out.size()>limit)throw std::invalid_argument("Too many values");
+    }
+    return out;
+}
+inline std::vector<std::pair<unsigned,double>> DeepOptions::controls(std::size_t point)const{
+    if(point>=pointCount())throw std::out_of_range("Invalid capture point");
+    std::vector<std::pair<unsigned,double>> result;
+    if(parameter!="-")result.emplace_back(deepId(parameter),values[point/secondValues.size()]);
+    if(secondParameter!="-")result.emplace_back(deepId(secondParameter),secondValues[point%secondValues.size()]);
+    return result;
+}
+inline NullSignal deepSignal(const std::string& name){
+    if(name=="sweep")return NullSignal::sweep;
+    if(name=="multitone")return NullSignal::multitone;
+    if(name=="white")return NullSignal::white;
+    if(name=="sine")return NullSignal::sine;
+    if(name=="impulse")return NullSignal::impulse;
+    if(name=="pink")return NullSignal::pink;
+    throw std::invalid_argument("Unknown capture stimulus");
+}
+inline constexpr std::uint64_t deepAudioBudget=2ull*1024*1024*1024;
 inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     if(args.size()<8)throw std::invalid_argument("Expected rate block fft dBFS frequency output-directory parameter-id values");
     DeepOptions o;o.settings=parseSettings({args[0],args[1],args[2],args[3],args[4]});
-    if(o.settings.spec.sampleRate>192000)throw std::invalid_argument("Deep Capture maximum sample rate is 192 kHz");
+    if(o.settings.spec.sampleRate>192000||o.settings.spec.sampleRate!=std::floor(o.settings.spec.sampleRate))throw std::invalid_argument("Deep Capture requires integer sample rate <=192 kHz");
+    bool axisSeen=false,levelsSeen=false,trainingSeen=false,secondsSeen=false;
     o.folder=deepfs::u8path(args[5]);o.parameter=args[6];
     if(o.parameter=="-"){
         if(args[7]!="-")throw std::invalid_argument("Baseline requires '-' values");
@@ -54,10 +100,34 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
         if(flag=="--state"&&i<args.size()&&o.state.empty())o.state=deepfs::u8path(args[i++]);
         else if(flag=="--param"&&i+1<args.size()){
             auto id=args[i++];deepId(id);auto value=deepNumber(args[i++]);o.overrides.emplace_back(id,value);
+        }else if(flag=="--axis"&&i+1<args.size()&&!axisSeen){
+            axisSeen=true;o.secondParameter=args[i++];
+            if(o.parameter=="-"||deepId(o.secondParameter)==deepId(o.parameter))throw std::invalid_argument("Second axis needs a distinct primary parameter");
+            o.secondValues=deepValues(args[i++],16);
+        }else if(flag=="--levels"&&i<args.size()&&!levelsSeen){
+            levelsSeen=true;o.levels=deepValues(args[i++],4);
+            for(auto db:o.levels)if(db< -100||db>0)throw std::invalid_argument("Input levels must be -100 to 0 dBFS");
+        }else if(flag=="--training"&&i<args.size()&&!trainingSeen){
+            trainingSeen=true;o.training=deepTokens(args[i++]);std::vector<std::string> seen;
+            for(auto& name:o.training){
+                deepSignal(name);
+                if(name=="pink"||std::find(seen.begin(),seen.end(),name)!=seen.end())throw std::invalid_argument("Pink is reserved for validation; no duplicate stimuli");
+                seen.push_back(name);
+            }
+        }else if(flag=="--seconds"&&i<args.size()&&!secondsSeen){
+            secondsSeen=true;o.seconds=deepNumber(args[i++]);
+            if(o.seconds<.25||o.seconds>10)throw std::invalid_argument("Stimulus duration must be 0.25 to 10 seconds");
         }else throw std::invalid_argument("Invalid Deep Capture option");
     }
     if(o.folder.empty()||o.values.empty())throw std::invalid_argument("Missing capture destination or values");
     if(!o.state.empty()&&!deepfs::is_regular_file(o.state))throw std::invalid_argument("Saved plugin state missing");
+    if(o.levels.empty())o.levels.push_back(20*std::log10(o.settings.peak));
+    if(o.pointCount()>32||o.pointCount()*o.levels.size()*(o.training.size()+1)>192)
+        throw std::invalid_argument("Plan exceeds 32 parameter combinations or 192 audio pairs");
+    // Conservative nominal stereo estimate; actual latency is checked before every write.
+    auto nominal=std::ceil(o.settings.spec.sampleRate*(o.seconds+1.25))+o.settings.spec.blockSize;
+    if(nominal*16*o.pointCount()*o.levels.size()*(o.training.size()+1)>deepAudioBudget)
+        throw std::invalid_argument("Plan exceeds 2 GiB raw audio budget");
     return o;
 }
 inline std::string deepUtf8(const deepfs::path& p){auto s=p.u8string();return std::string(s.begin(),s.end());}
@@ -67,10 +137,10 @@ inline void deepWrite(const deepfs::path& path,const std::string& text){
 struct DeepPair{NullAudio input,output;std::size_t preroll=0,active=0;};
 // The host adapters use float32. Quantize the stimulus before processing.
 // Capture all measured silence and raw latency, not just the active payload.
-inline DeepPair captureDeepPair(Processor& p,ProcessSpec s,double peak,NullSignal kind){
+inline DeepPair captureDeepPair(Processor& p,ProcessSpec s,double peak,NullSignal kind,double seconds=2.,double hz=1000.){
     if(!s.blockSize||s.blockSize>65536)throw std::invalid_argument("Invalid block size");
-    auto x=makeNullSignal(s,peak,1000.,kind,2.);
-    auto active=static_cast<std::size_t>(x.rate)*2;
+    auto x=makeNullSignal(s,peak,hz,kind,seconds);
+    auto active=static_cast<std::size_t>(std::llround(s.sampleRate*seconds));
     bool stereo=p.supportsStereo();if(stereo)makeStereoNullSignal(x,active);
     p.reset();auto latency=p.latency();
     auto pre=((static_cast<std::size_t>(x.rate)+s.blockSize-1)/s.blockSize)*s.blockSize;
@@ -98,47 +168,70 @@ class DeepDataset{
     DeepOptions o_;
     std::ostringstream rows_;
     std::size_t points_=0;
+    std::uint64_t audioBytes_=0;
 public:
     DeepDataset(const DeepOptions& o,const std::string& format,const std::string& path,unsigned index,const std::string& name,const std::string& version,const std::string& identifier):o_(o){
         if(!deepfs::create_directory(o.folder))throw std::runtime_error("Dataset directory already exists or cannot be created");
         std::ostringstream m;m.imbue(std::locale::classic());
-        m<<"field,value\nschema_version,1\napplication_version,"<<csvCell(version)<<"\ntarget_format,"<<csvCell(format)
+        m<<"field,value\nschema_version,2\napplication_version,"<<csvCell(version)<<"\ntarget_format,"<<csvCell(format)
          <<"\nplugin_path,"<<csvCell(path)<<"\nplugin_index,"<<index<<"\nplugin_name,"<<csvCell(name)
          <<"\nplugin_identifier,"<<csvCell(identifier)<<"\nparameter_id,"<<csvCell(o.parameter)
-         <<"\nparameter_units,"<<(format=="VST3"?"normalized":"native")<<"\nexpected_points,"<<o.values.size()
+         <<"\nparameter_units,"<<(format=="VST3"?"normalized":"native")<<"\nsecond_parameter_id,"<<csvCell(o.secondParameter)<<"\nexpected_points,"<<o.pointCount()
+         <<"\nexpected_audio_pairs,"<<o.pointCount()*o.levels.size()*(o.training.size()+1)
          <<"\nstate_source,"<<(o.state.empty()?(o.overrides.empty()?"defaults":"defaults_with_overrides"):"saved_state")
          <<"\nsample_rate,"<<o.settings.spec.sampleRate<<"\nblock_size,"<<o.settings.spec.blockSize
          <<"\nrequested_peak,"<<std::setprecision(17)<<o.settings.peak
-         <<"\nactive_seconds,2\nnominal_preroll_seconds,1\nnominal_tail_seconds,0.25"
+         <<"\nactive_seconds,"<<o.seconds<<"\nsine_frequency_hz,"<<o.settings.frequency<<"\nnominal_preroll_seconds,1\nnominal_tail_seconds,0.25"
          <<"\nchannel_policy,native_mono_or_stereo_rotated_right_137_samples"
          <<"\naudio_format,float32_interleaved_wav\noutput_alignment,raw_no_alignment_or_gain_matching\n";
         deepWrite(o.folder/"manifest.csv",m.str());
+        std::ostringstream plan;plan.imbue(std::locale::classic());plan<<std::setprecision(17)<<"point,parameter_id,requested_value\n";
+        for(std::size_t i=0;i<o.pointCount();++i)for(auto [id,value]:o.controls(i))plan<<i+1<<','<<id<<','<<value<<'\n';
+        deepWrite(o.folder/"parameter-plan.csv",plan.str());
+        std::ostringstream excitation;excitation.imbue(std::locale::classic());excitation<<std::setprecision(17)<<"level_index,input_dbfs,role,stimulus,seconds\n";
+        for(std::size_t i=0;i<o.levels.size();++i){
+            for(auto& name:o.training)excitation<<i+1<<','<<o.levels[i]<<",training,"<<name<<','<<o.seconds<<'\n';
+            excitation<<i+1<<','<<o.levels[i]<<",validation,pink,"<<o.seconds<<'\n';
+        }
+        deepWrite(o.folder/"excitation-plan.csv",excitation.str());
         rows_.imbue(std::locale::classic());rows_<<std::setprecision(17);
-        rows_<<"point,parameter_value,role,stimulus,input_wav,output_wav,channels,frames,preroll_frames,active_frames,latency_frames,state_file,parameter_file\n";
+        rows_<<"point,parameter_value,role,stimulus,input_wav,output_wav,channels,frames,preroll_frames,active_frames,latency_frames,state_file,parameter_file,second_parameter_value,input_dbfs,level_index\n";
         deepWrite(o.folder/"captures.csv",rows_.str());
     }
     deepfs::path beginPoint(){
         auto dir=o_.folder/("point-"+std::to_string(points_+1));
         if(!deepfs::create_directory(dir))throw std::runtime_error("Cannot create capture point");return dir;
     }
-    void capturePoint(Processor& p,const deepfs::path& dir,double actual,const std::string& state){
+    void capturePoint(Processor& p,const deepfs::path& dir,const std::vector<double>& actual,const std::string& state,const std::function<void()>& verify={}){
         auto prefix=dir.filename().string()+"/";
-        struct Signal{const char* name;const char* role;NullSignal kind;};
-        for(auto signal:{Signal{"sweep","training",NullSignal::sweep},Signal{"multitone","training",NullSignal::multitone},Signal{"pink","validation",NullSignal::pink}}){
-            auto pair=captureDeepPair(p,o_.settings.spec,o_.settings.peak,signal.kind);
-            auto in=std::string(signal.name)+"-input.wav",out=std::string(signal.name)+"-output.wav";
+        if(actual.size()!=o_.controls(points_).size())throw std::runtime_error("Missing parameter readback");
+        auto signals=o_.training;signals.push_back("pink");
+        for(std::size_t level=0;level<o_.levels.size();++level)for(auto& name:signals){
+            if(verify)verify();
+            auto peak=std::pow(10.,o_.levels[level]/20.);
+            auto pair=captureDeepPair(p,o_.settings.spec,peak,deepSignal(name),o_.seconds,o_.settings.frequency);
+            if(verify)verify();
+            auto channels=pair.input.right.empty()?1:2;
+            std::uint64_t bytes=112+8ull*channels*pair.input.samples.size();
+            if(bytes>deepAudioBudget-audioBytes_)throw std::runtime_error("2 GiB raw audio budget reached");
+            if(deepfs::space(dir).available<bytes+1024*1024)throw std::runtime_error("Insufficient free space for capture");
+            audioBytes_+=bytes;
+            auto stem=(o_.levels.size()==1?std::string{}:"level-"+std::to_string(level+1)+"-")+name;
+            auto in=stem+"-input.wav",out=stem+"-output.wav";
             writeFloatWav(dir/in,pair.input.rate,pair.input.samples,pair.input.right);
             writeFloatWav(dir/out,pair.output.rate,pair.output.samples,pair.output.right);
-            rows_<<points_+1<<',';if(o_.parameter!="-")rows_<<actual;
-            rows_<<','<<signal.role<<','<<signal.name<<','<<prefix<<in<<','<<prefix<<out<<','
-                 <<(pair.input.right.empty()?1:2)<<','<<pair.input.samples.size()<<','<<pair.preroll<<','<<pair.active<<','<<pair.output.latency<<','
-                 <<(state.empty()?"":prefix+state)<<','<<prefix<<"parameters.csv\n";
+            rows_<<points_+1<<',';if(!actual.empty())rows_<<actual[0];
+            rows_<<','<<(name=="pink"?"validation":"training")<<','<<name<<','<<prefix<<in<<','<<prefix<<out<<','
+                 <<channels<<','<<pair.input.samples.size()<<','<<pair.preroll<<','<<pair.active<<','<<pair.output.latency<<','
+                 <<(state.empty()?"":prefix+state)<<','<<prefix<<"parameters.csv,";
+            if(actual.size()>1)rows_<<actual[1];
+            rows_<<','<<o_.levels[level]<<','<<level+1<<'\n';
         }
         ++points_;deepWrite(o_.folder/"captures.csv",rows_.str());std::cout<<"deep_point="<<points_<<'\n';
     }
     void finish(){
-        if(points_!=o_.values.size())throw std::runtime_error("Incomplete dataset");
-        deepWrite(o_.folder/"COMPLETE","OPA behavioural dataset schema 1\n");
+        if(points_!=o_.pointCount())throw std::runtime_error("Incomplete dataset");
+        deepWrite(o_.folder/"COMPLETE","OPA behavioural dataset schema 2\n");
         std::cout<<"deep_points="<<points_<<"\ndeep_end=1\n";
     }
 };

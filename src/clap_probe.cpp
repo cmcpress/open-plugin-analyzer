@@ -477,17 +477,25 @@ int main(int argc,char** argv)
             std::vector<std::string> args;for(int i=4;i<argc;++i)args.push_back(utf8(fs::path(argv[i])));
             auto o=opa::parseDeepOptions(args);
             opa::DeepDataset ds(o,"CLAP",utf8(fs::path(argv[2])),static_cast<unsigned>(index),desc->name?desc->name:"",OPA_APP_VERSION,desc->id);
-            for(double value:o.values){
+            for(std::size_t i=0;i<o.pointCount();++i){
                 ClapProcessor point(m,desc->id);
                 if(!o.state.empty())point.loadState(o.state);
                 for(auto& [id,v]:o.overrides)point.setParam(opa::deepId(id),v);
-                double actual=0;
-                if(o.parameter!="-"){point.setParam(opa::deepId(o.parameter),value);actual=point.readParam(opa::deepId(o.parameter));}
+                auto controls=o.controls(i);std::vector<double> actual;
+                for(auto [id,value]:controls)point.setParam(id,value);
+                for(auto [id,value]:controls){
+                    auto v=point.readParam(id);
+                    if(std::abs(v-value)>1e-6*std::max(1.,std::abs(value)))throw std::runtime_error("Parameter combination not accepted");
+                    actual.push_back(v);
+                }
                 auto dir=ds.beginPoint();std::string state;
                 if(point.hasState()){state="state.opa-state";point.saveState(dir/state);}
                 point.writeDeepParams(dir/"parameters.csv");point.prepare(o.settings.spec);
-                auto check=[&]{if(o.parameter!="-"){auto v=point.readParam(opa::deepId(o.parameter));if(std::abs(v-actual)>1e-6*std::max(1.,std::abs(actual)))throw std::runtime_error("Parameter changed during capture");}};
-                check();ds.capturePoint(point,dir,actual,state);check();
+                auto check=[&]{for(std::size_t j=0;j<controls.size();++j){
+                    auto v=point.readParam(controls[j].first);
+                    if(std::abs(v-actual[j])>1e-6*std::max(1.,std::abs(actual[j])))throw std::runtime_error("Parameter changed during capture");
+                }};
+                ds.capturePoint(point,dir,actual,state,check);
             }
             ds.finish();return 0;
         }
