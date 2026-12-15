@@ -29,6 +29,7 @@
 #include <memory>
 #include <thread>
 #include <iostream>
+#include <typeinfo>
 #if JUCE_WINDOWS
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -559,6 +560,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     static constexpr int64 logLimit=4*1024*1024;
     std::unique_ptr<FileChooser> presetChooser;
     std::unique_ptr<FileChooser> exportChooser;
+    std::unique_ptr<FileChooser> deepChooser;
     std::map<std::string,std::string> measurementMeta;
     String lastCsv;
     std::vector<opa::CsvTable> lastTables;
@@ -1441,8 +1443,33 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             if(complete)File(String::fromUTF8(opa::deepUtf8(folder).c_str())).revealToUser();
         }catch(const std::exception& e){hardwareDeepFailed(String::fromUTF8(e.what()));}
     }
+    // Separate each modal transition from the preceding callback. In JUCE 8 the
+    // auto-deleted AlertWindow and the FileChooser's platform implementation can
+    // still be alive while their completion callbacks are running.
+    void chooseDeepDatasetFolder(String title,std::function<void(File)> done){
+        auto safe=Component::SafePointer<MainView>(this);
+        MessageManager::callAsync([safe,title,done=std::move(done)]()mutable{
+            auto* v=safe.getComponent();if(!v||v->busy||v->deepChooser)return;
+            // Avoid the Windows native chooser's cross-thread modal owner in this
+            // two-dialog workflow. Use the same JUCE-managed picker on both OSes.
+            auto initial=v->workflowTest?v->stateDirectory:File::getSpecialLocation(File::userDocumentsDirectory);
+            v->deepChooser=std::make_unique<FileChooser>(title,initial,"*",false,false,v);
+            v->uiTrace("DEEP DIALOG","opening folder picker | "+v->uiInputState());
+            v->deepChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,[safe,done=std::move(done)](const FileChooser& fc)mutable{
+                auto parent=fc.getResult();
+                MessageManager::callAsync([safe,parent,done=std::move(done)]()mutable{
+                    auto* self=safe.getComponent();if(!self)return;
+                    self->deepChooser.reset();
+                    self->uiTrace("DEEP DIALOG","folder picker released | "+self->uiInputState());
+                    if(self->busy)return;
+                    if(!parent.isDirectory()){self->status.setText("Deep Capture cancelled",dontSendNotification);self->setBusy(false);return;}
+                    done(parent);
+                });
+            });
+        });
+    }
     void startHardwareDeep(){
-        if(busy||!hardwareWindow||hardwareWindow->isVisible()||!hardwareArm.getToggleState())return;
+        if(busy||deepChooser||!hardwareWindow||hardwareWindow->isVisible()||!hardwareArm.getToggleState())return;
         auto& view=hardwareWindow->view();if(!view.canMeasure()||hardwareArmedRoute!=view.route()){syncHardware();return;}
         auto safe=Component::SafePointer<MainView>(this);bool existing=bool(hardwareDeep);
         auto* dialog=new AlertWindow("Hardware Deep Capture",existing?"Enter the next actual knob/switch positions. No output until confirmed.":"Enter device identity and actual knob/switch positions. Fixed 2-second sweep, multitone and pink validation at the current level. Optional core analyses add real-time captures. Each manual point requires re-arming.",MessageBoxIconType::NoIcon,this);
@@ -1477,12 +1504,11 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 self->status.setText("Enter device name and 1-16 raw or 1-4 core settings",dontSendNotification);return;
             }
             auto count=countText.getIntValue(),db=self->level.getSelectedId()-101;
-            self->exportChooser=std::make_unique<FileChooser>("Choose parent folder for hardware dataset",File::getSpecialLocation(File::userDocumentsDirectory),"*");
-            self->exportChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,[safe,device,count,core,db,start](const FileChooser& fc){
-                auto* v=safe.getComponent();if(!v||v->busy||!v->hardwareMode()||!v->hardwareWindow||!v->hardwareArm.getToggleState()||!fc.getResult().isDirectory())return;
+            self->chooseDeepDatasetFolder("Choose parent folder for hardware dataset",[safe,device,count,core,db,start](File parent){
+                auto* v=safe.getComponent();if(!v||v->busy||!v->hardwareMode()||!v->hardwareWindow||!v->hardwareArm.getToggleState()||!parent.isDirectory())return;
                 try{
                     auto& hw=v->hardwareWindow->view();if(!hw.canMeasure()||v->hardwareArmedRoute!=hw.route())throw std::runtime_error("Re-arm calibrated hardware");
-                    auto folder=fc.getResult().getNonexistentChildFile("OPA-hardware-deep","",false);
+                    auto folder=parent.getNonexistentChildFile("OPA-hardware-deep","",false);
                     v->hardwareDeep=std::make_unique<opa::HardwareDeepDataset>(std::filesystem::u8path(folder.getFullPathName().toStdString()),hw.spec(),hw.route().toStdString(),device.toStdString(),hw.deepCalibration(),hw.calibrationDelay(),hw.rightCalibrationDelay(),hw.stereoEnabled(),db,count,core,OPA_APP_VERSION);
                     start();
                 }catch(const std::exception& e){v->hardwareDeepFailed(String::fromUTF8(e.what()));}
@@ -1490,7 +1516,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         }),true);
     }
     void startDeepCapture(){
-        if(busy||hardwareMode()||sessionRunning||chainTarget()||types.getSelectedId()<=0)return;
+        if(busy||deepChooser||hardwareMode()||sessionRunning||chainTarget()||types.getSelectedId()<=0)return;
         auto key=pluginKey();StringArray args{clap()?"--params":"--params-vst3",currentPath,String(types.getSelectedId()-1)};
         if(!clap())args.addArray(settings());appendPluginSettings(args);
         launch("Reading capture parameters...",supervised(tool(),args,30000),35000,[this,key](Result r){
@@ -1517,8 +1543,11 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             dialog->addButton("Choose folder",1,KeyPress(KeyPress::returnKey));
             dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
             auto safe=Component::SafePointer<MainView>(this);
+            uiTrace("DEEP DIALOG","opening configuration");
             dialog->enterModalState(true,ModalCallbackFunction::create([safe,dialog,ids,key](int result){
-                auto* self=safe.getComponent();if(result!=1||!self||self->busy||self->pluginKey()!=key)return;
+                auto* self=safe.getComponent();if(!self||self->busy||self->pluginKey()!=key)return;
+                self->uiTrace("DEEP DIALOG","configuration result="+String(result)+" | "+self->uiInputState());
+                if(result!=1){self->status.setText("Deep Capture cancelled",dontSendNotification);return;}
                 auto index=dialog->getComboBoxComponent("parameter")->getSelectedItemIndex();
                 if(index<0||index>=ids.size())return;
                 auto id=ids[index],values=id=="-"?String("-"):dialog->getTextEditorContents("values").trim();
@@ -1536,10 +1565,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 plan.add("--analysis");plan.add(profile==2?"full":profile==1?"core":"none");
                 StringArray command{self->clap()?"--deep-clap":"--deep-vst3",self->currentPath,String(self->types.getSelectedId()-1)};
                 command.addArray(self->settings());auto worker=self->tool();StringArray state;self->appendPluginSettings(state);
-                self->exportChooser=std::make_unique<FileChooser>("Choose parent folder for new dataset",File::getSpecialLocation(File::userDocumentsDirectory),"*");
-                self->exportChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectDirectories,[safe,key,command,worker,state,id,values,plan](const FileChooser& fc)mutable{
-                    auto* view=safe.getComponent();if(!view||view->busy||view->pluginKey()!=key||view->hardwareMode()||view->sessionRunning)return;
-                    auto parent=fc.getResult();if(!parent.isDirectory())return;
+                self->chooseDeepDatasetFolder("Choose parent folder for new dataset",[safe,key,command,worker,state,id,values,plan](File parent)mutable{
+                    auto* view=safe.getComponent();if(!view||view->busy||view->pluginKey()!=key||view->hardwareMode()||view->sessionRunning||view->chainTarget()||!parent.isDirectory())return;
                     auto folder=parent.getNonexistentChildFile("OPA-deep-capture","",false);
                     command.add(folder.getFullPathName());command.add(id);command.add(values);command.addArray(plan);command.addArray(state);
                     view->launch("Deep Capture running - Cancel stops worker; incomplete datasets have no COMPLETE marker",supervised(worker,command,540000),545000,[safe,folder](Result measured){
@@ -1547,7 +1574,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                             bool ok=measured.code==0&&field(measured.output,"deep_end")=="1"&&folder.getChildFile("COMPLETE").existsAsFile();
                             v->log.setText(measured.output.substring(0,16384),false);
                             v->status.setText(ok?"Deep Capture complete: "+field(measured.output,"deep_points")+" settings; "+field(measured.output,"deep_analysis_completed")+" analyses, "+field(measured.output,"deep_analysis_unavailable")+" unavailable":"Deep Capture failed - incomplete dataset; see Logs",dontSendNotification);
-                            if(ok)folder.revealToUser();
+                            v->uiTrace("DEEP DIALOG","worker finished | "+v->uiInputState());
+                            if(ok&&!v->workflowTest)folder.revealToUser();
                         }
                     });
                 });
@@ -2652,7 +2680,7 @@ public:
         discover.onClick();
     }
     int workflowTestResult(){
-        if(Time::getMillisecondCounterHiRes()-testStarted>95000)return 1;
+        if(Time::getMillisecondCounterHiRes()-testStarted>120000)return 1;
         if(testPhase==-1&&!busy){
             if(!status.getText().startsWith("Found ")||!discover.isEnabled()||!list.isEnabled()||!linearTab.isEnabled()||autoRefresh.getToggleState())return 1;
             testPhase=0;addPath(testPlugin);list.selectRow(paths.indexOf(testPlugin));
@@ -2749,7 +2777,43 @@ public:
             testPhase=13;selectTab(2);
         }
         if(testPhase==13&&!busy){
-            return valid&&plot.hasData()&&measure.isEnabled()&&linearTab.isEnabled()?0:1;
+            if(!valid||!plot.hasData()||!measure.isEnabled()||!linearTab.isEnabled())return 1;
+            testPhase=16;startDeepCapture();return -1;
+        }
+        // Exercise the same async dialog callbacks as the interactive workflow.
+        // Check that cancelling both stages leaves the actual tab hit-testable.
+        auto deepUiReady=[this]{
+            auto* hit=getComponentAt(getLocalPoint(&linearTab,linearTab.getLocalBounds().getCentre()));
+            return !busy&&!deepChooser&&Component::getNumCurrentlyModalComponents()==0&&
+                !linearTab.isCurrentlyBlockedByAnotherModalComponent()&&linearTab.isEnabled()&&
+                measure.isEnabled()&&(hit==&linearTab||(hit&&linearTab.isParentOf(hit)));
+        };
+        if(testPhase==16&&!busy){
+            if(auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent())){
+                testPhase=17;dialog->exitModalState(0);return -1;
+            }
+        }
+        if(testPhase==17&&deepUiReady()&&status.getText()=="Deep Capture cancelled"){
+            testPhase=18;startDeepCapture();return -1;
+        }
+        if((testPhase==18||testPhase==21)&&!busy){
+            if(auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent())){
+                dialog->getComboBoxComponent("analysis")->setSelectedItemIndex(0,dontSendNotification);
+                dialog->getTextEditor("seconds")->setText("0.25",false);
+                dialog->getTextEditor("training")->setText("sweep",false);
+                testPhase=testPhase==18?19:22;dialog->exitModalState(1);return -1;
+            }
+        }
+        if((testPhase==19||testPhase==22)&&deepChooser){
+            if(auto* dialog=dynamic_cast<FileChooserDialogBox*>(Component::getCurrentlyModalComponent())){
+                bool accept=testPhase==22;testPhase=accept?23:20;dialog->exitModalState(accept?1:0);return -1;
+            }
+        }
+        if(testPhase==20&&deepUiReady()&&status.getText()=="Deep Capture cancelled"){
+            testPhase=21;startDeepCapture();return -1;
+        }
+        if(testPhase==23&&deepUiReady()&&status.getText().startsWith("Deep Capture complete")){
+            return stateDirectory.getChildFile("OPA-deep-capture").getChildFile("COMPLETE").existsAsFile()?0:1;
         }
         if((testPhase==0||testPhase==14||testPhase==15)&&!busy&&!sessionRunning)return 1;
         return -1;
@@ -2898,10 +2962,30 @@ public:
             " measure="+String(measure.isEnabled()?1:0)+" tabs="+String(linearTab.isEnabled()?1:0)+" cancel="+String(cancelWork.isEnabled()?1:0)+
             " export="+String(exportCsv.isEnabled()?1:0)+" | "+status.getText()+" | "+extra);
     }
+    String uiComponentTag(Component* c)const{
+        if(!c)return "none";
+        if(c==this)return "main";
+        if(c==getTopLevelComponent())return "window";
+        // Component class and static button caption only; never editable text.
+        auto name=String(typeid(*c).name());
+        if(auto* b=dynamic_cast<Button*>(c);b&&isParentOf(b))name+="["+b->getButtonText()+"]";
+        return name+" enabled="+String(c->isEnabled()?1:0);
+    }
+    String uiInputState(){
+        auto mouse=Desktop::getInstance().getMainMouseSource();
+        return "modal_count="+String(Component::getNumCurrentlyModalComponents())+
+            " modal="+uiComponentTag(Component::getCurrentlyModalComponent())+
+            " modal_blocked="+String(isCurrentlyBlockedByAnotherModalComponent()?1:0)+
+            " hit_component="+uiComponentTag(getComponentAt(getMouseXYRelative()))+
+            " mouse_component="+uiComponentTag(mouse.getComponentUnderMouse())+
+            " dragging="+String(mouse.isDragging()?1:0)+
+            " focus="+uiComponentTag(Component::getCurrentlyFocusedComponent());
+    }
     void mouseDown(const MouseEvent& e) override{
         auto* c=e.eventComponent;
+        uiTrace("COMPONENT DOWN",uiComponentTag(c));
         // Log analyzer controls, never text contents or clicks in other applications.
-        for(auto* target:{&discover,&browse,&advanced,&chainsButton,&hardwareButton,&validationButton,&measure,&cancelWork,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&exportCsv,&editPlugin,&closeEditor,&openLogs}){
+        for(auto* target:{&discover,&browse,&advanced,&chainsButton,&hardwareButton,&validationButton,&deepButton,&replicaButton,&measure,&cancelWork,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&exportCsv,&editPlugin,&closeEditor,&openLogs}){
             if(c==target||(c&&target->isParentOf(c))){uiTrace("CLICK",target->getButtonText());return;}
         }
         if(c==&list||(c&&list.isParentOf(c)))uiTrace("CLICK","Plugin library");
@@ -2909,12 +2993,13 @@ public:
     }
     void mouseUp(const MouseEvent& e) override{
         auto* c=e.eventComponent;
+        uiTrace("COMPONENT UP",uiComponentTag(c));
         if(c==&discover||(c&&discover.isParentOf(c)))uiTrace("RELEASE","Discover");
         else if(c==&list||(c&&list.isParentOf(c)))uiTrace("RELEASE","Plugin library");
     }
     ~MainView() override {
         removeMouseListener(this);hardwareDeepClosing=true;hardwareDeep.reset();validationWindow.reset();hardwareWindow.reset();diagnostic("STOP","Application closing");stopTimer();if(busy&&workerCancel!=File{})workerCancel.replaceWithText("cancel\n");
-        presetChooser.reset();exportChooser.reset();chooser.reset();
+        deepChooser.reset();presetChooser.reset();exportChooser.reset();chooser.reset();
         if(worker.joinable())worker.join();
         stateDirectory.deleteRecursively();
         setLookAndFeel(nullptr);
@@ -3097,11 +3182,11 @@ class Window final:public DocumentWindow,private Timer,private KeyListener{
         view->updateUiPulse(rendererName);
 #if JUCE_WINDOWS
         if(nativeDown!=loggedDown||nativeUp!=loggedUp){
-            view->uiTrace("NATIVE MOUSE","down="+String(nativeDown-loggedDown)+" up="+String(nativeUp-loggedUp));loggedDown=nativeDown;loggedUp=nativeUp;
+            view->uiTrace("NATIVE MOUSE","down="+String(nativeDown-loggedDown)+" up="+String(nativeUp-loggedUp)+" | "+view->uiInputState());loggedDown=nativeDown;loggedUp=nativeUp;
         }
 #endif
         if(state!=previousNativeState||now-lastHeartbeat>=5000){
-            view->uiTrace(state!=previousNativeState?"WINDOW":"HEARTBEAT",state+" renderer="+rendererName);
+            view->uiTrace(state!=previousNativeState?"WINDOW":"HEARTBEAT",state+" renderer="+rendererName+" | "+view->uiInputState());
             previousNativeState=state;lastHeartbeat=now;
         }
     }
