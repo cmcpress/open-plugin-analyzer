@@ -1,0 +1,86 @@
+# OPA feature request log
+
+Last updated: 16 December 2026
+
+This is a living backlog for OpenPluginAnalyzer (OPA), separate from ROADMAP.md (development history and direction) and DEVELOPMENT.md (implementation and verification evidence). It tracks requested work, not released features. OPA is a general-purpose measurement, behavioural capture and validation workstation; it does not create or clone commercial plugins.
+
+## Status and priority
+
+- **Accepted:** explicitly requested or approved, not yet implemented.
+- **Proposed:** suggested for discussion; no implementation or release commitment.
+- **In progress / implemented / verified:** update when work starts, code lands, and acceptance evidence is available, respectively.
+- **P1:** improves measurement accuracy, interpretation or reproducibility; **P2:** workflow or coverage improvement; **P3:** longer-term expansion.
+- Never delete completed or declined requests; append the decision, version/commit and verification evidence.
+
+## Index
+
+| ID | Feature | Priority | Status |
+|---|---|---|---|
+| FR-001 | Effective compression ratio versus input level | P1 | Accepted |
+| FR-002 | Configurable and adaptive dynamics observation | P1 | Proposed |
+| FR-003 | Deep Capture dataset inspector and comparison | P1 | Proposed |
+| FR-004 | Repeatability, uncertainty and measurement validity | P1 | Proposed |
+| FR-005 | Dedicated dynamic excitation and memory measurements | P1 | Proposed |
+| FR-006 | Sample-rate-aware extended measurement bandwidth | P2 | Proposed |
+| FR-007 | Stereo dynamics and sidechain testing | P2 | Proposed |
+| FR-008 | Capture presets, preflight and recoverable capture plans | P2 | Proposed |
+| FR-009 | Advanced hardware capture and calibrated matching | P3 | Proposed |
+
+## FR-001 — Effective compression ratio versus input level
+
+- Requested by project owner: 16 December 2026.
+- Motivation: v0.1.59 accurately measures the settled bidirectional transfer curve, but a global equivalent soft-knee fit can obscure local slope. A verified commercial compressor at its maximum normalized ratio had effective output/input slope corresponding to approximately 27.7:1 across -20 to 0 dBFS, 70.8:1 across -10 to 0 dBFS and 96.6:1 across -5 to 0 dBFS. These are observed range-based ratios, not plugin control readbacks.
+- Scope: derive a local slope from measured settled output fundamental level versus input peak level in dB. Use a documented local regression window; report actual bounds, slope, effective ratio (1/slope), fit quality and branch agreement. Do not invent a finite ratio for near-zero slope (limiter), invalid or unsettled samples; distinguish expansion, non-monotonic response and invalid measurements. Retain ascending/descending curves separately and do not treat the equivalent global ratio as the nominal control value.
+- Deliverables: versioned machine-readable CSV within the existing Comprehensive dynamics analysis, measurement summary and optional plot in the dynamics view; preserve backward compatibility and existing capture data. Clearly distinguish local, interval and global equivalent ratios.
+- Acceptance: 1:1 gain, hard-knee fixed ratio, soft-knee, level-dependent ratio, limiting and unsettled synthetic fixtures; verify edge windows and noise robustness; reproduce independently calculated slopes from a real user-provided capture. No commercial product profiling requirement.
+
+## FR-002 — Configurable and adaptive dynamics observation
+
+- Proposed from v0.1.59's bounded settling policy (about 0.5–3 seconds per plateau; fixed Deep Capture step input levels and observation duration).
+- Allow configurable input range, plateau margin/dwell limits, gain-stability tolerance and attack/release observation windows. Optional adaptive time extension within a validated budget, and export all actual times and termination reasons. Avoid implying that slow/automatic devices have failed when their behaviour is merely unresolved.
+- Acceptance: known fast and slow compressors, auto/program-dependent memory cases and constant gain; preserve original raw time series; show progress, cancellation and bounded runtime.
+
+## FR-003 — Deep Capture dataset inspector and comparison
+
+- Open a saved capture without the target plugin. Display its manifest, parameter/level grid, settled and transient curves, phase/IR, distortion, noise, stereo crosstalk and independent validation pairs.
+- Compare two captures point by point across version, control, level, block-size or sample-rate changes; warn when settings differ, do not silently interpolate or align, support searchable/filterable results and export a comparison summary with units.
+- Acceptance: read schema 3/4 and older supported capture records, distinguish unavailable from failed or incomplete, verify identical capture and intentionally altered fixtures; no plugin executable or proprietary state upload.
+
+## FR-004 — Repeatability, uncertainty and measurement validity
+
+- Optional repeat measurements across resets and independent seeds; report repeat-to-repeat spread, measurement floor, confidence/validity flags, deterministic versus nonrepeatable residuals and comparisons against known-answer fixtures.
+- Distinguish truly stochastic behaviour from initialization, drift, block-size, insufficient settling and numerical artefacts; expose unavailable reasons and actual analysis settings in both GUI and exports.
+- Acceptance: deterministic linear fixture, noisy fixture with known variance, stateful and time-varying fixtures, and user input/output validation. Do not label a nonrepeatable residual as physical noise without evidence.
+
+## FR-005 — Dedicated dynamic excitation and memory measurements
+
+- Optional Deep Capture stimuli: stepped-level tones with variable hold/release, tone bursts of multiple durations, repeated transient trains, multilevel envelopes and varied conditioning histories. Preserve raw input/output WAVs and per-event stimulus metadata as well as fitted values.
+- Include level/frequency-dependent attack/release, overshoot, hold, recovery and program-dependent memory; design held-out stimuli independently from training signals.
+- Acceptance: known compressor/gate/limiter envelope fixtures, slow recovery and hysteresis cases; explicit finite budgets, reproducible seeds and validation pairs. No assumption that one time constant describes all processors.
+
+## FR-006 — Sample-rate-aware extended measurement bandwidth
+
+- Add explicit requested frequency ceiling and measurement/plot/export bandwidth controls, validated against Nyquist and analysis-specific observable harmonic limits; retain the audio-band default. Preserve the full causal IR.
+- Allow e.g. 40 kHz measurements at 96/192 kHz when suitable, without claiming meaningful ultrasonic response at 48 kHz. Compare sample-rate-dependent filters and distinguish band limits of excitation, analysis, hardware and plot.
+- Acceptance: known low/high-frequency filter and aliasing fixtures across rates, reject out-of-band requests, consistent labels and CSV metadata.
+
+## FR-007 — Stereo dynamics and sidechain testing
+
+- Extend Deep Capture beyond ordinary stereo response to unequal L/R excitation, independent burst/level sequences, stereo-link behaviour, cross-channel gain modulation and DAW-style external sidechain routing where supported.
+- Export channel routing, detector stimulus and simultaneous channel responses; distinguish linear crosstalk from nonlinear control coupling.
+- Acceptance: linked and unlinked two-channel compressor fixtures, mid/side and sidechain-trigger fixtures, capability checks for formats/targets that do not expose extra input buses.
+
+## FR-008 — Capture presets, preflight and recoverable capture plans
+
+- Save named reusable capture plans with exact parameter identities and values, stimulus roles, analysis profile, time/budget estimates and sample rate. Preview workload and output/headroom risk; show per-stage progress and actual elapsed time.
+- Explore explicit, integrity-checked resume of incomplete datasets only when plugin identity, saved state, full settings and completed records match; preserve the original incomplete folder and never silently overwrite.
+- Acceptance: plan round-trip, mismatch rejection, interrupted/resumed capture without duplicate or missing records, compatibility with old capture plans.
+
+## FR-009 — Advanced hardware capture and calibrated matching
+
+- Extend hardware Deep Capture with configurable stimulus/level plans, comprehensive analyses where physically feasible, repeatability, interface loopback compensation, safe calibrated levels, channel routing and systematic hardware-to-plugin discrepancy reports.
+- Acceptance: simulated calibrated interface tests followed by real interface/route verification; explicit calibration uncertainty, latency and physical safety limits.
+
+## Decision log
+
+- 2026-12-16: FR-001 accepted by project owner; all other entries are proposals, not commitments. Keep 0.1.59 as the verified compression-capture baseline; no version bump for this backlog.

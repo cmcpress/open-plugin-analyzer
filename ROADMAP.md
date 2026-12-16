@@ -1,5 +1,7 @@
 # OpenPluginAnalyzer roadmap
 
+**Feature requests:** [Living feature request log](FEATURE_REQUESTS.md) — accepted requests and proposed improvements, separate from implementation history.
+
 Goal: open-source plugin and hardware analysis, behavioural capture and validation of independently developed replicas. Measurements must be mathematically validated and reproducible. Replica development, DSP code generation, neural training and VST creation are outside OPA's scope.
 
 ## Phase 1 — Measurement confidence
