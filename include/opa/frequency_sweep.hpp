@@ -39,7 +39,7 @@ inline std::set<std::size_t> harmonicFrequencyBins(ProcessSpec spec,std::size_t 
     return bins;
 }
 inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,std::size_t n,
-        double start,double stop,int divisions,int basis,std::ostream& out,int selectedChannel=-1,const MeasurementRunner* runner=nullptr,bool adaptive=false,const std::function<void(std::size_t,std::size_t)>& onCell={}){
+        double start,double stop,int divisions,int basis,std::ostream& out,int selectedChannel=-1,const MeasurementRunner* runner=nullptr,bool adaptive=false,const std::function<void(std::size_t,std::size_t)>& onCell={},const std::set<std::size_t>* fixedGrid=nullptr){
     if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||
        !spec.blockSize||spec.blockSize>65536||!std::has_single_bit(n)||n<1024||n>1048576||
        !std::isfinite(inputPeak)||inputPeak<=0||inputPeak>1||
@@ -47,7 +47,15 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
        divisions<1||divisions>96||basis<0||basis>2)
         throw std::invalid_argument("Invalid harmonic frequency sweep settings");
     const auto step=spec.sampleRate/n;
-    const auto bins=harmonicFrequencyBins(spec,n,start,stop,adaptive?1:divisions);
+    auto bins=harmonicFrequencyBins(spec,n,start,stop,adaptive?1:divisions);
+    // Deep Capture may acquire the union of two fixed mono grids once.
+    // Explicit grids preserve actual FFT bins, never interpolated frequencies.
+    if(fixedGrid){
+        if(adaptive||basis!=0||fixedGrid->size()<2||fixedGrid->size()>1600||
+           *fixedGrid->begin()!=*bins.begin()||*fixedGrid->rbegin()!=*bins.rbegin())
+            throw std::invalid_argument("Invalid shared harmonic grid");
+        bins=*fixedGrid;
+    }
     if(adaptive&&basis!=0)throw std::invalid_argument("Adaptive frequency sweep currently uses mono basis");
     if(selectedChannel<-1||selectedChannel>4||(selectedChannel>=0&&basis!=(selectedChannel==0?0:selectedChannel<=2?1:2)))throw std::invalid_argument("Invalid selected channel");
     p.prepare(spec);if(basis&&!p.supportsStereo())throw std::runtime_error("Stereo sweep requires a stereo input/output layout");

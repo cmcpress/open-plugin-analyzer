@@ -160,9 +160,69 @@ struct DeepSharedTone{
     std::optional<AliasResult> result;
     std::string acquisitionTask;
 };
+// Shared fixed-grid row: one coherent observation for each unique FFT bin at
+// exactly the same drive level. Not a cross-setting cache or repeatability test.
+struct DeepSharedGrid{
+    ProbeSettings sweep;
+    int db=0;
+    std::set<std::size_t> sweepBins,mapBins,unionBins;
+    std::string acquisitionTask,record;
+    std::size_t overlap()const{return sweepBins.size()+mapBins.size()-unionBins.size();}
+    void view(Processor& p,bool mapView,std::ostream& out,const std::function<void(std::size_t,std::size_t)>& onCell){
+        const auto& requested=mapView?mapBins:sweepBins;
+        const bool acquiring=record.empty();
+        if(acquiring){
+            std::ostringstream raw;raw.imbue(std::locale::classic());
+            auto it=unionBins.begin();std::size_t completed=0;
+            emitFrequencySweep(p,sweep.spec,sweep.peak,sweep.fftSize,sweep.frequencyStart,sweep.frequencyStop,
+                sweep.frequencyDivisions,0,raw,0,nullptr,false,[&](std::size_t,std::size_t){
+                    if(it==unionBins.end())throw std::runtime_error("Unexpected shared grid progress");
+                    if(requested.contains(*it)){++completed;if(onCell)onCell(completed,requested.size());}
+                    ++it;
+                },&unionBins);
+            if(it!=unionBins.end())throw std::runtime_error("Incomplete shared grid");
+            record=raw.str();acquisitionTask=mapView?"distortion-map":"frequency-sweep";
+        }
+        // Split the original measured records by the exact acquisition order.
+        // Numeric payload is preserved verbatim; no floating-text frequency matching.
+        std::istringstream lines(record);std::string line;
+        auto it=unionBins.begin();std::size_t count=0;bool keep=false,end=false;
+        while(std::getline(lines,line)){
+            if(line.starts_with("frequency_sweep_points=")){
+                out<<"frequency_sweep_points="<<requested.size()<<'\n';
+            }else if(line.starts_with("frequency_sweep=")){
+                if(it==unionBins.end())throw std::runtime_error("Unexpected shared grid cell");
+                keep=requested.contains(*it++);if(keep){out<<line<<'\n';++count;}
+            }else if(line.starts_with("frequency_harmonic=")){
+                if(keep)out<<line<<'\n';
+            }else{
+                out<<line<<'\n';if(line=="frequency_sweep_end=1")end=true;
+            }
+        }
+        if(!end||it!=unionBins.end()||count!=requested.size()||!out)throw std::runtime_error("Incomplete shared grid view");
+        if(!acquiring&&onCell)onCell(requested.size(),requested.size());
+    }
+};
+inline std::optional<DeepSharedGrid> deepShareGrid(const std::vector<DeepAnalysisTask>& jobs){
+    auto a=std::find_if(jobs.begin(),jobs.end(),[](auto& j){return j.id=="frequency-sweep";});
+    auto b=std::find_if(jobs.begin(),jobs.end(),[](auto& j){return j.id=="distortion-map";});
+    if(a==jobs.end()||b==jobs.end()||a->adaptiveFrequency||a->linear||b->linear)return {};
+    const auto& x=a->settings;const auto& y=b->settings;
+    if(!x.frequencySweep||!y.distortionMap||x.frequencyBasis!=0||y.mapChannel!=0||
+       x.spec.sampleRate!=y.spec.sampleRate||x.spec.blockSize!=y.spec.blockSize||x.fftSize!=y.fftSize||
+       x.frequencyStart!=y.frequencyStart||x.frequencyStop!=y.frequencyStop||y.mapStep<=0)return {};
+    for(int db=y.mapLow;db<=y.mapHigh;db+=y.mapStep)if(x.peak==std::pow(10.,db/20.)){
+        DeepSharedGrid g;g.sweep=x;g.db=db;
+        g.sweepBins=harmonicFrequencyBins(x.spec,x.fftSize,x.frequencyStart,x.frequencyStop,x.frequencyDivisions);
+        g.mapBins=harmonicFrequencyBins(y.spec,y.fftSize,y.frequencyStart,y.frequencyStop,y.frequencyDivisions);
+        g.unionBins=g.sweepBins;g.unionBins.insert(g.mapBins.begin(),g.mapBins.end());
+        if(g.overlap()&&g.unionBins.size()<=1600)return g;
+    }
+    return {};
+}
 // Use the original measurement engine. Only expected domain unavailability
 // is skipped; unexpected processing or I/O failures abort the dataset.
-inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing=nullptr,const std::function<void(std::size_t,std::size_t)>& onCell={},DeepSharedTone* sharedTone=nullptr){
+inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing=nullptr,const std::function<void(std::size_t,std::size_t)>& onCell={},DeepSharedTone* sharedTone=nullptr,DeepSharedGrid* sharedGrid=nullptr){
     if(job.stereoOnly&&!p.supportsStereo())return "not_applicable_mono";
     if(!std::filesystem::create_directory(dir))throw std::runtime_error("Cannot create analysis folder");
     std::ostringstream out;out.imbue(std::locale::classic());
@@ -193,9 +253,17 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
             if(job.staticWithRamp)emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency,job.staticObservation,onCell),out);
             emitDynamicCapture(ramp,out);
         }else if(job.adaptiveFrequency||job.settings.frequencySweep){
-            auto& s=job.settings;emitFrequencySweep(p,s.spec,s.peak,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.frequencyBasis,out,-1,nullptr,job.adaptiveFrequency,onCell);
+            auto& s=job.settings;
+            if(sharedGrid)sharedGrid->view(p,false,out,onCell);
+            else emitFrequencySweep(p,s.spec,s.peak,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.frequencyBasis,out,-1,nullptr,job.adaptiveFrequency,onCell);
         }else if(job.settings.distortionMap){
-            auto& s=job.settings;emitDistortionMap(p,s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.mapLow,s.mapHigh,s.mapStep,s.mapChannel,out,nullptr,onCell);
+            auto& s=job.settings;
+            DistortionMapRowProvider provider;
+            if(sharedGrid)provider=[&](int db,std::ostream& row,const auto& progress){
+                if(db!=sharedGrid->db)return false;
+                sharedGrid->view(p,true,row,progress);return true;
+            };
+            emitDistortionMap(p,s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.mapLow,s.mapHigh,s.mapStep,s.mapChannel,out,nullptr,onCell,provider);
         }else if(job.settings.imdSweep||job.settings.imdFrequencySweep||job.settings.imdMap||job.settings.imdPairMap){
             ImdSweepJob sweep(job.settings);
             while(sweep.completed()<sweep.size()){
@@ -221,6 +289,12 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
     if(sharedTone&&(job.id=="harmonic"||job.id=="aliasing")){
         metadata["acquisition_policy"]="shared_coherent_tone";
         metadata["acquisition_task"]=sharedTone->acquisitionTask;
+    }
+    if(sharedGrid&&(job.id=="frequency-sweep"||job.id=="distortion-map")){
+        metadata["acquisition_policy"]="shared_fixed_grid_row";
+        metadata["acquisition_task"]=sharedGrid->acquisitionTask;
+        metadata["shared_grid_level_dbfs"]=std::to_string(sharedGrid->db);
+        metadata["shared_grid_overlap_bins"]=std::to_string(sharedGrid->overlap());
     }
     for(auto& table:measurementTables(raw,metadata))deepAnalysisWrite(dir/(table.id+".csv"),table.csv,used);
     if(job.settings.spectrogram){

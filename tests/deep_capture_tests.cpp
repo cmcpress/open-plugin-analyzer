@@ -55,8 +55,69 @@ static void testSharedTone(){
     if(count("shared-tone-acquired,aliasing")!=4||count("shared-tone-reused,aliasing")!=4||!deepfs::exists(data/"COMPLETE"))throw std::runtime_error("Shared tone scope");
     deepfs::remove_all(root);
 }
+// Fully resettable nonlinear filter; same-bin observations include memory.
+class SharedGridFixture final:public opa::Processor{
+    double z=0;
+public:
+    void prepare(opa::ProcessSpec)override{z=0;}
+    void reset()override{z=0;}
+    std::size_t latency()const override{return 0;}
+    void process(std::span<double> b)override{for(auto& x:b){z=.85*z+.15*x;x=std::tanh(4*z);}}
+};
+static void testSharedGrid(){
+    using namespace opa;
+    auto root=deepfs::current_path()/"deep-shared-grid-fixture";
+    deepfs::remove_all(root);deepfs::create_directory(root);
+    SharedGridFixture p;ProbeSettings base;base.fftSize=16384;base.spec.blockSize=512;
+    auto jobs=deepSelectedAnalysisPlan(base,-20,{"frequency-sweep","distortion-map"});
+    auto plan=deepShareGrid(jobs);
+    if(!plan||!plan->overlap()||plan->overlap()>=plan->sweepBins.size())throw std::runtime_error("Expected partial grid overlap");
+    auto mismatch=jobs;mismatch[1].settings.mapChannel=1;
+    if(deepShareGrid(mismatch)||deepShareGrid({jobs[0]})||deepShareGrid(deepSelectedAnalysisPlan(base,-18,{"frequency-sweep","distortion-map"}))||
+       deepShareGrid(deepSelectedAnalysisPlan(base,-20,{"frequency-sweep","distortion-map"},"adaptive")))throw std::runtime_error("Incompatible grid shared");
+    auto compact=deepShareGrid(deepSelectedAnalysisPlan(base,-20,{"frequency-sweep","distortion-map"},"compact"));
+    if(!compact||compact->overlap()!=compact->sweepBins.size()||compact->overlap()!=compact->mapBins.size())throw std::runtime_error("Identical compact grid");
+    std::uint64_t used=0;
+    DeepTiming independent,shared,reversed;
+    TimedDeepProcessor old(p,independent,48000),now(p,shared,48000),rev(p,reversed,48000);
+    auto before=DeepClock::now();
+    for(auto& j:jobs)if(exportDeepAnalysis(old,j,root/("old-"+j.id),used)!="complete")throw std::runtime_error("Independent grid export");
+    auto oldSeconds=deepSeconds(before);before=DeepClock::now();
+    for(auto& j:jobs){
+        std::size_t last=0;
+        if(exportDeepAnalysis(now,j,root/("new-"+j.id),used,nullptr,[&](auto done,auto total){
+            if(done<=last||done>total)throw std::runtime_error("Shared grid progress");last=done;
+        },nullptr,&*plan)!="complete"||last!=deepGridCells(j))throw std::runtime_error("Shared grid export");
+        if(deepCheckpointRead(root/("old-"+j.id)/"measurement.txt")!=deepCheckpointRead(root/("new-"+j.id)/"measurement.txt"))throw std::runtime_error("Shared grid changed measurement");
+        auto meta=deepCheckpointRead(root/("new-"+j.id)/"settings.csv");
+        if(meta.find("shared_fixed_grid_row")==std::string::npos||meta.find("frequency-sweep")==std::string::npos)throw std::runtime_error("Missing grid provenance");
+    }
+    auto newSeconds=deepSeconds(before);auto reversePlan=deepShareGrid(jobs);
+    for(auto it=jobs.rbegin();it!=jobs.rend();++it)
+        if(exportDeepAnalysis(rev,*it,root/("rev-"+it->id),used,nullptr,{},nullptr,&*reversePlan)!="complete"||
+           deepCheckpointRead(root/("rev-"+it->id)/"measurement.txt")!=deepCheckpointRead(root/("old-"+it->id)/"measurement.txt"))throw std::runtime_error("Reverse shared grid changed measurement");
+    auto framesPerBin=((48000+16384+511)/512)*512;
+    if(independent.samples-shared.samples!=plan->overlap()*framesPerBin||reversed.samples!=shared.samples||
+       reversePlan->acquisitionTask!="distortion-map")throw std::runtime_error("Incorrect grid savings");
+    std::cout<<"shared_grid_overlap="<<plan->overlap()<<" sweep_bins="<<plan->sweepBins.size()<<" map_bins="<<plan->mapBins.size()
+        <<" frames_before="<<independent.samples<<" after="<<shared.samples<<" wall_before="<<oldSeconds<<" after="<<newSeconds<<"\n";
+    // Actual scheduler: compact rows shared only at matching level, repeat-fixed opt-out.
+    for(bool repeat:{false,true}){
+        auto data=root/(repeat?"repeat":"shared");
+        std::vector<std::string> args={"48000","512","16384","-20","500",deepUtf8(data),"-","-","--levels","-20,-18","--training","sine","--seconds","0.25","--tests","distortion-map,frequency-sweep","--density","compact"};
+        if(repeat)args.push_back("--repeat-fixed");
+        auto options=parseDeepOptions(args);
+        DeepDataset dataset(options,"test","fixture",0,"Grid fixture","test","fixture");
+        auto point=dataset.beginPoint();dataset.capturePoint(p,point,{},"");dataset.finish();
+        auto rows=deepCheckpointRead(data/"timings.csv");
+        auto exists=rows.find("shared-grid-row-acquired,distortion-map")!=std::string::npos&&rows.find("shared-grid-row-reused,distortion-map")!=std::string::npos;
+        if(exists==repeat||!deepfs::exists(data/"COMPLETE"))throw std::runtime_error("Grid scheduling policy");
+    }
+    deepfs::remove_all(root);
+}
 int main(){try{
     testSharedTone();
+    testSharedGrid();
     opa::ProcessSpec s{48000,127};opa::ReferenceGain g(.5);g.prepare(s);
     auto r=opa::captureDeepPair(g,s,.25,opa::NullSignal::pink);
     if(r.input.right.empty()||r.input.samples.size()!=r.output.samples.size()||r.preroll%127||r.active!=96000||r.output.latency)return 1;

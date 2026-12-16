@@ -448,6 +448,7 @@ public:
                 auto sub=root/levelName;
                 if(!deepfs::create_directory(sub))throw std::runtime_error("Cannot create analysis level");
                 DeepSharedTone sharedTone;const bool shareTone=deepShareTone(jobs);
+                auto sharedGrid=o_.repeatFixed?std::optional<DeepSharedGrid>{}:deepShareGrid(jobs);
                 for(auto& job:jobs){
                     progress("Analysing "+job.id+" (level "+std::to_string(level+1)+")");
                     if(verify)verify();
@@ -456,9 +457,12 @@ public:
                     auto hits=sineLibrary_.hits,misses=sineLibrary_.misses;
                     auto status=exportDeepAnalysis(timed,job,sub/job.id,analysisBytes_,&t,[&](std::size_t done,std::size_t total){
                         progress(job.id+": "+std::to_string(done)+(job.adaptiveFrequency?" samples (adaptive max ":"/")+std::to_string(total)+(job.adaptiveFrequency?")":" cells"),static_cast<int>(done),static_cast<int>(total));
-                    },shareTone?&sharedTone:nullptr);
+                    },shareTone?&sharedTone:nullptr,sharedGrid?&*sharedGrid:nullptr);
                     const bool paired=shareTone&&(job.id=="harmonic"||job.id=="aliasing");
-                    timing(level+1,job.id,status,deepSeconds(taskStart),t,paired?(sharedTone.acquisitionTask==job.id?"shared-tone-acquired":"shared-tone-reused"):"",paired?sharedTone.acquisitionTask:"",sineLibrary_.hits-hits,sineLibrary_.misses-misses);
+                    const bool gridPaired=sharedGrid&&(job.id=="frequency-sweep"||job.id=="distortion-map");
+                    timing(level+1,job.id,status,deepSeconds(taskStart),t,
+                        paired?(sharedTone.acquisitionTask==job.id?"shared-tone-acquired":"shared-tone-reused"):gridPaired?(sharedGrid->acquisitionTask==job.id?"shared-grid-row-acquired":"shared-grid-row-reused"):"",
+                        paired?sharedTone.acquisitionTask:gridPaired?sharedGrid->acquisitionTask:"",sineLibrary_.hits-hits,sineLibrary_.misses-misses);
                     if(verify)verify();
                     if(status=="complete")++analysisCompleted_;else ++analysisUnavailable_;
                     analysisRows_<<points_+1<<','<<level+1<<','<<deepDecimal(o_.levels[level])<<','<<job.id<<','<<status<<','

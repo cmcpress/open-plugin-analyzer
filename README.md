@@ -346,3 +346,7 @@ Comparison from A selected analysis CSV against B: only structurally complete so
 ### v0.1.69 — first measurement consolidation (2026-12-16)
 
 When selected together at matching conditions in a software Deep Capture, harmonic and aliasing reports now share one coherent tone render. Both original report types and numerical ranges are retained; settings.csv labels the shared observation and timings.csv identifies which report acquired/reused it. Standalone analysis is unchanged. Dynamics, Saturation and Hybrid presets have fewer optional diagnostics selected by default; all tests are still selectable, and Comprehensive remains an explicit all-test preset. Further grid overlap and commercial capture timing work remains pending.
+
+### v0.1.70 — shared fixed frequency grid
+
+In software Deep Capture, a fixed mono frequency sweep and distortion map can share exact FFT-bin observations at the same drive level where the sweep matches a map row. Both original grids and exports are preserved. Other map levels, adaptive sweeps and nonmatching conditions are measured independently. Repeat fixed-range tests disables this row sharing. Standalone diagnostics are unchanged. A standard map row is -60, -40, -20 or 0 dBFS; -18 dBFS does not match. See DEVELOPMENT.md for measured frame reduction and benchmark limits.
