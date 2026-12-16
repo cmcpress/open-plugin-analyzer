@@ -25,7 +25,7 @@ StereoResponse measureStereoResponse(Processor& p,ProcessSpec s,double peak,std:
                 auto count=std::min(s.blockSize,warm+n-offset);
                 std::fill(l.begin(),l.end(),0.);std::fill(r.begin(),r.end(),0.);
                 if(offset==warm)(input?r:l)[0]=sign*peak;
-                p.processStereo({l.data(),count},{r.data(),count});
+                p.processStereo(l,r);
                 for(std::size_t i=0;i<count;++i){
                     if(!std::isfinite(l[i])||!std::isfinite(r[i]))throw std::runtime_error("Non-finite stereo output");
                     if(offset+i>=warm){left[offset+i-warm]+=sign*l[i]/(2*peak);right[offset+i-warm]+=sign*r[i]/(2*peak);}
@@ -76,11 +76,11 @@ StereoResponse measureStereoBroadband(Processor& p,ProcessSpec s,double peak,std
         p.reset();
         for(std::size_t offset=0;offset<settle+n;){
             auto count=std::min(s.blockSize,settle+n-offset);
-            for(std::size_t j=0;j<count;++j){
+            for(std::size_t j=0;j<s.blockSize;++j){
                 auto x=signal[(offset+j)%n];
                 l[j]=input==1?0.:x;r[j]=input==0?0.:input==3?-x:x;
             }
-            p.processStereo({l.data(),count},{r.data(),count});
+            p.processStereo(l,r);
             for(std::size_t j=0;j<count;++j){
                 if(!std::isfinite(l[j])||!std::isfinite(r[j]))throw std::runtime_error("Non-finite stereo broadband output");
                 if(offset+j>=settle){
@@ -105,3 +105,4 @@ StereoResponse measureStereoBroadband(Processor& p,ProcessSpec s,double peak,std
     return result;
 }
 }
+

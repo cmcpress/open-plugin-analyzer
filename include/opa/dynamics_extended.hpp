@@ -82,8 +82,9 @@ inline DynamicCapture measureDynamicCapture(Processor& p,ProcessSpec s,double hz
     auto db=[](double v){return 20*std::log10(std::max(1e-15,v));};
     for(std::size_t off=0;off<n+r.latency;){
         auto count=std::min(s.blockSize,n+r.latency-off);
-        for(std::size_t j=0;j<count;++j){auto v=input(off+j);l[j]=ch==2?0.:v;rr[j]=ch==1?0.:ch==4?-v:v;}
-        if(ch)p.processStereo({l.data(),count},{rr.data(),count});else p.process({l.data(),count});
+        // Continue the endpoint tone through the full terminal processing block.
+        for(std::size_t j=0;j<s.blockSize;++j){auto v=input(off+j);l[j]=ch==2?0.:v;rr[j]=ch==1?0.:ch==4?-v:v;}
+        if(ch)p.processStereo(l,rr);else p.process(l);
         for(std::size_t j=0;j<count;++j){
             auto y=ch==2?rr[j]:ch==3?(l[j]+rr[j])*.5:ch==4?(l[j]-rr[j])*.5:l[j];
             if(!std::isfinite(y))throw std::runtime_error("Non-finite dynamics output");
@@ -108,7 +109,8 @@ inline DynamicCapture measureDynamicCapture(Processor& p,ProcessSpec s,double hz
             for(auto i=first;i<end;++i){auto v=r.points[i].gain;if((delta>0&&v>=goal)||(delta<0&&v<=goal)){auto fraction=v==prev?0.:std::clamp((goal-prev)/(v-prev),0.,1.);return std::max(0.,1000*(i-first-.5+fraction)/r.hz);}prev=v;}
             return -1.;
         };
-        r.attack=crossing(a,a+b,r.base,r.held);r.release=crossing(a+b,total,r.held,r.recovered);
+        r.attack=crossing(a,a+b,r.base,r.held);// A release constant needs a measurable gain change during the high step.
+        if(std::abs(r.held-r.base)>=.5)r.release=crossing(a+b,total,r.held,r.recovered);
     }
     return r;
 }
@@ -120,3 +122,4 @@ inline void emitDynamicCapture(const DynamicCapture& r,std::ostream& out){
     out<<"dynamic_capture_end=1\n";
 }
 }
+

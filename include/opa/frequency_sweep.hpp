@@ -57,11 +57,11 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
             runMeasurementPoint(p,runner,[&](Processor& point){if(runner)point.prepare(spec);point.reset();auto signal=sine(n,bin,inputPeak);
             for(std::size_t offset=0;offset<warm+n;){
                 auto count=std::min(spec.blockSize,warm+n-offset);
-                for(std::size_t j=0;j<count;++j){
+                for(std::size_t j=0;j<spec.blockSize;++j){
                     auto x=signal[(offset+j)%n];
                     l[j]=channel==2?0.:x;r[j]=channel==1?0.:channel==4?-x:x;
                 }
-                if(basis)point.processStereo({l.data(),count},{r.data(),count});else point.process({l.data(),count});
+                if(basis)point.processStereo(l,r);else point.process(l);
                 for(std::size_t j=0;j<count;++j){
                     auto y=channel==2?r[j]:channel==3?(l[j]+r[j])*.5:channel==4?(l[j]-r[j])*.5:l[j];
                     if(!std::isfinite(y))throw std::runtime_error("Non-finite frequency sweep output");
@@ -90,3 +90,4 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
     out<<"frequency_sweep_end=1\n";
 }
 }
+

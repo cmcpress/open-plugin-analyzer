@@ -30,11 +30,11 @@ std::vector<double> capture(Processor& p,const Tone& t,std::size_t nCycles,std::
     std::vector<double> signal(n),block(t.spec.blockSize);
     for(std::size_t off=0;off<n+latency;){
         auto count=std::min(t.spec.blockSize,n+latency-off);
-        for(std::size_t i=0;i<count;++i){
+        for(std::size_t i=0;i<t.spec.blockSize;++i){
             auto j=off+i;
             block[i]=amplitude(level(std::min(j/t.period,nCycles-1)))*t.sin[j%t.period];
         }
-        p.process(std::span<double>(block.data(),count));
+        p.process(block);
         for(std::size_t i=0;i<count;++i){
             if(!std::isfinite(block[i]))throw std::runtime_error("Non-finite dynamics output");
             if(off+i>=latency)signal[off+i-latency]=block[i];
@@ -98,7 +98,7 @@ DynamicsResult measureDynamics(Processor& p,ProcessSpec spec,double hz,double lo
     r.highGainDb=meanTail(gains,a+b,std::min(b,tail));
     r.recoveredGainDb=meanTail(gains,a+b+c,std::min(c,tail));
     r.attackMs=crossing(gains,a,a+b,r.baselineGainDb,r.highGainDb,t);
-    r.releaseMs=crossing(gains,a+b,a+b+c,r.highGainDb,r.recoveredGainDb,t);
+    if(std::abs(r.highGainDb-r.baselineGainDb)>=.5)r.releaseMs=crossing(gains,a+b,a+b+c,r.highGainDb,r.recoveredGainDb,t);
     auto stride=std::max<std::size_t>(1,(y.size()+3999)/4000);
     for(std::size_t i=0;i<y.size();++i)
         if(i%stride==0||i==a||i==a+b||i+1==y.size())
@@ -106,3 +106,4 @@ DynamicsResult measureDynamics(Processor& p,ProcessSpec spec,double hz,double lo
     return r;
 }
 }
+

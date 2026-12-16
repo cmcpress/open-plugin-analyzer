@@ -42,6 +42,7 @@ int main(){try{
     opa::HardwareBatch planner(settings.spec);opa::HardwareDiscard discard;std::ostream sink(&discard);opa::emitMeasurement(planner,false,settings,sink);auto sent=planner.takePlan();auto returned=sent;for(auto& q:returned)q*=.5;
     opa::HardwareBatch replay(settings.spec,sent,returned);std::ostringstream captured;opa::emitMeasurement(replay,false,settings,captured);replay.verify();
     auto samples=opa::decodeReverbRaw(captured.str(),8000);if(samples[0]<.045||samples[0]>.065)return 17;
-    multi.latency=7;opa::writeIrWav(file,multi,{true,true,true});std::ifstream normalized(file,std::ios::binary);normalized.seekg(80+7*16);auto readFloat=[&](){std::uint32_t value=0;for(int k=0;k<4;++k)value|=static_cast<std::uint32_t>(normalized.get())<<(k*8);return std::bit_cast<float>(value);};for(int i=0;i<4;++i)if(std::abs(readFloat()-.25*(i+1))>1e-6){normalized.close();std::filesystem::remove(file);return 18;}normalized.close();size=std::filesystem::file_size(file);std::filesystem::remove(file);if(size!=80+(7+1+960)*16)return 19;
+    multi.latency=7;multi.stimulusOrigin=false;opa::writeIrWav(file,multi,{true,true,true});std::ifstream normalized(file,std::ios::binary);normalized.seekg(80+7*16);auto readFloat=[&](){std::uint32_t value=0;for(int k=0;k<4;++k)value|=static_cast<std::uint32_t>(normalized.get())<<(k*8);return std::bit_cast<float>(value);};for(int i=0;i<4;++i)if(std::abs(readFloat()-.25*(i+1))>1e-6){normalized.close();std::filesystem::remove(file);return 18;}normalized.close();size=std::filesystem::file_size(file);std::filesystem::remove(file);if(size!=80+(7+1+960)*16)return 19;
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 8;}}
+

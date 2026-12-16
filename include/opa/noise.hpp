@@ -40,8 +40,8 @@ inline NoiseCapture measureNoise(Processor& p,ProcessSpec s,std::size_t n,int av
     auto count=n*static_cast<std::size_t>(averages);std::complex<double> carrierSum{};int frames=0;
     for(std::size_t off=0;off<warm+r.latency+count;){
         auto size=std::min(s.blockSize,warm+r.latency+count-off);
-        for(std::size_t j=0;j<size;++j){auto x=signal[(off+j)%n];l[j]=ch==2?0.:x;rr[j]=ch==1?0.:ch==4?-x:x;}
-        if(ch)p.processStereo({l.data(),size},{rr.data(),size});else p.process({l.data(),size});
+        for(std::size_t j=0;j<s.blockSize;++j){auto x=signal[(off+j)%n];l[j]=ch==2?0.:x;rr[j]=ch==1?0.:ch==4?-x:x;}
+        if(ch)p.processStereo(l,rr);else p.process(l);
         for(std::size_t j=0;j<size;++j){
             auto y=ch==2?rr[j]:ch==3?(l[j]+rr[j])*.5:ch==4?(l[j]-rr[j])*.5:l[j];
             if(!std::isfinite(y))throw std::runtime_error("Non-finite noise capture");
@@ -97,3 +97,4 @@ inline void emitNoise(Processor& p,ProcessSpec s,std::size_t n,int averages,int 
     out<<"noise_rows="<<rows<<"\nnoise_end=1\n";
 }
 }
+

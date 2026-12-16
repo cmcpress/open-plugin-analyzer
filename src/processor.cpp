@@ -26,10 +26,12 @@ static HarmonicResult measureHarmonicsImpl(Processor& p, ProcessSpec spec,double
     std::vector<double> result(n), block(spec.blockSize);
     for(std::size_t offset=0;offset<warmup+n;) {
         const auto count=std::min(spec.blockSize,warmup+n-offset);
-        for(std::size_t i=0;i<count;++i)
+        // Render a complete final block with continuous coherent excitation,
+        // retaining only the exact requested FFT window.
+        for(std::size_t i=0;i<spec.blockSize;++i)
             block[i]=inputPeak*std::sin(2*std::numbers::pi*static_cast<double>(bin)*
                 static_cast<double>((offset+i)%n)/static_cast<double>(n));
-        p.process(std::span<double>(block.data(),count));
+        p.process(block);
         for(std::size_t i=0;i<count;++i) {
             if(!std::isfinite(block[i])) throw std::runtime_error("Non-finite plugin output");
             if(offset+i>=warmup) result[offset+i-warmup]=block[i];
@@ -135,7 +137,7 @@ ResponseResult measureResponse(Processor& p,ProcessSpec spec,double inputPeak,st
             auto count=std::min(spec.blockSize,warmup+n-offset);
             std::fill(block.begin(),block.end(),0.0);
             if(offset==warmup)block[0]=sign*inputPeak;
-            p.process(std::span<double>(block.data(),count));
+            p.process(block);
             for(std::size_t i=0;i<count;++i){
                 if(!std::isfinite(block[i]))throw std::runtime_error("Non-finite plugin output");
                 if(offset+i>=warmup)impulse[offset+i-warmup]+=sign*block[i]/(2*inputPeak);
@@ -239,8 +241,8 @@ bool BroadbandResponse::advance(Processor& p,std::size_t maxSamples){
     std::size_t done=0;
     while(offset_<settle_+n_){
         auto count=std::min(spec_.blockSize,settle_+n_-offset_);
-        for(std::size_t j=0;j<count;++j)block_[j]=signal_[(offset_+j)%n_];
-        p.process(std::span<double>(block_.data(),count));
+        for(std::size_t j=0;j<spec_.blockSize;++j)block_[j]=signal_[(offset_+j)%n_];
+        p.process(block_);
         for(std::size_t j=0;j<count;++j){
             if(!std::isfinite(block_[j]))throw std::runtime_error("Non-finite broadband output");
             if(offset_+j>=settle_)output_[offset_+j-settle_]=block_[j];
@@ -273,3 +275,4 @@ ResponseResult measureBroadbandResponse(Processor& p,ProcessSpec spec,double pea
     return measurement.result();
 }
 }
+

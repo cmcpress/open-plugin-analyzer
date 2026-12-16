@@ -11,6 +11,9 @@
 #include <limits>
 #include <locale>
 #include <ostream>
+#ifndef OPA_APP_VERSION
+#define OPA_APP_VERSION "unversioned"
+#endif
 namespace opa {
 bool ValidationRow::passed()const{
     return error.empty()&&std::isfinite(measured)&&std::isfinite(expected)&&std::isfinite(tolerance)&&tolerance>=0&&std::abs(measured-expected)<=tolerance;
@@ -195,7 +198,7 @@ void writeValidationReport(std::ostream& out,const std::vector<ValidationRow>& r
     out<<"validation_version=1\nvalidation_total="<<rows.size()<<"\nvalidation_passed="<<std::count_if(rows.begin(),rows.end(),[](auto& r){return r.passed();})<<"\n";
     out<<"validation_header=version,test,sample_rate_hz,block_samples,unit,expected,measured,absolute_error,tolerance,result,diagnostic\n";
     for(auto& r:rows){
-        out<<"validation_row=0.1.48,"<<csvCell(r.test)<<','<<r.rate<<','<<r.block<<','<<csvCell(r.unit)<<',';
+        out<<"validation_row=" OPA_APP_VERSION ","<<csvCell(r.test)<<','<<r.rate<<','<<r.block<<','<<csvCell(r.unit)<<',';
         if(r.error.empty()&&std::isfinite(r.measured))out<<r.expected<<','<<r.measured<<','<<std::abs(r.measured-r.expected)<<','<<r.tolerance;
         else out<<",,,";
         auto error=r.error;std::replace(error.begin(),error.end(),'\n',' ');std::replace(error.begin(),error.end(),'\r',' ');
@@ -204,3 +207,4 @@ void writeValidationReport(std::ostream& out,const std::vector<ValidationRow>& r
     out<<"validation_end=1\n";
 }
 }
+

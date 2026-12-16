@@ -60,8 +60,9 @@ public:
             auto draw=[&](const DecayBand& q,int col){Path path;bool started=false;for(std::size_t i=0;i<q.db.size();++i){auto t=i*s.hop/s.rate;if(t<xmin||t>xmax)continue;if(!started){path.startNewSubPath(x(t),y(q.db[i]));started=true;}else path.lineTo(x(t),y(q.db[i]));}g.setColour(bandColour(col));g.strokePath(path,PathStrokeType(1.4f));};
             if(view_==1)draw(b,0);else{for(std::size_t i=1;i<decay.size();++i)draw(decay[i],static_cast<int>(i));for(std::size_t i=1;i<decay.size();++i){g.setColour(bandColour(static_cast<int>(i)));g.drawText(name(decay[i].hz),r.getX()+static_cast<int>(i-1)*66,r.getBottom()+20,64,14,Justification::centredLeft);}}
         }
-        if(view_!=2){g.setColour(text);g.drawText(view_==0?"Time (s) | output amplitude | scroll zoom, double-click reset":"Time (s) | relative integrated energy (dB) | scroll zoom, double-click reset",r.withY(r.getBottom()+20).withHeight(15),Justification::centred);}
+        if(view_!=2){g.setColour(text);g.drawText(view_==0?(s.stimulusOrigin?"Time from stimulus launch (s) | output amplitude":"Time after reported latency (s) | output amplitude"):"Time (s) | relative integrated energy (dB) | scroll zoom, double-click reset",r.withY(r.getBottom()+20).withHeight(15),Justification::centred);}
         if(r.contains(cursor_)){double t=xmin+(cursor_.x-r.getX())/double(r.getWidth())*(xmax-xmin);auto i=std::min(n-1,static_cast<std::size_t>(t*s.rate));String info=String(i/s.rate,5)+" s | "+(view_==0?String(samples[i],8):String(b.db[std::min(b.db.size()-1,i/s.hop)],2)+" dB ("+name(b.hz)+")");auto label=r.withHeight(20).withWidth(std::min(430,r.getWidth()));g.setColour(Colour(0xff14171c));g.fillRect(label);g.setColour(Colours::white);g.drawText(info,label.reduced(4,0),Justification::centredLeft);}
     }
 };
 }
+

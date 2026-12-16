@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/processor.hpp"
+#include "opa/dynamics_extended.hpp"
 #include <cmath>
 #include <iostream>
 #include <numbers>
@@ -56,6 +57,10 @@ int main(){
         near(comp.highGainDb,-9,.001,"high gain");
         near(comp.attackMs,20,2,"attack");
         near(comp.releaseMs,80,3,"release");
+        auto extended=opa::measureDynamicCapture(c,{48000,512},1000,-36,-6,.5,.5,1,0,false);
+        near(extended.attack,20,2,"extended attack");
+        near(extended.release,80,3,"extended release");
         std::cout<<"Dynamics accuracy passed: "<<comp.attackMs<<" / "<<comp.releaseMs<<" ms\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
+

@@ -31,6 +31,8 @@ struct ReverbCapture{
     std::vector<float> impulse;
     std::vector<std::vector<float>> extra; // Stereo L/R or true stereo L->L,L->R,R->L,R->R.
     double sweepSeconds=0;
+    // False denotes legacy latency-cropped records; true means sample 0 is stimulus launch.
+    bool stimulusOrigin=false;
     std::vector<DecayBand> bands;
     std::size_t channels()const{return 1+extra.size();}
     const std::vector<float>& path(std::size_t i)const{return i?extra.at(i-1):impulse;}
@@ -62,6 +64,9 @@ inline DecayBand analyzeDecay(const std::vector<double>& v,double rate,std::size
         double upper=k==0?0.:-5.,lower=k==0?-10.:k==1?-25.:-35.;
         auto crossing=[&](double db){auto value=b.energy*std::pow(10.,db/10);auto it=std::lower_bound(e.begin(),e.end(),value,std::greater<double>());return static_cast<std::size_t>(it-e.begin());};
         auto first=crossing(upper),last=crossing(lower);
+        // A silent pre-delay is not part of the decay slope (EDT).
+        if(k==0){auto onset=std::upper_bound(e.begin(),e.end(),b.energy,std::greater<double>());
+            first=static_cast<std::size_t>(onset-e.begin());if(first) --first;}
         if(last>=n||last<=first||last-first<rate*std::max(.02,hz>0?3/hz:0.))continue;
         // Reject fits where the end of the fit is less than 10 dB above
         // the integrated stationary-noise estimate from the final 10%.
@@ -123,30 +128,35 @@ inline ReverbCapture captureReverb(Processor& p,ProcessSpec s,double peak,double
        !std::isfinite(settle)||settle<.1||settle>5||channel<0||channel>6||
        (sweepSeconds!=0&&sweepSeconds!=2&&sweepSeconds!=5))
         throw std::invalid_argument("Invalid reverb capture settings");
-    auto count=static_cast<std::size_t>(std::llround(duration*s.sampleRate));
+    auto tailCount=static_cast<std::size_t>(std::llround(duration*s.sampleRate));
     std::size_t channels=channel==5?2:channel==6?4:1;
-    if(count>reverbMaxSamples/channels)throw std::invalid_argument("IR capture exceeds 3 million total channel samples: reduce duration, channels or sample rate");
-    ReverbCapture r;r.rate=s.sampleRate;r.peak=peak;r.channel=channel;r.sweepSeconds=sweepSeconds;r.hop=std::max<std::size_t>(1,(count+1999)/2000);
+    if(tailCount>reverbMaxSamples/channels)throw std::invalid_argument("IR capture exceeds 3 million total channel samples: reduce duration, channels or sample rate");
+    ReverbCapture r;r.rate=s.sampleRate;r.peak=peak;r.channel=channel;r.sweepSeconds=sweepSeconds;r.stimulusOrigin=true;
     auto stimulus=sweepSeconds?reverbSweep(s.sampleRate,peak,sweepSeconds):std::vector<double>{peak};
-    auto captureCount=count+stimulus.size()-1;
-    if(sweepSeconds&&std::bit_ceil(captureCount)>(1u<<22))throw std::runtime_error("Sweep deconvolution FFT exceeds limit");
     p.prepare(s);if(channel&&!p.supportsStereo())throw std::runtime_error("Reverb capture requires stereo I/O");
     r.extra.resize(channels-1);
-    auto warm=static_cast<std::size_t>(std::ceil(settle*s.sampleRate));
+    auto warm=((static_cast<std::size_t>(std::ceil(settle*s.sampleRate))+s.blockSize-1)/s.blockSize)*s.blockSize;
     std::vector<double> l(s.blockSize),rr(s.blockSize);
     for(int pass=0;pass<(channel==6?2:1);++pass){
         p.reset();auto latency=p.latency();if(latency>s.sampleRate*10||(pass&&latency!=r.latency))throw std::runtime_error("Invalid or changed reverb latency");r.latency=latency;
+        // Keep the entire real response from launch, plus the originally requested
+        // post-reported-latency duration. Never synthesize the pre-latency region.
+        auto count=tailCount+latency;
+        if(count>reverbMaxSamples/channels)throw std::runtime_error("Full IR including latency exceeds sample budget");
+        r.hop=std::max<std::size_t>(1,(count+1999)/2000);
+        auto captureCount=count+stimulus.size()-1;
+        if(sweepSeconds&&std::bit_ceil(captureCount)>(1u<<22))throw std::runtime_error("Sweep deconvolution FFT exceeds limit");
         std::vector<double> a(captureCount),b(channel>=5?captureCount:0);
-        for(std::size_t off=0;off<warm+latency+captureCount;){
-            auto n=std::min(s.blockSize,warm+latency+captureCount-off);
-            for(std::size_t j=0;j<n;++j){auto i=off+j;double x=i>=warm&&i-warm<stimulus.size()?stimulus[i-warm]:0.;
+        for(std::size_t off=0;off<warm+captureCount;){
+            auto n=std::min(s.blockSize,warm+captureCount-off);
+            for(std::size_t j=0;j<s.blockSize;++j){auto i=off+j;double x=i>=warm&&i-warm<stimulus.size()?stimulus[i-warm]:0.;
                 l[j]=channel==2||(channel==6&&pass==1)?0.:x;rr[j]=channel==1||(channel==6&&pass==0)?0.:channel==4?-x:x;}
-            if(channel)p.processStereo({l.data(),n},{rr.data(),n});else p.process({l.data(),n});
+            if(channel)p.processStereo(l,rr);else p.process(l);
             for(std::size_t j=0;j<n;++j){
                 auto y=channel==2?rr[j]:channel==3?(l[j]+rr[j])*.5:channel==4?(l[j]-rr[j])*.5:l[j];
                 auto z=channel>=5?rr[j]:0.;
                 if(!std::isfinite(y)||!std::isfinite(z)||std::abs(y)>std::numeric_limits<float>::max()||std::abs(z)>std::numeric_limits<float>::max())throw std::runtime_error("Invalid impulse output");
-                if(off+j>=warm+latency){auto i=off+j-warm-latency;a[i]=y;if(channel>=5)b[i]=z;}
+                if(off+j>=warm){auto i=off+j-warm;a[i]=y;if(channel>=5)b[i]=z;}
             }off+=n;
         }
         if(p.latency()!=latency)throw std::runtime_error("Latency changed during reverb capture");
@@ -165,7 +175,7 @@ inline void emitReverbDecay(const std::vector<DecayBand>& bands,double rate,std:
     }
 }
 inline void emitReverb(const ReverbCapture& r,std::ostream& out){
-    out<<std::scientific<<std::setprecision(12)<<"reverb_version=1\nsample_rate="<<r.rate<<"\nlatency_samples="<<r.latency<<"\nreverb_channel="<<r.channel<<"\nreverb_peak="<<r.peak<<"\nreverb_samples="<<r.impulse.size()<<"\nreverb_hop="<<r.hop<<"\nreverb_bands="<<r.bands.size()<<"\nreverb_channels="<<r.channels()<<"\nreverb_sweep_seconds="<<r.sweepSeconds<<'\n';
+    out<<std::scientific<<std::setprecision(12)<<"reverb_version="<<(r.stimulusOrigin?2:1)<<"\nreverb_time_origin="<<(r.stimulusOrigin?"stimulus_launch":"legacy_latency_cropped")<<"\nreverb_units=output_amplitude\nsample_rate="<<r.rate<<"\nlatency_samples="<<r.latency<<"\nreverb_channel="<<r.channel<<"\nreverb_peak="<<r.peak<<"\nreverb_samples="<<r.impulse.size()<<"\nreverb_hop="<<r.hop<<"\nreverb_bands="<<r.bands.size()<<"\nreverb_channels="<<r.channels()<<"\nreverb_sweep_seconds="<<r.sweepSeconds<<'\n';
     emitReverbDecay(r.bands,r.rate,r.hop,out);
     // Exact float32 samples, <=24 MB plus one path's decay table.
     constexpr char hex[]="0123456789abcdef";
@@ -177,6 +187,13 @@ inline void emitReverb(const ReverbCapture& r,std::ostream& out){
         }
     }
     out<<"reverb_end=1\n";
+}
+inline std::string reverbField(std::string_view raw,std::string_view key){
+    while(!raw.empty()){
+        auto end=raw.find('\n');auto line=raw.substr(0,end);raw=end==raw.npos?std::string_view{}:raw.substr(end+1);
+        if(!line.empty()&&line.back()=='\r')line.remove_suffix(1);
+        if(line.starts_with(key)&&line.size()>key.size()&&line[key.size()]=='=')return std::string(line.substr(key.size()+1));
+    }return {};
 }
 // Decode raw samples separately from scalar/decay CSV records.
 inline std::vector<float> decodeReverbRaw(std::string_view raw,std::size_t count,std::size_t channel=0){
@@ -195,8 +212,8 @@ inline std::vector<float> decodeReverbRaw(std::string_view raw,std::size_t count
     if(data.size()!=count)throw std::runtime_error("Incomplete impulse response");return data;
 }
 inline void writeReverbCsv(const ReverbCapture& r,std::ostream& out){
-    out<<std::setprecision(12)<<"sample_index,time_s,output_amplitude,input_excitation_peak,sample_rate_hz,channel,reported_latency_samples,sweep_seconds,path_index,path_name\n";
-    for(std::size_t c=0;c<r.channels();++c)for(std::size_t i=0;i<r.path(c).size();++i)out<<i<<','<<i/r.rate<<','<<r.path(c)[i]<<','<<r.peak<<','<<r.rate<<','<<r.channel<<','<<r.latency<<','<<r.sweepSeconds<<','<<c<<','<<r.pathName(c)<<'\n';
+    out<<std::setprecision(12)<<"sample_index,time_s,output_amplitude,input_excitation_peak,sample_rate_hz,channel,reported_latency_samples,sweep_seconds,path_index,path_name,time_origin\n";
+    for(std::size_t c=0;c<r.channels();++c)for(std::size_t i=0;i<r.path(c).size();++i)out<<i<<','<<i/r.rate<<','<<r.path(c)[i]<<','<<r.peak<<','<<r.rate<<','<<r.channel<<','<<r.latency<<','<<r.sweepSeconds<<','<<c<<','<<r.pathName(c)<<','<<(r.stimulusOrigin?"stimulus_launch":"legacy_latency_cropped")<<'\n';
     if(!out)throw std::runtime_error("Impulse CSV write failed");
 }
 struct IrWavOptions{bool normalize=false,trimTail=false,restoreLatency=false;};
@@ -205,7 +222,8 @@ inline void writeIrWav(const std::filesystem::path& file,const ReverbCapture& r,
     if(!n||channels!=1&&channels!=2&&channels!=4||n>reverbMaxSamples/channels||!std::isfinite(r.rate)||r.rate<8000||r.rate>384000||!std::isfinite(r.peak)||r.peak<=0||r.latency>r.rate*10)throw std::invalid_argument("Invalid IR WAV dimensions");
     double peak=0;for(std::size_t c=0;c<channels;++c){if(r.path(c).size()!=n)throw std::runtime_error("Unequal IR path lengths");for(float v:r.path(c)){if(!std::isfinite(v))throw std::runtime_error("Non-finite IR");peak=std::max(peak,std::abs(double(v)));}}
     if(options.trimTail&&peak>0){auto threshold=peak*1e-4;std::size_t last=0;for(std::size_t c=0;c<channels;++c)for(std::size_t i=0;i<n;++i)if(std::abs(r.path(c)[i])>=threshold)last=std::max(last,i);n=std::min(n,last+1+static_cast<std::size_t>(r.rate*.02));}
-    auto prefix=options.restoreLatency?r.latency:0;auto frames=n+prefix;
+    // Current captures already contain the measured pre-latency samples.
+    auto prefix=options.restoreLatency&&!r.stimulusOrigin?r.latency:0;auto frames=n+prefix;
     double scale=options.normalize&&peak>0?1/peak:1/r.peak;
     auto rate=static_cast<unsigned>(std::llround(r.rate));auto bytes=frames*channels*4;
     std::ofstream out(file,std::ios::binary|std::ios::trunc);
@@ -219,3 +237,4 @@ inline void writeIrWav(const std::filesystem::path& file,const ReverbCapture& r,
     out.close();if(!out)throw std::runtime_error("IR WAV write failed");
 }
 }
+

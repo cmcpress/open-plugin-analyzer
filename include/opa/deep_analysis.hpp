@@ -100,8 +100,14 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
         deepAnalysisWrite(dir/"spectrogram.csv",csv.str(),used);
     }
     if(job.settings.reverb){
-        auto count=static_cast<std::size_t>(std::llround(job.settings.reverbDuration*job.settings.spec.sampleRate));
-        int channels=job.settings.reverbChannel==6?4:1;
+        auto count=static_cast<std::size_t>(std::stoull(reverbField(raw,"reverb_samples")));
+        int channels=std::stoi(reverbField(raw,"reverb_channels"));
+        if((channels!=1&&channels!=2&&channels!=4)||!count||count>reverbMaxSamples/channels)throw std::runtime_error("Invalid IR export dimensions");
+        std::ostringstream irMeta;
+        irMeta<<"path_index,path_name,sample_rate_hz,reported_latency_samples,input_excitation_peak,sample_count,time_origin,units\n";
+        ReverbCapture info;info.channel=job.settings.reverbChannel;
+        for(int c=0;c<channels;++c)irMeta<<c<<','<<info.pathName(c)<<','<<reverbField(raw,"sample_rate")<<','<<reverbField(raw,"latency_samples")<<','<<reverbField(raw,"reverb_peak")<<','<<count<<','<<reverbField(raw,"reverb_time_origin")<<",output_amplitude\n";
+        deepAnalysisWrite(dir/"ir-metadata.csv",irMeta.str(),used);
         // Store unnormalized measured amplitude, not convolution-normalized IR.
         for(int c=0;c<channels;++c){
             auto data=decodeReverbRaw(raw,count,c);std::vector<double> samples(data.begin(),data.end());
@@ -114,3 +120,4 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
     return "complete";
 }
 }
+
