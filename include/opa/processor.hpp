@@ -33,6 +33,10 @@ struct HarmonicResult {
 };
 HarmonicResult measureHarmonics(Processor&, ProcessSpec, double requestedHz, double inputPeak,
                                 std::size_t fftSize=65536, std::size_t harmonics=10);
+// Same acquisition and full-band THD/THD+N mathematics, without
+// allocating unused display spectrum, waveform or individual harmonic rows.
+struct HarmonicMetrics { ToneResult tone; double thdnRatio; };
+HarmonicMetrics measureHarmonicMetrics(Processor&,ProcessSpec,double requestedHz,double inputPeak,std::size_t fftSize=65536);
 struct AliasPoint { std::size_t order; double originalHz, foldedHz, dbc; };
 struct AliasResult {
     HarmonicResult measured;

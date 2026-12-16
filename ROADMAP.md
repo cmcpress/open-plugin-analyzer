@@ -19,6 +19,7 @@ Standalone diagnostic analysis is not restricted to replication essentials. Deep
 - v0.1.69: shared coherent acquisition for matching harmonic and alias reports; no standalone test removed; leaner built-in Dynamics, Saturation and Hybrid checklists. Next: benchmark real commercial-plugin timings, audit identical grid-cell acquisitions across sweep/map engines (different preparation/reset policies must be respected), then improve level-dependent and dynamic coverage. Preserve exhaustive opt-in diagnostics and user presets.
 - v0.1.70: share exact fixed mono sweep/map FFT-bin observations at a matching map-row level, retain each original report and independent repeat opt-out. No interpolation; -18 dBFS default does not match standard map levels. Next audit IMD point overlap and actual commercial capture timing.
 - v0.1.71: share exact IMD observations across the five reports with first-valid spectrum, skip reason and per-point provenance preserved. Independent pair-map information remains distinct. Next commercial timing evidence and scalar harmonic/level-sweep audit.
+- v0.1.72: level sweep computes scalar metrics without unused spectrum/waveform; shares exact matching drive with harmonic/alias observations; separate prepare/reset timing and call counts. Next obtain representative commercial timing before more aggressive render/lifecycle changes.
 - Audit actual PluginDoctor parity and hardware/verification coverage separately. No claim that parity or all effect recreation is complete.
 
 ## Phase 1 — Measurement confidence

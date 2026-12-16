@@ -310,6 +310,24 @@ inline void emitToneRecord(const HarmonicResult& r,const AliasResult* alias,std:
     }
     out<<"tone_end=1\n";
 }
+// Level sweep needs only the three scalar metrics. Retain the exact
+// acquisition protocol and formatting; no unused waveform/spectrum generation.
+using LevelSweepProvider=std::function<HarmonicMetrics(double)>;
+inline void emitLevelSweep(Processor& p,const ProbeSettings& s,std::ostream& out,int maxDb=0,
+        const MeasurementRunner* runner=nullptr,const LevelSweepProvider& provider={},
+        const std::function<void(std::size_t,std::size_t)>& onCell={}){
+    out<<std::fixed<<std::setprecision(8)<<"sweep_version=1\n";
+    std::size_t completed=0;
+    for(int db=-60;db<=maxDb;db+=5){
+        const auto peak=std::pow(10.0,db/20.0);
+        HarmonicMetrics r{};
+        if(provider)r=provider(peak);
+        else runMeasurementPoint(p,runner,[&](Processor& point){r=measureHarmonicMetrics(point,s.spec,s.frequency,peak,s.fftSize);});
+        out<<"sweep="<<db<<','<<r.tone.thdRatio<<','<<r.thdnRatio<<','<<r.tone.gainDb<<'\n';
+        if(onCell)onCell(++completed,static_cast<std::size_t>((maxDb+60)/5+1));
+    }
+    out<<"sweep_end=1\n";
+}
 inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout,const MeasurementRunner* runner=nullptr,int maxDb=0) {
     out<<std::fixed<<std::setprecision(8);
     if(s.reverb){
@@ -399,14 +417,7 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
             for(auto& q:r.envelope)out<<"envelope="<<q.ms<<','<<q.inputDb<<','<<q.outputDb<<','<<q.gainDb<<'\n';
             out<<"dynamics_end=1\n";return;
         }
-        if(s.sweep){
-            out<<"sweep_version=1\n";
-            for(int db=-60;db<=maxDb;db+=5){
-                HarmonicResult r;runMeasurementPoint(p,runner,[&](Processor& point){r=measureHarmonics(point,s.spec,s.frequency,std::pow(10.0,db/20.0),s.fftSize);});
-                out<<"sweep="<<db<<','<<r.tone.thdRatio<<','<<r.thdnRatio<<','<<r.tone.gainDb<<'\n';
-            }
-            out<<"sweep_end=1\n";return;
-        }
+        if(s.sweep){emitLevelSweep(p,s,out,maxDb,runner);return;}
         AliasResult alias;
         if(s.aliasing)alias=measureAliasing(p,s.spec,s.frequency,s.peak,s.fftSize);
         auto r=s.aliasing?std::move(alias.measured):measureHarmonics(p,s.spec,s.frequency,s.peak,s.fftSize);

@@ -182,10 +182,96 @@ static void testSharedImd(){
     }
     deepfs::remove_all(root);
 }
+static void testScalarToneSharing(){
+    using namespace opa;
+    auto root=deepfs::current_path()/"deep-scalar-tone-fixture";
+    deepfs::remove_all(root);deepfs::create_directory(root);
+    SharedGridFixture p;ProbeSettings base;base.fftSize=16384;base.frequency=500;
+    auto jobs=deepSelectedAnalysisPlan(base,-20,{"harmonic","aliasing","level-sweep"});
+    auto plan=deepTonePlan(jobs),repeat=deepTonePlan(jobs,true);
+    if(!plan||plan->tasks.size()!=3||!repeat||repeat->includes("level-sweep"))throw std::runtime_error("Expected matched scalar level");
+    auto noMatch=deepTonePlan(deepSelectedAnalysisPlan(base,-18,{"harmonic","aliasing","level-sweep"}));
+    if(!noMatch||noMatch->includes("level-sweep")||deepTonePlan(deepSelectedAnalysisPlan(base,-18,{"harmonic","level-sweep"})))throw std::runtime_error("Off-grid scalar shared");
+    auto mismatch=jobs;mismatch[2].settings.frequency*=2;
+    auto mismatchPlan=deepTonePlan(mismatch);
+    if(!mismatchPlan||mismatchPlan->includes("level-sweep"))throw std::runtime_error("Mismatched sweep shared");
+    for(auto id:{"harmonic","aliasing"}){
+        auto subset=deepTonePlan(deepSelectedAnalysisPlan(base,-20,{id,"level-sweep"}));
+        if(!subset||subset->tasks.size()!=2||!subset->includes(id)||!subset->includes("level-sweep"))throw std::runtime_error("Scalar-only pair not shared");
+    }
+    // Compare scalar-only engine with historical full-detail acquisition,
+    // including exact formatting of the old level-sweep report.
+    const auto& s=jobs.back().settings;
+    std::ostringstream legacy;legacy.imbue(std::locale::classic());legacy<<std::fixed<<std::setprecision(8)<<"sweep_version=1\n";
+    for(int db=-60;db<=0;db+=5){
+        auto peak=std::pow(10.,db/20.);
+        auto detailed=measureHarmonics(p,s.spec,s.frequency,peak,s.fftSize);
+        auto scalar=measureHarmonicMetrics(p,s.spec,s.frequency,peak,s.fftSize);
+        if(detailed.tone.thdRatio!=scalar.tone.thdRatio||detailed.thdnRatio!=scalar.thdnRatio||detailed.tone.gainDb!=scalar.tone.gainDb)throw std::runtime_error("Scalar metric changed");
+        legacy<<"sweep="<<db<<','<<detailed.tone.thdRatio<<','<<detailed.thdnRatio<<','<<detailed.tone.gainDb<<'\n';
+    }
+    legacy<<"sweep_end=1\n";
+    std::uint64_t used=0;DeepTiming oldTime,newTime,revTime;
+    TimedDeepProcessor old(p,oldTime,48000),now(p,newTime,48000),rev(p,revTime,48000);
+    DeepSharedTone oldPair;
+    auto start=DeepClock::now();
+    for(auto& j:jobs)if(exportDeepAnalysis(old,j,root/("old-"+j.id),used,nullptr,{},&oldPair)!="complete")throw std::runtime_error("Old scalar export");
+    auto oldSeconds=deepSeconds(start);start=DeepClock::now();
+    for(auto& j:jobs){
+        std::size_t last=0;
+        if(exportDeepAnalysis(now,j,root/("new-"+j.id),used,nullptr,[&](auto done,auto total){
+            if(done!=last+1||done>total)throw std::runtime_error("Scalar progress");last=done;
+        },&*plan)!="complete"||last!=deepGridCells(j)||
+           deepCheckpointRead(root/("new-"+j.id)/"measurement.txt")!=deepCheckpointRead(root/("old-"+j.id)/"measurement.txt"))throw std::runtime_error("Scalar shared record changed");
+    }
+    auto newSeconds=deepSeconds(start);
+    if(deepCheckpointRead(root/"new-level-sweep"/"measurement.txt")!=legacy.str())throw std::runtime_error("Legacy sweep mismatch");
+    for(auto id:{"harmonic","aliasing"}){
+        auto subset=deepSelectedAnalysisPlan(base,-20,{"level-sweep",id});
+        auto subsetPlan=deepTonePlan(subset);
+        DeepTiming t;TimedDeepProcessor timed(p,t,48000);
+        for(auto& j:subset)if(exportDeepAnalysis(timed,j,root/(std::string(id)+"-subset-"+j.id),used,nullptr,{},&*subsetPlan)!="complete"||
+            deepCheckpointRead(root/(std::string(id)+"-subset-"+j.id)/"measurement.txt")!=deepCheckpointRead(root/("old-"+j.id)/"measurement.txt"))
+            throw std::runtime_error("Scalar subset shared record changed");
+        if(t.prepareCalls!=13||subsetPlan->acquisitionTask!="level-sweep")throw std::runtime_error("Scalar subset acquisition count");
+    }
+    auto reversePlan=deepTonePlan(jobs);
+    for(auto it=jobs.rbegin();it!=jobs.rend();++it)
+        if(exportDeepAnalysis(rev,*it,root/("rev-"+it->id),used,nullptr,{},&*reversePlan)!="complete"||
+           deepCheckpointRead(root/("rev-"+it->id)/"measurement.txt")!=deepCheckpointRead(root/("old-"+it->id)/"measurement.txt"))throw std::runtime_error("Reverse scalar sharing changed record");
+    if(oldTime.prepareCalls!=14||oldTime.resetCalls!=14||newTime.prepareCalls!=13||newTime.resetCalls!=13||
+       oldTime.samples-newTime.samples!=64512||revTime.samples!=newTime.samples||
+       reversePlan->acquisitionTask!="level-sweep"||std::abs(newTime.setup-newTime.prepareSeconds-newTime.resetSeconds)>1e-9)throw std::runtime_error("Scalar acquisition/count mismatch");
+    std::cout<<"shared_scalar_frames_before="<<oldTime.samples<<" after="<<newTime.samples<<" prepare_before="<<oldTime.prepareCalls<<" after="<<newTime.prepareCalls<<" wall_before="<<oldSeconds<<" after="<<newSeconds<<"\n";
+    // Legacy full-details work vs scalar-only host computation, same DSP frames.
+    DeepTiming fullTime,scalarTime;TimedDeepProcessor full(p,fullTime,48000),scalar(p,scalarTime,48000);
+    auto before=DeepClock::now();
+    double sum1=0,sum2=0;
+    for(int i=0;i<3;++i)for(int db=-60;db<=0;db+=5)sum1+=measureHarmonics(full,s.spec,s.frequency,std::pow(10.,db/20.),s.fftSize).tone.thdRatio;
+    auto fullSeconds=deepSeconds(before);before=DeepClock::now();
+    for(int i=0;i<3;++i)for(int db=-60;db<=0;db+=5)sum2+=measureHarmonicMetrics(scalar,s.spec,s.frequency,std::pow(10.,db/20.),s.fftSize).tone.thdRatio;
+    auto scalarSeconds=deepSeconds(before);
+    if(sum1!=sum2||fullTime.samples!=scalarTime.samples)throw std::runtime_error("Scalar benchmark metric mismatch");
+    std::cout<<"scalar_detail_wall_before="<<fullSeconds<<" after="<<scalarSeconds<<" frames="<<scalarTime.samples<<"\n";
+    for(bool repeatFixed:{false,true}){
+        auto data=root/(repeatFixed?"repeat":"shared");
+        std::vector<std::string> args={"48000","512","16384","-20","500",deepUtf8(data),"-","-","--levels","-20,-18","--training","sine","--seconds","0.25","--tests","level-sweep,harmonic,aliasing"};
+        if(repeatFixed)args.push_back("--repeat-fixed");
+        auto options=parseDeepOptions(args);
+        DeepDataset dataset(options,"test","fixture",0,"Scalar fixture","test","fixture");
+        auto point=dataset.beginPoint();dataset.capturePoint(p,point,{},"");dataset.finish();
+        auto rows=deepCheckpointRead(data/"timings.csv");
+        if((rows.find("shared-tone-acquired,level-sweep")!=std::string::npos)==repeatFixed||
+           rows.find("adapter_prepare_calls,adapter_reset_calls,adapter_prepare_seconds,adapter_reset_seconds")==std::string::npos||
+           !deepfs::exists(data/"COMPLETE"))throw std::runtime_error("Scalar scheduler/timing policy");
+    }
+    deepfs::remove_all(root);
+}
 int main(){try{
     testSharedTone();
     testSharedGrid();
     testSharedImd();
+    testScalarToneSharing();
     opa::ProcessSpec s{48000,127};opa::ReferenceGain g(.5);g.prepare(s);
     auto r=opa::captureDeepPair(g,s,.25,opa::NullSignal::pink);
     if(r.input.right.empty()||r.input.samples.size()!=r.output.samples.size()||r.preroll%127||r.active!=96000||r.output.latency)return 1;

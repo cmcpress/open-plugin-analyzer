@@ -10,7 +10,7 @@
 #include <vector>
 namespace opa {
 static HarmonicResult measureHarmonicsImpl(Processor& p, ProcessSpec spec,double hz,double inputPeak,
-                       std::size_t n,std::size_t harmonics,std::vector<double>* bins=nullptr) {
+                       std::size_t n,std::size_t harmonics,std::vector<double>* bins=nullptr,bool details=true) {
     if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||
        spec.blockSize==0||spec.blockSize>65536||!std::has_single_bit(n)||n<64||n>1048576||
        !std::isfinite(hz)||hz<=0||hz>=spec.sampleRate/2||
@@ -61,6 +61,7 @@ static HarmonicResult measureHarmonicsImpl(Processor& p, ProcessSpec spec,double
     r.tone.thdRatio=std::sqrt(harmonicPower/fundamentalPower);
     r.thdnRatio=std::sqrt(noisePower/fundamentalPower);
     r.residualRatio=std::sqrt(otherPower/fundamentalPower);
+    if(!details)return r;
     // All in-band harmonics contribute to THD; report up to the requested count.
     for(std::size_t k=1;k<=harmonics&&k<=(n-1)/2/bin;++k){
         const double a=peak(s,k*bin);
@@ -88,6 +89,10 @@ static HarmonicResult measureHarmonicsImpl(Processor& p, ProcessSpec spec,double
 }
 HarmonicResult measureHarmonics(Processor& p,ProcessSpec spec,double hz,double inputPeak,std::size_t n,std::size_t harmonics){
     return measureHarmonicsImpl(p,spec,hz,inputPeak,n,harmonics);
+}
+HarmonicMetrics measureHarmonicMetrics(Processor& p,ProcessSpec spec,double hz,double inputPeak,std::size_t n){
+    auto r=measureHarmonicsImpl(p,spec,hz,inputPeak,n,10,nullptr,false);
+    return {r.tone,r.thdnRatio};
 }
 AliasResult measureAliasing(Processor& p,ProcessSpec spec,double hz,double inputPeak,std::size_t n){
     std::vector<double> bins;

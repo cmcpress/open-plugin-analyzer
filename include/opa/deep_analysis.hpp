@@ -128,6 +128,7 @@ inline std::size_t deepGridCells(const DeepAnalysisTask& job){
     const auto& s=job.settings;
     if(job.id=="static-compression"||(job.id=="dynamics-ramp"&&job.staticWithRamp))return 2*staticObservationCount(job.staticObservation);
     if(job.adaptiveFrequency)return 96;
+    if(s.sweep)return 13;
     if(s.frequencySweep)return harmonicFrequencyBins(s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions).size();
     if(s.distortionMap)return harmonicFrequencyBins(s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions).size()*static_cast<std::size_t>((s.mapHigh-s.mapLow)/s.mapStep+1);
     if(s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap)return ImdSweepJob(s).size();
@@ -157,11 +158,46 @@ inline bool deepShareTone(const std::vector<DeepAnalysisTask>& jobs){
         x.frequency==y.frequency&&x.peak==y.peak;
 }
 // Lifetime is exactly one setting and selected input level. Shared results are
-// two views of one observation, not independent repeatability measurements.
+// multiple views of one observation, not independent repeatability measurements.
 struct DeepSharedTone{
     std::optional<AliasResult> result;
     std::string acquisitionTask;
+    std::set<std::string> tasks{"harmonic","aliasing"};
+    double sweepPeak=0;
+    bool includes(const std::string& task)const{return tasks.contains(task);}
+    const AliasResult& observe(Processor& p,const DeepAnalysisTask& job,double peak){
+        if(!result){
+            auto& s=job.settings;
+            if(includes("aliasing"))result=measureAliasing(p,s.spec,s.frequency,peak,s.fftSize);
+            else{AliasResult a;a.measured=measureHarmonics(p,s.spec,s.frequency,peak,s.fftSize);result=std::move(a);}
+            acquisitionTask=job.id;
+        }
+        return *result;
+    }
 };
+inline std::optional<DeepSharedTone> deepTonePlan(const std::vector<DeepAnalysisTask>& jobs,bool repeatFixed=false){
+    DeepSharedTone plan;plan.tasks.clear();
+    const bool pair=deepShareTone(jobs);
+    if(pair){plan.tasks.insert("harmonic");plan.tasks.insert("aliasing");}
+    if(!repeatFixed){
+        auto sweep=std::find_if(jobs.begin(),jobs.end(),[](auto& j){return j.id=="level-sweep"&&j.settings.sweep&&!j.linear;});
+        if(sweep!=jobs.end()){
+            for(auto& j:jobs)if((j.id=="harmonic"||j.id=="aliasing")&&!j.linear){
+                auto& x=j.settings;auto& y=sweep->settings;
+                if(x.spec.sampleRate!=y.spec.sampleRate||x.spec.blockSize!=y.spec.blockSize||x.fftSize!=y.fftSize||x.frequency!=y.frequency)continue;
+                for(int db=-60;db<=0;db+=5)if(x.peak==std::pow(10.0,db/20.0)){
+                    // If both detailed modes exist but do not match, pair
+                    // only one with the sweep, never share one result across peaks.
+                    if(plan.includes("level-sweep")&&plan.sweepPeak!=x.peak)continue;
+                    if(!pair&&plan.includes("level-sweep"))continue;
+                    plan.sweepPeak=x.peak;plan.tasks.insert(j.id);plan.tasks.insert("level-sweep");
+                }
+            }
+        }
+    }
+    if(plan.tasks.size()<2)return {};
+    return plan;
+}
 // Shared fixed-grid row: one coherent observation for each unique FFT bin at
 // exactly the same drive level. Not a cross-setting cache or repeatability test.
 struct DeepSharedGrid{
@@ -287,14 +323,21 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
     try{
         // Preserve exact float32 impulse chunks and spectrogram cells in the
         // source record, in addition to decoded CSV exports.
-        if(sharedTone&&(job.id=="harmonic"||job.id=="aliasing")){
+        if(sharedTone&&sharedTone->includes(job.id)&&job.id!="level-sweep"){
             auto& s=job.settings;
-            if(!sharedTone->result){
-                sharedTone->result=measureAliasing(p,s.spec,s.frequency,s.peak,s.fftSize);
-                sharedTone->acquisitionTask=job.id;
-            }
-            auto& r=*sharedTone->result;
+            auto& r=sharedTone->observe(p,job,s.peak);
             emitToneRecord(r.measured,s.aliasing?&r:nullptr,out);
+        }else if(job.id=="level-sweep"){
+            LevelSweepProvider provider;
+            if(sharedTone&&sharedTone->includes(job.id))provider=[&](double peak){
+                auto& s=job.settings;
+                if(peak==sharedTone->sweepPeak){
+                    auto& r=sharedTone->observe(p,job,peak).measured;
+                    return HarmonicMetrics{r.tone,r.thdnRatio};
+                }
+                return measureHarmonicMetrics(p,s.spec,s.frequency,peak,s.fftSize);
+            };
+            emitLevelSweep(p,job.settings,out,0,nullptr,provider,onCell);
         }else if(job.id=="static-compression"){
             auto& s=job.settings;emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency,job.staticObservation,onCell),out);
         }else if(job.id=="dynamics-step"){
@@ -352,9 +395,10 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
     if(!deepHasMarker(raw,job.marker))throw std::runtime_error("Incomplete analysis: "+job.id);
     deepAnalysisWrite(dir/"measurement.txt",raw,used);
     std::map<std::string,std::string> metadata{{"analysis_id",job.id},{"arguments",job.options},{"linear",job.linear?"1":"0"},{"requested_sample_rate",deepDecimal(job.settings.spec.sampleRate)},{"requested_block_size",std::to_string(job.settings.spec.blockSize)},{"requested_fft_size",std::to_string(job.settings.fftSize)},{"requested_input_peak_dbfs",deepDecimal(20*std::log10(job.settings.peak))},{"measurement_scope",job.settingScoped?"setting_fixed_range":"selected_input_level"},{"frequency_sampling",job.adaptiveFrequency?"adaptive":"fixed"}};
-    if(sharedTone&&(job.id=="harmonic"||job.id=="aliasing")){
+    if(sharedTone&&sharedTone->includes(job.id)){
         metadata["acquisition_policy"]="shared_coherent_tone";
         metadata["acquisition_task"]=sharedTone->acquisitionTask;
+        if(sharedTone->includes("level-sweep"))metadata["shared_tone_level_dbfs"]=deepDecimal(20*std::log10(sharedTone->sweepPeak));
     }
     if(sharedGrid&&(job.id=="frequency-sweep"||job.id=="distortion-map")){
         metadata["acquisition_policy"]="shared_fixed_grid_row";

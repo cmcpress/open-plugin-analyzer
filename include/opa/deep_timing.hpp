@@ -11,15 +11,16 @@ inline double deepSeconds(DeepClock::time_point start){
 struct DeepTiming {
     double setup=0,process=0,stimulus=0,compute=0,output=0;
     std::uint64_t samples=0,blocks=0;
-    double audioSeconds=0;
+    double audioSeconds=0,prepareSeconds=0,resetSeconds=0;
+    std::uint64_t prepareCalls=0,resetCalls=0;
 };
 // Instrument the actual adapter calls without changing state/reset, block boundaries or DSP.
 class TimedDeepProcessor final:public Processor{
     Processor& inner_; DeepTiming& time_; double rate_;
 public:
     TimedDeepProcessor(Processor& p,DeepTiming& t,double rate):inner_(p),time_(t),rate_(rate){}
-    void prepare(ProcessSpec s)override{auto start=DeepClock::now();inner_.prepare(s);time_.setup+=deepSeconds(start);rate_=s.sampleRate;}
-    void reset()override{auto start=DeepClock::now();inner_.reset();time_.setup+=deepSeconds(start);}
+    void prepare(ProcessSpec s)override{auto start=DeepClock::now();inner_.prepare(s);auto elapsed=deepSeconds(start);time_.setup+=elapsed;time_.prepareSeconds+=elapsed;++time_.prepareCalls;rate_=s.sampleRate;}
+    void reset()override{auto start=DeepClock::now();inner_.reset();auto elapsed=deepSeconds(start);time_.setup+=elapsed;time_.resetSeconds+=elapsed;++time_.resetCalls;}
     void process(std::span<double> b)override{auto start=DeepClock::now();inner_.process(b);time_.process+=deepSeconds(start);account(b.size());}
     void processStereo(std::span<double> l,std::span<double> r)override{auto start=DeepClock::now();inner_.processStereo(l,r);time_.process+=deepSeconds(start);account(l.size());}
     std::size_t latency()const override{return inner_.latency();}

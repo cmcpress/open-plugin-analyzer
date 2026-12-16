@@ -354,3 +354,7 @@ In software Deep Capture, a fixed mono frequency sweep and distortion map can sh
 ### v0.1.71 — shared exact IMD observations
 
 Matching requested two-tone pairs at identical drive, ratio, rate, block and FFT can share the original measured observation across selected IMD reports within one setting and input level. Each original report/grid, first-valid spectrum and unavailable status is preserved. shared-imd-observations.csv identifies the acquisition source and reuse per shared cell; timing rows show counts. Repeat fixed-range tests disables IMD sharing. Standalone tests are unchanged and unique pairs still render normally. See DEVELOPMENT.md for local benchmark and limits.
+
+### v0.1.72 — scalar level-sweep optimisation and setup profiling
+
+Level sweep uses exactly the existing measured gain, THD and THD+N, without calculating unused display spectra and waveforms. A matching detailed harmonic/alias observation can supply a sweep point at the identical drive, frequency and processing settings; all original outputs and remaining sweep levels retained. Repeat fixed-range tests disables this additional sweep sharing. Timing export includes separate adapter prepare/reset duration and call counts (already included in adapter_setup_seconds), and the progress bar counts sweep cells. No change to warmup, reset, DSP precision or preset selections.

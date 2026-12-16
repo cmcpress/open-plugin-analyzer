@@ -318,7 +318,7 @@ class DeepDataset{
         // diagnostic file must not invalidate otherwise successful measurements.
         try{
             std::ofstream row(o_.folder/"timings.csv",std::ios::binary|std::ios::app);
-            row.imbue(std::locale::classic());row<<std::setprecision(12)<<points_+1<<','<<level<<','<<task<<','<<status<<','<<wall<<','<<t.setup<<','<<t.process<<','<<t.stimulus<<','<<t.compute<<','<<t.output<<','<<t.blocks<<','<<t.samples<<','<<t.audioSeconds<<','<<origin<<','<<id<<','<<toneHits<<','<<toneMisses<<'\n';
+            row.imbue(std::locale::classic());row<<std::setprecision(12)<<points_+1<<','<<level<<','<<task<<','<<status<<','<<wall<<','<<t.setup<<','<<t.process<<','<<t.stimulus<<','<<t.compute<<','<<t.output<<','<<t.blocks<<','<<t.samples<<','<<t.audioSeconds<<','<<origin<<','<<id<<','<<toneHits<<','<<toneMisses<<','<<t.prepareCalls<<','<<t.resetCalls<<','<<t.prepareSeconds<<','<<t.resetSeconds<<'\n';
             row.close();if(!row)throw std::runtime_error("timing row");
         }catch(...){if(!timingWarning_){std::cerr<<"deep_timing_warning=unable to append timing row\n";timingWarning_=true;}}
     }
@@ -393,7 +393,7 @@ public:
         deepWrite(o.folder/"captures.csv",rows_.str());
         analysisRows_<<"point,level_index,input_dbfs,analysis_id,status,relative_directory,arguments\n";
         deepWrite(o.folder/"analyses.csv",analysisRows_.str());
-        try{deepWrite(o.folder/"timings.csv","point,level_index,task,status,wall_seconds,adapter_setup_seconds,adapter_process_seconds,stimulus_seconds,host_compute_seconds,export_seconds,process_blocks,processed_frames,processed_audio_seconds,stimulus_origin,stimulus_id,coherent_cache_hits,coherent_cache_misses\n");}
+        try{deepWrite(o.folder/"timings.csv","point,level_index,task,status,wall_seconds,adapter_setup_seconds,adapter_process_seconds,stimulus_seconds,host_compute_seconds,export_seconds,process_blocks,processed_frames,processed_audio_seconds,stimulus_origin,stimulus_id,coherent_cache_hits,coherent_cache_misses,adapter_prepare_calls,adapter_reset_calls,adapter_prepare_seconds,adapter_reset_seconds\n");}
         catch(...){std::cerr<<"deep_timing_warning=unable to create timing log\n";timingWarning_=true;}
         if(!o.resume.empty())restore();
         settingStart_=DeepClock::now();progress("Preparing setting");
@@ -447,7 +447,7 @@ public:
                 auto levelName="level-"+std::to_string(level+1);
                 auto sub=root/levelName;
                 if(!deepfs::create_directory(sub))throw std::runtime_error("Cannot create analysis level");
-                DeepSharedTone sharedTone;const bool shareTone=deepShareTone(jobs);
+                auto sharedTone=deepTonePlan(jobs,o_.repeatFixed);
                 auto sharedGrid=o_.repeatFixed?std::optional<DeepSharedGrid>{}:deepShareGrid(jobs);
                 auto sharedImd=o_.repeatFixed?std::optional<DeepSharedImd>{}:deepShareImd(jobs);
                 for(auto& job:jobs){
@@ -458,13 +458,13 @@ public:
                     auto hits=sineLibrary_.hits,misses=sineLibrary_.misses;
                     auto status=exportDeepAnalysis(timed,job,sub/job.id,analysisBytes_,&t,[&](std::size_t done,std::size_t total){
                         progress(job.id+": "+std::to_string(done)+(job.adaptiveFrequency?" samples (adaptive max ":"/")+std::to_string(total)+(job.adaptiveFrequency?")":" cells"),static_cast<int>(done),static_cast<int>(total));
-                    },shareTone?&sharedTone:nullptr,sharedGrid?&*sharedGrid:nullptr,sharedImd?&*sharedImd:nullptr);
-                    const bool paired=shareTone&&(job.id=="harmonic"||job.id=="aliasing");
+                    },sharedTone?&*sharedTone:nullptr,sharedGrid?&*sharedGrid:nullptr,sharedImd?&*sharedImd:nullptr);
+                    const bool paired=sharedTone&&sharedTone->includes(job.id);
                     const bool gridPaired=sharedGrid&&(job.id=="frequency-sweep"||job.id=="distortion-map");
                     const auto imdUsage=sharedImd?sharedImd->used(job.id):nullptr;
                     timing(level+1,job.id,status,deepSeconds(taskStart),t,
-                        paired?(sharedTone.acquisitionTask==job.id?"shared-tone-acquired":"shared-tone-reused"):gridPaired?(sharedGrid->acquisitionTask==job.id?"shared-grid-row-acquired":"shared-grid-row-reused"):imdUsage?"shared-imd-observations":"",
-                        paired?sharedTone.acquisitionTask:gridPaired?sharedGrid->acquisitionTask:imdUsage?("acquired="+std::to_string(imdUsage->acquired)+";reused="+std::to_string(imdUsage->reused)):"",sineLibrary_.hits-hits,sineLibrary_.misses-misses);
+                        paired?(sharedTone->acquisitionTask==job.id?"shared-tone-acquired":"shared-tone-reused"):gridPaired?(sharedGrid->acquisitionTask==job.id?"shared-grid-row-acquired":"shared-grid-row-reused"):imdUsage?"shared-imd-observations":"",
+                        paired?sharedTone->acquisitionTask:gridPaired?sharedGrid->acquisitionTask:imdUsage?("acquired="+std::to_string(imdUsage->acquired)+";reused="+std::to_string(imdUsage->reused)):"",sineLibrary_.hits-hits,sineLibrary_.misses-misses);
                     if(verify)verify();
                     if(status=="complete")++analysisCompleted_;else ++analysisUnavailable_;
                     analysisRows_<<points_+1<<','<<level+1<<','<<deepDecimal(o_.levels[level])<<','<<job.id<<','<<status<<','
