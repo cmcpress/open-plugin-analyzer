@@ -7,6 +7,7 @@
 #include <optional>
 #include "opa/measurement_csv.hpp"
 #include "opa/deep_capture.hpp"
+#include "deep_inspector_view.hpp"
 #include <array>
 #include <limits>
 #include "opa/mailbox.hpp"
@@ -505,7 +506,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     static String stereoName(int id){const char* names[]={"Left (L -> L)","Right -> Left","Left -> Right","Right (R -> R)","Mid (M -> M)","Side -> Mid","Mid -> Side","Side (S -> S)"};return names[id];}
     std::array<std::vector<PlotPoint>,8> stereoPoints;
     TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"},openLogs{"Logs"};
-    TextButton hardwareButton{"Hardware settings"},validationButton{"Validation Lab"},deepButton{"Deep Capture"},resumeButton{"Resume"},replicaButton{"Replica test"};
+    TextButton hardwareButton{"Hardware settings"},validationButton{"Validation Lab"},deepButton{"Deep Capture"},resumeButton{"Resume"},replicaButton{"Replica test"},datasetButton{"Datasets"};
     std::unique_ptr<opa::HardwareDeepDataset> hardwareDeep;
     std::size_t hardwareDeepSignal=0,hardwareDeepAnalysis=0;
     bool hardwareDeepClosing=false;
@@ -517,6 +518,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     bool hardwareTabSupported(int id)const{return id==1||id==2||id==3||id==4||id==5||id==6||id==8||id==9||id==11||id==12||(id==10&&hardwareWindow&&hardwareWindow->view().stereoEnabled());}
     void disarmHardware(){hardwareArm.setToggleState(false,dontSendNotification);hardwareArmedRoute.clear();}
     std::unique_ptr<ValidationWindow> validationWindow;
+    std::unique_ptr<DeepInspectorWindow> datasetWindow;
     std::unique_ptr<opa::HardwareWindow> hardwareWindow;
     TextButton chainsButton{"Chains"},addStage{"Add selected"},bypassStage{"Bypass"},removeStage{"Remove"},compareChains{"Measure chains"},editStage{"Edit selected stage"};
     ComboBox chainChoice,stageChoice;
@@ -2749,7 +2751,7 @@ public:
         setLookAndFeel(&theme);
         addChildComponent(deepProgressBar);addChildComponent(deepProgressLabel);
         deepProgressLabel.setColour(Label::textColourId,ink);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&hardwareNullReset,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&deepButton,&resumeButton,&replicaButton,&cancelWork})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&hardwareNullReset,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&deepButton,&resumeButton,&replicaButton,&datasetButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
@@ -2800,6 +2802,7 @@ public:
         chainChoice.onChange=[this]{invalidateChainResult();refreshChain();setBusy(busy);};stageChoice.onChange=[this]{refreshChain();};
         cancelWork.onClick=[this]{cancelMeasurement();};cancelWork.setEnabled(false);cancelWork.setTooltip("Stops the isolated worker. Unsaved editor changes may be lost.");
         deepButton.setTooltip("Capture raw input/output WAVs for a saved state or a two-control grid; configure levels and stimuli. Close editors first.");deepButton.onClick=[this]{if(hardwareMode())startHardwareDeep();else startDeepCapture();};resumeButton.onClick=[this]{startDeepResume();};resumeButton.setTooltip("Resume an incomplete capture into a new sibling folder. Select the original resume-request.txt.");replicaButton.onClick=[this]{startReplicaValidation();};replicaButton.setTooltip("Replay a completed Deep Capture input into the selected replica plugin, using the saved sample rate and block size.");
+        datasetButton.setTooltip("Inspect saved Deep Capture datasets without loading a plugin.");datasetButton.onClick=[this]{if(!datasetWindow)datasetWindow=std::make_unique<DeepInspectorWindow>();else datasetWindow->setVisible(true);datasetWindow->toFront(true);};
         validationButton.setTooltip("Run mathematical reference checks. Close any plugin editor before running.");
         validationButton.onClick=[this]{
             if(busy)return;
@@ -3193,8 +3196,10 @@ public:
             if(deepProgressBar.isVisible()||deepProgressLabel.isVisible())return 1;
             auto capture=stateDirectory.getChildFile("focus-test").getChildFile("OPA-deep-capture");
             auto obs=capture.getChildFile("point-1").getChildFile("analyses").getChildFile("level-1").getChildFile("static-compression").getChildFile("static_compressor_observation.csv");
-            return capture.getChildFile("COMPLETE").existsAsFile()&&obs.existsAsFile()&&
-                !stateDirectory.getChildFile("cancelled-test").exists()?0:1;
+            if(!capture.getChildFile("COMPLETE").existsAsFile()||!obs.existsAsFile()||stateDirectory.getChildFile("cancelled-test").exists())return 1;
+            datasetButton.onClick();
+            if(!datasetWindow||!datasetWindow->view().openDataset(capture,false))return 1;
+            datasetWindow->setVisible(false);return 0;
         }
         if((testPhase==0||testPhase==14||testPhase==15)&&!busy&&!sessionRunning)return 1;
         return -1;
@@ -3366,7 +3371,7 @@ public:
         auto* c=e.eventComponent;
         uiTrace("COMPONENT DOWN",uiComponentTag(c));
         // Log analyzer controls, never text contents or clicks in other applications.
-        for(auto* target:{&discover,&browse,&advanced,&chainsButton,&hardwareButton,&validationButton,&deepButton,&resumeButton,&replicaButton,&measure,&cancelWork,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&exportCsv,&editPlugin,&closeEditor,&openLogs}){
+        for(auto* target:{&discover,&browse,&advanced,&chainsButton,&hardwareButton,&validationButton,&deepButton,&resumeButton,&replicaButton,&datasetButton,&measure,&cancelWork,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&exportCsv,&editPlugin,&closeEditor,&openLogs}){
             if(c==target||(c&&target->isParentOf(c))){uiTrace("CLICK",target->getButtonText());return;}
         }
         if(c==&list||(c&&list.isParentOf(c)))uiTrace("CLICK","Plugin library");
@@ -3379,7 +3384,7 @@ public:
         else if(c==&list||(c&&list.isParentOf(c)))uiTrace("RELEASE","Plugin library");
     }
     ~MainView() override {
-        removeMouseListener(this);hardwareDeepClosing=true;hardwareDeep.reset();validationWindow.reset();hardwareWindow.reset();diagnostic("STOP","Application closing");stopTimer();if(busy&&workerCancel!=File{})workerCancel.replaceWithText("cancel\n");
+        removeMouseListener(this);hardwareDeepClosing=true;hardwareDeep.reset();datasetWindow.reset();validationWindow.reset();hardwareWindow.reset();diagnostic("STOP","Application closing");stopTimer();if(busy&&workerCancel!=File{})workerCancel.replaceWithText("cancel\n");
         deepChooser.reset();presetChooser.reset();exportChooser.reset();chooser.reset();
         if(worker.joinable())worker.join();
         stateDirectory.deleteRecursively();
@@ -3410,7 +3415,7 @@ public:
         heading.setBounds(left.removeFromTop(24));
         auto buttons=left.removeFromTop(32);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         search.setBounds(left.removeFromTop(32).reduced(2));
-        auto captureRow=left.removeFromTop(30);chainsButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/3).reduced(2));deepButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/2).reduced(2));replicaButton.setBounds(captureRow.reduced(2));auto labs=left.removeFromTop(30);hardwareButton.setBounds(labs.removeFromLeft(labs.getWidth()/2).reduced(2));validationButton.setBounds(labs.reduced(2));auto targetRow=left.removeFromTop(28);resumeButton.setBounds(targetRow.removeFromRight(78).reduced(2));hardwareTarget.setBounds(targetRow.reduced(2));
+        auto captureRow=left.removeFromTop(30);chainsButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/3).reduced(2));deepButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/2).reduced(2));replicaButton.setBounds(captureRow.reduced(2));auto labs=left.removeFromTop(30);hardwareButton.setBounds(labs.removeFromLeft(labs.getWidth()/2).reduced(2));validationButton.setBounds(labs.reduced(2));auto targetRow=left.removeFromTop(28);resumeButton.setBounds(targetRow.removeFromRight(78).reduced(2));hardwareTarget.setBounds(targetRow.reduced(2));datasetButton.setBounds(left.removeFromTop(28).reduced(2));
         if(chainsOpen){
             chainSummary.setBounds(left.removeFromTop(22).reduced(2));
             auto select=left.removeFromTop(30);chainChoice.setBounds(select.removeFromLeft(95).reduced(2));addStage.setBounds(select.reduced(2));
