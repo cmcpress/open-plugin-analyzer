@@ -15,7 +15,7 @@ struct CompressorFit{bool valid=false;double threshold=0,ratio=0,knee=0,offset=0
 struct DynamicCapture{
     double rate=0,hz=0,low=0,high=0,settle=0,up=0,down=0;
     std::size_t latency=0,period=0;
-    int channel=0;bool ramp=false;
+    int channel=0;bool ramp=false,baseSettled=false,heldSettled=false,recoveredSettled=false;
     double attack=-1,release=-1,base=0,held=0,recovered=0;
     CompressorFit fit;
     std::vector<DynamicSample> points;
@@ -101,6 +101,15 @@ inline DynamicCapture measureDynamicCapture(Processor& p,ProcessSpec s,double hz
     if(p.latency()!=r.latency||r.points.size()!=total)throw std::runtime_error("Incomplete dynamics capture or changed latency");
     auto tail=[&](std::size_t end,std::size_t count){auto nTail=std::min(count,cycles(.1));double sum=0;for(auto i=end-nTail;i<end;++i)sum+=r.points[i].gain;return sum/nTail;};
     r.base=tail(a,a);r.held=tail(a+b,b);r.recovered=tail(total,c);
+    // Compare adjacent 100 ms endpoint averages (or half the segment for short
+    // legacy requests). A crossing relative to an unsettled target is not a
+    // valid time constant. The raw envelope is still retained.
+    auto stable=[&](std::size_t end,std::size_t count){
+        auto nTail=std::min(count/2,cycles(.1));if(!nTail)return false;
+        double x=0,y=0;for(auto i=end-nTail;i<end;++i){x+=r.points[i].gain;y+=r.points[i-nTail].gain;}
+        return std::abs(x-y)/nTail<=.1;
+    };
+    r.baseSettled=stable(a,a);r.heldSettled=stable(a+b,b);r.recoveredSettled=stable(total,c);
     if(ramp)r.fit=fitCompressor(r.points,low,high);
     else{
         auto crossing=[&](std::size_t first,std::size_t end,double initial,double target){
@@ -109,13 +118,96 @@ inline DynamicCapture measureDynamicCapture(Processor& p,ProcessSpec s,double hz
             for(auto i=first;i<end;++i){auto v=r.points[i].gain;if((delta>0&&v>=goal)||(delta<0&&v<=goal)){auto fraction=v==prev?0.:std::clamp((goal-prev)/(v-prev),0.,1.);return std::max(0.,1000*(i-first-.5+fraction)/r.hz);}prev=v;}
             return -1.;
         };
-        r.attack=crossing(a,a+b,r.base,r.held);// A release constant needs a measurable gain change during the high step.
-        if(std::abs(r.held-r.base)>=.5)r.release=crossing(a+b,total,r.held,r.recovered);
+        if(r.baseSettled&&r.heldSettled)r.attack=crossing(a,a+b,r.base,r.held);// A release constant needs a measurable gain change during the high step.
+        if(r.baseSettled&&r.heldSettled&&r.recoveredSettled&&std::abs(r.recovered-r.base)<=.15&&std::abs(r.held-r.base)>=.5)r.release=crossing(a+b,total,r.held,r.recovered);
     }
     return r;
 }
+// Separate quasi-static transfer measurement from the transient ramp. Use
+// coherent fundamental magnitude at a constant tone level, full processing
+// blocks and bounded, explicitly checked settling in both sweep directions.
+struct StaticCompressionPoint {
+    int direction; double input,output,gain,dwell,drift; bool settled;
+};
+struct StaticCompression {
+    double hz=0,windowSeconds=0,rate=0; std::size_t latency=0;
+    bool allSettled=false; CompressorFit fit;
+    std::vector<StaticCompressionPoint> points;
+};
+inline StaticCompression measureStaticCompression(Processor& p,ProcessSpec s,double hz){
+    if(!std::isfinite(s.sampleRate)||s.sampleRate<8000||s.sampleRate>384000||!s.blockSize||s.blockSize>65536||
+       !std::isfinite(hz)||hz<20||hz>s.sampleRate/8)throw std::invalid_argument("Invalid static compression settings");
+    StaticCompression r; r.rate=s.sampleRate;
+    auto period=static_cast<std::size_t>(std::llround(s.sampleRate/hz));r.hz=s.sampleRate/period;
+    auto frames=static_cast<std::size_t>(std::ceil(std::max(.1*s.sampleRate,double(period))/s.blockSize))*s.blockSize;
+    auto observed=(frames/period)*period;
+    r.windowSeconds=frames/s.sampleRate;
+    // At least 0.5 seconds, up to approximately 3 seconds after reported latency.
+    // Large blocks can make the actual bounded dwell longer; record it explicitly.
+    auto minWindows=std::max<std::size_t>(3,static_cast<std::size_t>(std::ceil(.5/r.windowSeconds)));
+    auto maxWindows=std::max(minWindows,static_cast<std::size_t>(std::ceil(3./r.windowSeconds)));
+    p.prepare(s);p.reset();r.latency=p.latency();
+    if(r.latency>s.sampleRate*10)throw std::runtime_error("Excessive static compression latency");
+    auto latencyWindows=(r.latency+frames-1)/frames;
+    std::vector<double> block(s.blockSize),sn(period),cs(period);
+    for(std::size_t j=0;j<period;++j){auto a=2*std::numbers::pi*j/period;sn[j]=std::sin(a);cs[j]=std::cos(a);}
+    std::size_t phase=0; r.allSettled=true;
+    std::vector<DynamicSample> fitPoints;
+    for(int direction=1;direction<=2;++direction){
+        for(int i=0;i<=60;++i){
+            double input=direction==1?-60.+i:-double(i),peak=std::pow(10.,input/20.);
+            std::array<double,3> recent{};double gain=0,drift=0;bool settled=false;
+            std::size_t elapsed=0;
+            for(std::size_t w=0;w<latencyWindows+maxWindows;++w){
+                double re=0,im=0;
+                for(std::size_t offset=0;offset<frames;offset+=s.blockSize){
+                    auto start=phase;
+                    for(std::size_t j=0;j<s.blockSize;++j){block[j]=peak*sn[phase];phase=(phase+1)%period;}
+                    p.process(block);
+                    for(std::size_t j=0;j<s.blockSize;++j){
+                        if(!std::isfinite(block[j]))throw std::runtime_error("Non-finite static compression output");
+                        if(offset+j<observed){auto k=(start+j)%period;re+=block[j]*cs[k];im+=block[j]*sn[k];}
+                    }
+                }
+                ++elapsed;
+                gain=20*std::log10(std::max(1e-15,2*std::hypot(re,im)/observed)/peak);
+                if(w<latencyWindows)continue;
+                auto k=w-latencyWindows;recent[k%3]=gain;
+                if(k>=2){
+                    auto bounds=std::minmax_element(recent.begin(),recent.end());drift=*bounds.second-*bounds.first;
+                    if(k+1>=minWindows&&drift<=.02){settled=true;break;}
+                }
+            }
+            if(p.latency()!=r.latency)throw std::runtime_error("Latency changed during static compression measurement");
+            gain=(recent[0]+recent[1]+recent[2])/3.;
+            r.points.push_back({direction,input,input+gain,gain,elapsed*r.windowSeconds,drift,settled});
+            fitPoints.push_back({0,input,input+gain,gain,direction});r.allSettled=r.allSettled&&settled;
+        }
+    }
+    r.fit=fitCompressor(fitPoints,-60,0);
+    // A small branch discrepancy is not a proof of equilibrium. Require the
+    // stricter static agreement criterion and every plateau to settle.
+    r.fit.valid=r.fit.valid&&r.allSettled&&r.fit.branchDifference<=.15&&r.fit.error<=.25;
+    return r;
+}
+inline void emitStaticCompression(const StaticCompression& r,std::ostream& out){
+    out<<std::scientific<<std::setprecision(12)
+       <<"static_compressor_version=1\nstatic_compressor_method=bounded_bidirectional_stepped_sine\n"
+       <<"static_compressor_frequency_hz="<<r.hz<<"\nstatic_compressor_sample_rate="<<r.rate
+       <<"\nstatic_compressor_latency_samples="<<r.latency<<"\nstatic_compressor_window_seconds="<<r.windowSeconds
+       <<"\nstatic_compressor_settling_tolerance_db=0.02\nstatic_compressor_branch_tolerance_db=0.15\nstatic_compressor_fit_rmse_limit_db=0.25\n"
+       <<"static_compressor_all_settled="<<(r.allSettled?1:0)
+       <<"\nstatic_compressor_fit_valid="<<(r.fit.valid?1:0)
+       <<"\nstatic_compressor_branch_difference_db="<<r.fit.branchDifference<<'\n';
+    if(r.fit.valid)out<<"static_compressor_threshold_dbfs="<<r.fit.threshold
+       <<"\nstatic_compressor_ratio="<<r.fit.ratio<<"\nstatic_compressor_knee_db="<<r.fit.knee
+       <<"\nstatic_compressor_offset_db="<<r.fit.offset<<"\nstatic_compressor_fit_rmse_db="<<r.fit.error<<'\n';
+    for(auto& q:r.points)out<<"static_compressor_point="<<q.direction<<','<<q.input<<','<<q.output<<','<<q.gain<<','<<q.dwell<<','<<q.drift<<','<<(q.settled?1:0)<<'\n';
+    out<<"static_compressor_end=1\n";
+}
 inline void emitDynamicCapture(const DynamicCapture& r,std::ostream& out){
     out<<std::scientific<<std::setprecision(12)<<"dynamic_capture_version=1\nsample_rate="<<r.rate<<"\nfrequency_hz="<<r.hz<<"\nlatency_samples="<<r.latency<<"\ndynamic_ramp="<<r.ramp<<"\ndynamic_channel="<<r.channel<<"\ndynamic_low="<<r.low<<"\ndynamic_high="<<r.high<<"\ndynamic_settle_s="<<r.settle<<"\ndynamic_up_s="<<r.up<<"\ndynamic_down_s="<<r.down<<"\ndynamic_count="<<r.points.size()<<"\nattack_ms="<<r.attack<<"\nrelease_ms="<<r.release<<"\nbaseline_gain_db="<<r.base<<"\nhigh_gain_db="<<r.held<<"\nrecovered_gain_db="<<r.recovered<<"\ncompressor_fit_valid="<<r.fit.valid<<"\n";
+    if(!r.ramp)out<<"dynamic_baseline_settled="<<r.baseSettled<<"\ndynamic_high_settled="<<r.heldSettled<<"\ndynamic_recovered_settled="<<r.recoveredSettled<<'\n';
     if(r.ramp)out<<"compressor_branch_difference_db="<<r.fit.branchDifference<<'\n';
     if(r.fit.valid)out<<"compressor_threshold_dbfs="<<r.fit.threshold<<"\ncompressor_ratio="<<r.fit.ratio<<"\ncompressor_knee_db="<<r.fit.knee<<"\ncompressor_offset_db="<<r.fit.offset<<"\ncompressor_fit_rmse_db="<<r.fit.error<<'\n';
     for(auto& q:r.points)out<<"dynamic_sample="<<q.ms<<','<<q.segment<<','<<q.input<<','<<q.output<<','<<q.gain<<'\n';

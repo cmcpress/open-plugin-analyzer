@@ -42,7 +42,7 @@ inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,
     add("stereo","stereo_end",{"stereo"},false,true);
     add("imd","imd_end",{"imd","60",imdHi,"4"});
     add("hammerstein","hammerstein_end",{"hammerstein"});
-    add("dynamics-step","dynamic_capture_end",{"dynamics-step","-36","-6","0.25","0.5","1","0"});
+    add("dynamics-step","dynamic_capture_end",{"dynamics-step","-36","-6","0.5","1","3","0"});
     add("noise-silent","noise_end",{"noise","0","8","0","0.25"});
     add("reverb","reverb_end",{"reverb","1","0","0.25"});
     if(profile=="full"){
@@ -86,11 +86,22 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
     try{
         // Preserve exact float32 impulse chunks and spectrogram cells in the
         // source record, in addition to decoded CSV exports.
-        emitMeasurement(p,job.linear,job.settings,out);
+        if(job.id=="dynamics-ramp"){
+            // Retain the original short bidirectional ramp as a memory/hysteresis
+            // observation, not as a static curve estimate. Add a separately
+            // settled transfer curve and explicitly qualified fit.
+            auto& s=job.settings;
+            auto ramp=measureDynamicCapture(p,s.spec,s.frequency,s.lowDb,s.highDb,s.settle,s.hold,s.release,s.dynamicsChannel,true);
+            ramp.fit.valid=false;
+            out<<"compressor_fit_source=transient_ramp_not_static\n";
+            emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency),out);
+            emitDynamicCapture(ramp,out);
+        }else emitMeasurement(p,job.linear,job.settings,out);
     }catch(const ImdUnavailable& e){
         deepAnalysisWrite(dir/"unavailable.txt",e.what(),used);return "unavailable_imd";
     }
     auto raw=out.str();
+    if(job.id=="dynamics-ramp"&&!deepHasMarker(raw,"static_compressor_end"))throw std::runtime_error("Incomplete static compression analysis");
     if(!deepHasMarker(raw,job.marker))throw std::runtime_error("Incomplete analysis: "+job.id);
     deepAnalysisWrite(dir/"measurement.txt",raw,used);
     std::map<std::string,std::string> metadata{{"analysis_id",job.id},{"arguments",job.options},{"linear",job.linear?"1":"0"},{"requested_sample_rate",deepDecimal(job.settings.spec.sampleRate)},{"requested_block_size",std::to_string(job.settings.spec.blockSize)},{"requested_fft_size",std::to_string(job.settings.fftSize)},{"requested_input_peak_dbfs",deepDecimal(20*std::log10(job.settings.peak))}};

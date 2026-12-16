@@ -200,7 +200,7 @@ public:
          <<"\nparameter_units,"<<(format=="VST3"?"normalized":"native")<<"\nsecond_parameter_id,"<<csvCell(o.secondParameter)<<"\nexpected_points,"<<o.pointCount()
          <<"\nexpected_audio_pairs,"<<o.pointCount()*o.levels.size()*(o.training.size()+1)
          <<"\nanalysis_profile,"<<o.analysis<<"\nanalysis_tasks_per_level,"<<deepAnalysisPlan(o.settings,o.levels.front(),o.analysis).size()
-         <<"\nanalysis_sweep_policy,full_profile_internal_sweeps_minus60_to_0_dbfs_and_dynamics_fixed_ranges"
+         <<"\nanalysis_sweep_policy,full_profile_internal_sweeps_minus60_to_0_dbfs_and_bounded_settled_compression"
          <<"\nstate_source,"<<(o.state.empty()?(o.overrides.empty()?"defaults":"defaults_with_overrides"):"saved_state")
          <<"\nsample_rate,"<<o.settings.spec.sampleRate<<"\nblock_size,"<<o.settings.spec.blockSize
          <<"\nrequested_peak,"<<std::setprecision(17)<<o.settings.peak
@@ -279,3 +279,4 @@ public:
     }
 };
 }
+

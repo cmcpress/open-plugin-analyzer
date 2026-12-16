@@ -11,18 +11,21 @@
 // sine, then smooth a hard-knee gain law in dB. Not a general compressor.
 class ReferenceCompressor final:public opa::Processor {
     double rate=48000,gain=0,target=0;
+    std::size_t expectedBlock=0; double attackTime=.020,releaseTime=.080;
     std::size_t index=0,period=48;
 public:
-    void prepare(opa::ProcessSpec s)override{rate=s.sampleRate;period=static_cast<std::size_t>(std::llround(rate/1000));}
+    explicit ReferenceCompressor(double a=.020,double r=.080):attackTime(a),releaseTime(r){}
+    void prepare(opa::ProcessSpec s)override{expectedBlock=s.blockSize;rate=s.sampleRate;period=static_cast<std::size_t>(std::llround(rate/1000));}
     void reset()override{index=0;gain=target=0;}
     void process(std::span<double> block)override{
+        if(block.size()!=expectedBlock)throw std::runtime_error("Compressor received partial block");
         for(auto& x:block){
             auto sine=std::sin(2*std::numbers::pi*(index%period)/period);
             if(std::abs(sine)>1e-6){
                 auto db=20*std::log10(std::max(1e-12,std::abs(x/sine)));
                 target=-0.75*std::max(0.,db+18);
             }
-            auto tau=target<gain?0.020:0.080;
+            auto tau=target<gain?attackTime:releaseTime;
             gain=target+(gain-target)*std::exp(-1/(rate*tau));
             x*=std::pow(10.,gain/20);++index;
         }
@@ -60,6 +63,27 @@ int main(){
         auto extended=opa::measureDynamicCapture(c,{48000,512},1000,-36,-6,.5,.5,1,0,false);
         near(extended.attack,20,2,"extended attack");
         near(extended.release,80,3,"extended release");
+        // A fast ramp can disagree or fit an artificial soft knee even though
+        // the actual compressor has a hard knee. Settled measurement must
+        // recover the known curve instead, at a non-power-of-two block size.
+        ReferenceCompressor slow(.040,.300);
+        auto fast=opa::measureDynamicCapture(slow,{48000,127},1000,-60,0,.25,1,1,0,true);
+        auto settled=opa::measureStaticCompression(slow,{48000,127},1000);
+        if(!settled.allSettled||!settled.fit.valid||settled.points.size()!=122)throw std::runtime_error("Missing settled fit");
+        near(settled.fit.threshold,-18,.51,"static threshold");
+        near(settled.fit.ratio,4,.12,"static ratio");
+        near(settled.fit.knee,0,1.01,"static knee");
+        if(settled.fit.branchDifference>.15||settled.fit.error>.1)throw std::runtime_error("Static fit residual");
+        if(fast.fit.valid&&std::abs(fast.fit.knee)<1&&std::abs(fast.fit.ratio-4)<.12)
+            throw std::runtime_error("Fast ramp did not reproduce misleading static fit");
+        auto noComp=opa::measureStaticCompression(g,{48000,512},1000);
+        if(!noComp.allSettled||noComp.fit.valid)throw std::runtime_error("Constant gain received compressor fit");
+        ReferenceCompressor verySlow(4.,4.);
+        auto shortStep=opa::measureDynamicCapture(verySlow,{48000,127},1000,-36,-6,.5,.5,1,0,false);
+        if(shortStep.heldSettled||shortStep.attack>=0||shortStep.release>=0)throw std::runtime_error("Unsettled timing reported");
+        auto unsettled=opa::measureStaticCompression(verySlow,{48000,512},1000);
+        if(unsettled.fit.valid||unsettled.allSettled)throw std::runtime_error("Slow compressor received settled fit");
+        std::cout<<"Static compressor threshold / ratio / knee: "<<settled.fit.threshold<<" / "<<settled.fit.ratio<<" / "<<settled.fit.knee<<"\n";
         std::cout<<"Dynamics accuracy passed: "<<comp.attackMs<<" / "<<comp.releaseMs<<" ms\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

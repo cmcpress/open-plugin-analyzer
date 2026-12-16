@@ -27,6 +27,17 @@ int main(){try{
     auto core=opa::deepAnalysisPlan(grid.settings,-18,"core"),full=opa::deepAnalysisPlan(grid.settings,-18,"full");
     if(core.size()!=8||full.size()!=24||!opa::deepAnalysisPlan(grid.settings,-18,"none").empty())return 10;
     for(auto& job:full)if(job.settings.fftSize!=16384||job.settings.spec.blockSize!=127||job.marker.empty())return 11;
+    // Comprehensive capture retains 24 tasks but the ramp must export a
+    // separate settled curve, not an unqualified transient compressor fit.
+    auto rampJob=std::find_if(full.begin(),full.end(),[](const auto& j){return j.id=="dynamics-ramp";});
+    auto staticRoot=opa::deepfs::current_path()/"deep-static-compression-test";
+    opa::deepfs::remove_all(staticRoot);std::uint64_t used=0;
+    if(rampJob==full.end()||opa::exportDeepAnalysis(g,*rampJob,staticRoot,used)!="complete")return 35;
+    std::ifstream recordFile(staticRoot/"measurement.txt");std::string record((std::istreambuf_iterator<char>(recordFile)),{});
+    if(!opa::deepHasMarker(record,"static_compressor_end")||!opa::deepHasMarker(record,"static_compressor_all_settled")||
+       record.find("static_compressor_fit_valid=0")==std::string::npos||record.find("compressor_fit_source=transient_ramp_not_static")==std::string::npos||
+       !opa::deepfs::exists(staticRoot/"static_compressor_point.csv")||!opa::deepHasMarker(record,"dynamic_capture_end"))return 36;
+    opa::deepfs::remove_all(staticRoot);
     // Every preset must also parse at the supported extreme sample rates.
     for(double rate:{8000.,192000.}){auto spec=grid.settings;spec.spec.sampleRate=rate;spec.frequency=rate/3;auto tasks=opa::deepAnalysisPlan(spec,-18,"full");if(tasks.size()!=24)return 12;}
     if(!invalid({"--analysis","bogus"})||!invalid({"--axis","1","0,1,2","--analysis","full"}))return 13;
@@ -82,3 +93,4 @@ int main(){try{
     opa::deepfs::remove_all(root);
     return 0;
 }catch(...){return 6;}}
+

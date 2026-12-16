@@ -51,6 +51,7 @@ inline std::vector<CsvTable> measurementTables(const std::string& raw,const std:
         {"noise_summary","Noise measurements",{"input_peak_dbfs_silence_floor_minus300","output_ac_or_nonrepeatable_rms","output_rms_dbfs","output_dc","output_carrier_peak","carrier_to_nonrepeatable_db","ratio_valid"}},
         {"noise_psd","Noise power spectral density",{"frequency_hz","power_per_hz","dbfs_per_hz","dbfs_per_bin"}},
         {"noise_peak","Spectral peak candidates",{"frequency_hz","dbfs_per_hz"}},
+        {"static_compressor_point","Settled compressor transfer curve",{"direction_1_up_2_down","input_peak_dbfs","output_fundamental_dbfs","gain_db","dwell_seconds","last_three_windows_span_db","settled"}},
         {"dynamic_sample","Continuous dynamics capture",{"time_ms","segment","input_fundamental_dbfs","output_fundamental_dbfs","gain_db"}},
         {"curve","Dynamics curve",{"input_peak_dbfs","output_fundamental_dbfs","gain_db"}},
         {"envelope","Dynamics envelope",{"time_ms","input_peak_dbfs","output_fundamental_dbfs","gain_db"}},
@@ -126,3 +127,4 @@ inline std::string measurementCsv(const std::string& raw,const std::map<std::str
     return tables.empty()?std::string{}:tables.front().csv;
 }
 }
+
