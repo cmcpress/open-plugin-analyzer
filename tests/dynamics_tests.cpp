@@ -76,13 +76,89 @@ int main(){
         if(settled.fit.branchDifference>.15||settled.fit.error>.1)throw std::runtime_error("Static fit residual");
         if(fast.fit.valid&&std::abs(fast.fit.knee)<1&&std::abs(fast.fit.ratio-4)<.12)
             throw std::runtime_error("Fast ramp did not reproduce misleading static fit");
+        auto measuredRatio=opa::effectiveCompressionCurve(settled);
+        if(measuredRatio.size()!=60)throw std::runtime_error("Effective ratio interval count");
+        for(const auto& q:measuredRatio){
+            if(!q.ratioValid||!q.slopeValid)throw std::runtime_error("Settled reference ratio invalid");
+            near(q.high-q.low,1.,1e-13,"Ratio interval width");
+            near(q.mid,(q.low+q.high)*.5,1e-13,"Ratio interval midpoint");
+            near(q.ratio,q.high<=-18?1.:4.,.18,"Measured hard-knee local ratio");
+        }
         auto noComp=opa::measureStaticCompression(g,{48000,512},1000);
         if(!noComp.allSettled||noComp.fit.valid)throw std::runtime_error("Constant gain received compressor fit");
+        for(const auto& q:opa::effectiveCompressionCurve(noComp)){
+            if(!q.ratioValid)throw std::runtime_error("Constant gain local ratio invalid");
+            near(q.ratio,1.,1e-8,"Constant gain local ratio");
+        }
+        auto gainRegression=opa::effectiveCompressionRegression(noComp);
+        if(gainRegression.size()!=61||gainRegression.front().count!=3||gainRegression[1].count!=4||
+           gainRegression[2].count!=5||gainRegression.back().count!=3)throw std::runtime_error("Regression window edges");
+        for(const auto& q:gainRegression){
+            if(!q.ratioValid)throw std::runtime_error("Gain regression invalid");
+            near(q.ratio,1.,1e-8,"Gain local regression");
+            near(q.upRmse,0.,1e-8,"Gain regression residual");
+        }
+        for(const auto& q:opa::effectiveCompressionRegression(settled)){
+            if(q.high<=-18)near(q.ratio,1.,.05,"Measured regression below knee");
+            if(q.low>=-18)near(q.ratio,4.,.15,"Measured regression above knee");
+        }
+        // Analytic soft knee: differential ratio must change across the
+        // knee, without reducing the curve to a single fitted number.
+        auto synthetic=[](const auto& law){
+            opa::StaticCompression r;
+            for(int direction=1;direction<=2;++direction)
+                for(int i=0;i<=60;++i){
+                    const double x=direction==1?-60.+i:-double(i),y=law(x);
+                    r.points.push_back({direction,x,y,y-x,.5,0.,true});
+                }
+            return r;
+        };
+        auto softKnee=synthetic([](double x){const auto q=x+18.;
+            return x-.75*(q<=-4?0.:q>=4?q:(q+4)*(q+4)/16.);});
+        auto soft=opa::effectiveCompressionCurve(softKnee);
+        for(const auto& q:soft){
+            auto expected=1./(1.-.75*std::clamp((q.mid+22.)/8.,0.,1.));
+            if(!q.ratioValid)throw std::runtime_error("Soft knee ratio invalid");
+            near(q.ratio,expected,1e-10,"Soft-knee local ratio");
+        }
+        for(const auto& q:opa::effectiveCompressionCurve(synthetic([](double x){return 2*x;})))
+            near(q.ratio,.5,1e-10,"Expander ratio");
+        auto verifyInvalid=[&](opa::StaticCompression curve,opa::EffectiveRatioStatus reason,bool slopeValid){
+            auto result=opa::effectiveCompressionCurve(curve);
+            if(result.empty()||result.front().status!=reason||result.front().ratioValid||result.front().ratio!=0||result.front().slopeValid!=slopeValid)
+                throw std::runtime_error("Invalid effective compression status");
+        };
+        auto linear=synthetic([](double x){return x;});
+        // Independent noisy analytic fit: the five-point OLS slope is
+        // unchanged for symmetric +/- perturbations; RMSE exposes them.
+        auto noisy=synthetic([](double x){return x*.5;});
+        for(auto& q:noisy.points)if(q.input==-32||q.input==-28)q.output+=.04;
+        auto noisyWindow=opa::effectiveCompressionRegression(noisy)[30];
+        near(noisyWindow.ratio,2.,1e-10,"Symmetric noise regression ratio");
+        near(noisyWindow.upRmse,std::sqrt(.000384),1e-10,"Noise regression residual");
+        auto notSettled=linear;notSettled.points[0].settled=false;
+        verifyInvalid(notSettled,opa::EffectiveRatioStatus::unsettled,false);
+        auto invalidWindow=opa::effectiveCompressionRegression(notSettled);
+        if(invalidWindow.front().ratioValid||invalidWindow.front().status!=opa::EffectiveRatioStatus::unsettled||
+           !invalidWindow[3].ratioValid)throw std::runtime_error("Regression local validity window");
+        if(!opa::effectiveCompressionCurve(notSettled)[1].ratioValid)throw std::runtime_error("Local invalidity leaked to valid interval");
+        auto branchLevel=linear;branchLevel.points.back().output+=.2;
+        verifyInvalid(branchLevel,opa::EffectiveRatioStatus::branchLevelMismatch,false);
+        auto branchSlope=linear;branchSlope.points.back().output+=.12;
+        verifyInvalid(branchSlope,opa::EffectiveRatioStatus::branchSlopeMismatch,false);
+        verifyInvalid(synthetic([](double){return -300.;}),opa::EffectiveRatioStatus::outputFloor,false);
+        verifyInvalid(synthetic([](double){return -12.;}),opa::EffectiveRatioStatus::nearFlat,true);
+        verifyInvalid(synthetic([](double x){return .01*x-12.;}),opa::EffectiveRatioStatus::nearFlat,true);
+        verifyInvalid(synthetic([](double x){return -x-70.;}),opa::EffectiveRatioStatus::nonMonotonic,true);
         ReferenceCompressor verySlow(4.,4.);
         auto shortStep=opa::measureDynamicCapture(verySlow,{48000,127},1000,-36,-6,.5,.5,1,0,false);
         if(shortStep.heldSettled||shortStep.attack>=0||shortStep.release>=0)throw std::runtime_error("Unsettled timing reported");
         auto unsettled=opa::measureStaticCompression(verySlow,{48000,512},1000);
         if(unsettled.fit.valid||unsettled.allSettled)throw std::runtime_error("Slow compressor received settled fit");
+        auto slowRatios=opa::effectiveCompressionCurve(unsettled);
+        if(std::none_of(slowRatios.begin(),slowRatios.end(),[](const auto& q){return !q.ratioValid&&q.status==opa::EffectiveRatioStatus::unsettled;}))
+            throw std::runtime_error("Slow compressor emitted unqualified local ratios");
+        std::cout<<"Effective compression curve: 60 intervals; hard/soft knee, linear, expansion and invalid statuses passed\n";
         std::cout<<"Static compressor threshold / ratio / knee: "<<settled.fit.threshold<<" / "<<settled.fit.ratio<<" / "<<settled.fit.knee<<"\n";
         std::cout<<"Dynamics accuracy passed: "<<comp.attackMs<<" / "<<comp.releaseMs<<" ms\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

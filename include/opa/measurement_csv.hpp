@@ -52,6 +52,8 @@ inline std::vector<CsvTable> measurementTables(const std::string& raw,const std:
         {"noise_psd","Noise power spectral density",{"frequency_hz","power_per_hz","dbfs_per_hz","dbfs_per_bin"}},
         {"noise_peak","Spectral peak candidates",{"frequency_hz","dbfs_per_hz"}},
         {"static_compressor_point","Settled compressor transfer curve",{"direction_1_up_2_down","input_peak_dbfs","output_fundamental_dbfs","gain_db","dwell_seconds","last_three_windows_span_db","settled"}},
+        {"effective_compression_ratio","Effective compression ratio vs input level",{"input_midpoint_dbfs","input_low_dbfs","input_high_dbfs","ascending_slope_db_per_db","descending_slope_db_per_db","mean_slope_db_per_db","max_branch_endpoint_difference_db","branch_slope_difference_db_per_db","effective_ratio_or_zero","slope_valid","ratio_valid","status_code"}},
+        {"effective_compression_regression","Effective compression ratio local regression",{"input_dbfs","window_low_dbfs","window_high_dbfs","window_point_count","ascending_slope_db_per_db","descending_slope_db_per_db","mean_slope_db_per_db","ascending_fit_rmse_db","descending_fit_rmse_db","max_branch_window_difference_db","branch_slope_difference_db_per_db","effective_ratio_or_zero","slope_valid","ratio_valid","status_code"}},
         {"dynamic_sample","Continuous dynamics capture",{"time_ms","segment","input_fundamental_dbfs","output_fundamental_dbfs","gain_db"}},
         {"curve","Dynamics curve",{"input_peak_dbfs","output_fundamental_dbfs","gain_db"}},
         {"envelope","Dynamics envelope",{"time_ms","input_peak_dbfs","output_fundamental_dbfs","gain_db"}},

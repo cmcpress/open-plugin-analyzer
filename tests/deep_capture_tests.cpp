@@ -38,7 +38,12 @@ int main(){try{
     recordFile.close(); // Windows does not allow deleting an open file.
     if(!opa::deepHasMarker(record,"static_compressor_end")||!opa::deepHasMarker(record,"static_compressor_all_settled")||
        record.find("static_compressor_fit_valid=0")==std::string::npos||record.find("compressor_fit_source=transient_ramp_not_static")==std::string::npos||
-       !opa::deepfs::exists(staticRoot/"static_compressor_point.csv")||!opa::deepHasMarker(record,"dynamic_capture_end"))return 36;
+       !opa::deepfs::exists(staticRoot/"static_compressor_point.csv")||!opa::deepfs::exists(staticRoot/"effective_compression_ratio.csv")||!opa::deepfs::exists(staticRoot/"effective_compression_regression.csv")||
+       !opa::deepHasMarker(record,"effective_compression_end")||record.find("effective_compression_valid_count=60")==std::string::npos||record.find("effective_compression_regression_valid_count=61")==std::string::npos||!opa::deepHasMarker(record,"dynamic_capture_end"))return 36;
+    {std::ifstream f(staticRoot/"effective_compression_ratio.csv");std::string row;int count=0;
+     if(!std::getline(f,row)||row.find("effective_ratio_or_zero,slope_valid,ratio_valid,status_code")==std::string::npos)return 67;
+     while(std::getline(f,row)){++count;if(row.find(",1,1,0")==std::string::npos) return 68;}
+     if(count!=60)return 69;}
     opa::deepfs::remove_all(staticRoot);
     // Every preset must also parse at the supported extreme sample rates.
     for(double rate:{8000.,192000.}){auto spec=grid.settings;spec.spec.sampleRate=rate;spec.frequency=rate/3;auto tasks=opa::deepAnalysisPlan(spec,-18,"full");if(tasks.size()!=24)return 12;}
@@ -155,6 +160,7 @@ int main(){try{
     selected.capturePoint(g,selected.beginPoint(),{},"");selected.finish();
     auto result=opa::deepReadProgress(progressRoot,1,9);
     if(result.points!=1||result.units!=9||!opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/static-compression/static_compressor_point.csv")||
+       !opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/static-compression/effective_compression_ratio.csv")||
        opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/dynamics-ramp")||
        opa::deepfs::exists(progressRoot/"point-1/analyses/level-2/static-compression")||
        !opa::deepfs::exists(progressRoot/"point-1/analyses/level-2/linear/measurement.txt"))return 47;

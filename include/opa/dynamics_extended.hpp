@@ -190,6 +190,135 @@ inline StaticCompression measureStaticCompression(Processor& p,ProcessSpec s,dou
     r.fit.valid=r.fit.valid&&r.allSettled&&r.fit.branchDifference<=.15&&r.fit.error<=.25;
     return r;
 }
+// A measured local transfer ratio, independent of the global compressor fit.
+// Each row covers an actual adjacent input-level interval, not an extrapolated
+// or fitted derivative. The midpoint labels the interval, not a sampled tone.
+inline constexpr double effectiveRatioMinSlope=.02;
+inline constexpr double effectiveRatioBranchTolerance=.15; // dB at either endpoint
+inline constexpr double effectiveRatioSlopeTolerance=.10; // dB/dB
+inline constexpr double effectiveRatioOutputFloor=-299.; // numerical magnitude floor guard
+enum class EffectiveRatioStatus {
+    valid=0, unsettled=1, outputFloor=2, branchLevelMismatch=3,
+    branchSlopeMismatch=4, nearFlat=5, nonMonotonic=6
+};
+struct EffectiveCompressionPoint{
+    double low,high,mid,upSlope,downSlope,meanSlope,branchLevelDifference,branchSlopeDifference,ratio;
+    bool slopeValid,ratioValid;
+    EffectiveRatioStatus status;
+};
+inline std::vector<EffectiveCompressionPoint> effectiveCompressionCurve(const StaticCompression& r){
+    std::vector<StaticCompressionPoint> up,down;
+    for(const auto& q:r.points){
+        if(!std::isfinite(q.input)||!std::isfinite(q.output)||(q.direction!=1&&q.direction!=2))
+            throw std::runtime_error("Invalid static compression point");
+        (q.direction==1?up:down).push_back(q);
+    }
+    auto order=[](const auto& a,const auto& b){return a.input<b.input;};
+    std::sort(up.begin(),up.end(),order);std::sort(down.begin(),down.end(),order);
+    if(up.size()!=down.size()||up.size()<2)throw std::runtime_error("Unpaired static compression branches");
+    for(std::size_t i=0;i<up.size();++i)
+        if(up[i].input!=down[i].input||(i&&up[i].input<=up[i-1].input))
+            throw std::runtime_error("Mismatched static compression grid");
+    std::vector<EffectiveCompressionPoint> points;points.reserve(up.size()-1);
+    for(std::size_t i=1;i<up.size();++i){
+        const auto& a=up[i-1];const auto& b=up[i];const auto& c=down[i-1];const auto& d=down[i];
+        const auto dx=b.input-a.input, sa=(b.output-a.output)/dx, sb=(d.output-c.output)/dx, mean=(sa+sb)*.5;
+        const auto levelDifference=std::max(std::abs(a.output-c.output),std::abs(b.output-d.output));
+        const auto slopeDifference=std::abs(sa-sb);
+        EffectiveRatioStatus status=EffectiveRatioStatus::valid;
+        if(!(a.settled&&b.settled&&c.settled&&d.settled))status=EffectiveRatioStatus::unsettled;
+        else if(std::min({a.output,b.output,c.output,d.output})<=effectiveRatioOutputFloor)status=EffectiveRatioStatus::outputFloor;
+        else if(levelDifference>effectiveRatioBranchTolerance)status=EffectiveRatioStatus::branchLevelMismatch;
+        else if(slopeDifference>effectiveRatioSlopeTolerance)status=EffectiveRatioStatus::branchSlopeMismatch;
+        // A finite reciprocal is not justified near zero, even when the
+        // two branches agree. Preserve measured slope instead of inf/NaN.
+        else if(std::min(sa,sb)<-effectiveRatioMinSlope)status=EffectiveRatioStatus::nonMonotonic;
+        else if(std::min(sa,sb)<=effectiveRatioMinSlope)status=EffectiveRatioStatus::nearFlat;
+        const bool slopeValid=status==EffectiveRatioStatus::valid||status==EffectiveRatioStatus::nearFlat||status==EffectiveRatioStatus::nonMonotonic;
+        const bool ratioValid=status==EffectiveRatioStatus::valid;
+        points.push_back({a.input,b.input,(a.input+b.input)*.5,sa,sb,mean,levelDifference,slopeDifference,
+                          ratioValid?1./mean:0.,slopeValid,ratioValid,status});
+    }
+    return points;
+}
+// Complement the raw 1 dB secants with a documented five-point local
+// least-squares window (truncated to three/four points at the grid edges).
+// RMSE describes curvature/residual, not a statistical confidence interval.
+struct EffectiveCompressionRegression {
+    double input,low,high,upSlope,downSlope,meanSlope,upRmse,downRmse,branchLevelDifference,branchSlopeDifference,ratio;
+    std::size_t count;
+    bool slopeValid,ratioValid;
+    EffectiveRatioStatus status;
+};
+inline std::vector<EffectiveCompressionRegression> effectiveCompressionRegression(const StaticCompression& r){
+    // Validate matched grids and finite input/output values with the secant routine.
+    (void)effectiveCompressionCurve(r);
+    std::vector<StaticCompressionPoint> up,down;
+    for(const auto& q:r.points)(q.direction==1?up:down).push_back(q);
+    auto order=[](const auto& a,const auto& b){return a.input<b.input;};
+    std::sort(up.begin(),up.end(),order);std::sort(down.begin(),down.end(),order);
+    struct Fit{double slope,rmse;};
+    auto fit=[](const auto& branch,std::size_t first,std::size_t end){
+        double x=0,y=0;const auto n=end-first;
+        for(auto j=first;j<end;++j){x+=branch[j].input;y+=branch[j].output;}x/=n;y/=n;
+        double xx=0,xy=0;
+        for(auto j=first;j<end;++j){auto dx=branch[j].input-x;xx+=dx*dx;xy+=dx*(branch[j].output-y);}
+        auto slope=xy/xx;double residual=0;
+        for(auto j=first;j<end;++j){auto e=branch[j].output-y-slope*(branch[j].input-x);residual+=e*e;}
+        return Fit{slope,std::sqrt(residual/n)};
+    };
+    std::vector<EffectiveCompressionRegression> result;result.reserve(up.size());
+    for(std::size_t i=0;i<up.size();++i){
+        const auto first=i>2?i-2:0,end=std::min(up.size(),i+3);
+        auto a=fit(up,first,end),b=fit(down,first,end);auto mean=(a.slope+b.slope)*.5;
+        double levelDifference=0;bool settled=true,floor=false;
+        for(auto j=first;j<end;++j){
+            settled=settled&&up[j].settled&&down[j].settled;
+            floor=floor||std::min(up[j].output,down[j].output)<=effectiveRatioOutputFloor;
+            levelDifference=std::max(levelDifference,std::abs(up[j].output-down[j].output));
+        }
+        auto diff=std::abs(a.slope-b.slope);auto status=EffectiveRatioStatus::valid;
+        if(!settled)status=EffectiveRatioStatus::unsettled;
+        else if(floor)status=EffectiveRatioStatus::outputFloor;
+        else if(levelDifference>effectiveRatioBranchTolerance)status=EffectiveRatioStatus::branchLevelMismatch;
+        else if(diff>effectiveRatioSlopeTolerance)status=EffectiveRatioStatus::branchSlopeMismatch;
+        else if(std::min(a.slope,b.slope)<-effectiveRatioMinSlope)status=EffectiveRatioStatus::nonMonotonic;
+        else if(std::min(a.slope,b.slope)<=effectiveRatioMinSlope)status=EffectiveRatioStatus::nearFlat;
+        const bool slopeValid=status==EffectiveRatioStatus::valid||status==EffectiveRatioStatus::nearFlat||status==EffectiveRatioStatus::nonMonotonic;
+        const bool ratioValid=status==EffectiveRatioStatus::valid;
+        result.push_back({up[i].input,up[first].input,up[end-1].input,a.slope,b.slope,mean,a.rmse,b.rmse,
+                          levelDifference,diff,ratioValid?1./mean:0.,end-first,slopeValid,ratioValid,status});
+    }
+    return result;
+}
+inline void emitEffectiveCompression(const StaticCompression& r,std::ostream& out){
+    const auto points=effectiveCompressionCurve(r);
+    const auto regressions=effectiveCompressionRegression(r);
+    out<<"effective_compression_version=1\neffective_compression_method=reciprocal_mean_bidirectional_adjacent_plateau_slope\n"
+       <<"effective_compression_min_positive_slope_db_per_db="<<effectiveRatioMinSlope
+       <<"\neffective_compression_branch_level_tolerance_db="<<effectiveRatioBranchTolerance
+       <<"\neffective_compression_branch_slope_tolerance_db_per_db="<<effectiveRatioSlopeTolerance
+       <<"\neffective_compression_output_floor_dbfs="<<effectiveRatioOutputFloor
+       <<"\neffective_compression_invalid_ratio_or_zero=0\n"
+       <<"effective_compression_status_0=valid\neffective_compression_status_1=unsettled_endpoint\n"
+       <<"effective_compression_status_2=output_at_numerical_floor\neffective_compression_status_3=branch_endpoint_mismatch\n"
+       <<"effective_compression_status_4=branch_slope_mismatch\neffective_compression_status_5=near_flat_or_limiting\n"
+       <<"effective_compression_status_6=nonmonotonic\n";
+    std::size_t valid=0;
+    for(const auto& q:points){
+        valid+=q.ratioValid;
+        out<<"effective_compression_ratio="<<q.mid<<','<<q.low<<','<<q.high<<','<<q.upSlope<<','<<q.downSlope<<','<<q.meanSlope
+           <<','<<q.branchLevelDifference<<','<<q.branchSlopeDifference<<','<<q.ratio<<','<<q.slopeValid<<','<<q.ratioValid<<','<<static_cast<int>(q.status)<<'\n';
+    }
+    out<<"effective_compression_interval_count="<<points.size()<<"\neffective_compression_valid_count="<<valid<<'\n';
+    valid=0;
+    for(const auto& q:regressions){
+        valid+=q.ratioValid;
+        out<<"effective_compression_regression="<<q.input<<','<<q.low<<','<<q.high<<','<<q.count<<','<<q.upSlope<<','<<q.downSlope<<','<<q.meanSlope
+           <<','<<q.upRmse<<','<<q.downRmse<<','<<q.branchLevelDifference<<','<<q.branchSlopeDifference<<','<<q.ratio<<','<<q.slopeValid<<','<<q.ratioValid<<','<<static_cast<int>(q.status)<<'\n';
+    }
+    out<<"effective_compression_regression_count="<<regressions.size()<<"\neffective_compression_regression_valid_count="<<valid<<"\neffective_compression_end=1\n";
+}
 inline void emitStaticCompression(const StaticCompression& r,std::ostream& out){
     out<<std::scientific<<std::setprecision(12)
        <<"static_compressor_version=1\nstatic_compressor_method=bounded_bidirectional_stepped_sine\n"
@@ -203,6 +332,7 @@ inline void emitStaticCompression(const StaticCompression& r,std::ostream& out){
        <<"\nstatic_compressor_ratio="<<r.fit.ratio<<"\nstatic_compressor_knee_db="<<r.fit.knee
        <<"\nstatic_compressor_offset_db="<<r.fit.offset<<"\nstatic_compressor_fit_rmse_db="<<r.fit.error<<'\n';
     for(auto& q:r.points)out<<"static_compressor_point="<<q.direction<<','<<q.input<<','<<q.output<<','<<q.gain<<','<<q.dwell<<','<<q.drift<<','<<(q.settled?1:0)<<'\n';
+    emitEffectiveCompression(r,out);
     out<<"static_compressor_end=1\n";
 }
 inline void emitDynamicCapture(const DynamicCapture& r,std::ostream& out){
