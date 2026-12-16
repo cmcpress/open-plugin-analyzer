@@ -118,8 +118,16 @@ void writeFloatWav(const std::filesystem::path& path,unsigned rate,std::span<con
     f.write("RIFF",4);put(f,48+4*channels*x.size(),4);f.write("WAVEfmt ",8);put(f,16,4);put(f,3,2);put(f,channels,2);
     put(f,rate,4);put(f,rate*4*channels,4);put(f,4*channels,2);put(f,32,2);
     f.write("fact",4);put(f,4,4);put(f,x.size(),4);f.write("data",4);put(f,4*channels*x.size(),4);
-    auto sample=[&](double v){float a=static_cast<float>(v);if(!std::isfinite(a))throw std::runtime_error("WAV value outside float32 range");put(f,std::bit_cast<uint32_t>(a),4);};
+    // Buffer exact little-endian float32 bytes rather than four stream calls per sample.
+    std::array<char,32768> bytes{};std::size_t used=0;
+    auto sample=[&](double v){
+        float a=static_cast<float>(v);if(!std::isfinite(a))throw std::runtime_error("WAV value outside float32 range");
+        auto bits=std::bit_cast<std::uint32_t>(a);
+        for(unsigned j=0;j<4;++j)bytes[used++]=static_cast<char>((bits>>(8*j))&255);
+        if(used==bytes.size()){f.write(bytes.data(),static_cast<std::streamsize>(used));used=0;}
+    };
     for(std::size_t i=0;i<x.size();++i){sample(x[i]);if(channels==2)sample(right[i]);}
+    if(used)f.write(bytes.data(),static_cast<std::streamsize>(used));
     f.close();if(!f)throw std::runtime_error("Cannot write WAV");
 }
 NullResult compareNull(const NullAudio& input,const NullAudio& a,const NullAudio& b,bool align,bool match,std::optional<double> linkedGain){
@@ -175,3 +183,4 @@ std::string nullMetricsText(const NullAudio& in,const NullAudio& a,const NullAud
     out<<"null_end=1\n";return out.str();
 }
 }
+

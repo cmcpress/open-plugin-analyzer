@@ -86,6 +86,9 @@ int main(){try{
     if(snapshot.phase!="Complete")return 43;
     if(opa::deepRemainingSeconds(10,0,60,0)||opa::deepRemainingSeconds(10,5,900,600)!=300||
        opa::deepRemainingSeconds(10,9,1600,1200)||opa::deepRemainingSeconds(10,10,1200,1200)!=0)return 44;
+    {std::ifstream f(progressRoot/"timings.csv");std::string text((std::istreambuf_iterator<char>(f)),{});
+     if(text.find("adapter_process_seconds")==std::string::npos||text.find(",generated,opa-stim-v1-")==std::string::npos||
+        text.find(",memory,opa-stim-v1-")==std::string::npos||text.find("setting-total")==std::string::npos)return 52;}
     opa::deepfs::remove_all(progressRoot);
     // Execute the individually selected tests rather than only validating their IDs.
     auto selectedPlan=opa::parseDeepOptions({"48000","127","4096","-18","1000",opa::deepUtf8(progressRoot),"-","-","--training","sine","--seconds","0.25","--tests","linear,static-compression"});
@@ -95,6 +98,35 @@ int main(){try{
     if(result.points!=1||result.units!=6||!opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/static-compression/static_compressor_point.csv")||
        opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/dynamics-ramp"))return 47;
     opa::deepfs::remove_all(progressRoot);
+    // Stimulus cache hits must preserve the exact input float32 waveform and never
+    // reuse plugin output. A corrupt persistent entry regenerates, not silently loads.
+    auto cacheRoot=opa::deepfs::current_path()/"deep-stimulus-cache-fixture";
+    opa::deepfs::remove_all(cacheRoot);
+    opa::DeepStimulusLibrary cache(cacheRoot);
+    for(auto signal:{opa::NullSignal::sweep,opa::NullSignal::multitone,opa::NullSignal::white,opa::NullSignal::pink,opa::NullSignal::sine,opa::NullSignal::impulse}){
+        auto uncached=opa::makeNullSignal(s,.25,1000,signal,.25,signal==opa::NullSignal::pink?0x6d2b79f5u:0xabc12345u);
+        opa::makeStereoNullSignal(uncached,12000);
+        for(auto& v:uncached.samples)v=static_cast<float>(v);
+        for(auto& v:uncached.right)v=static_cast<float>(v);
+        auto fresh=cache.get(s,.25,1000,signal,.25,true);
+        auto memory=cache.get(s,.25,1000,signal,.25,true);
+        opa::DeepStimulusLibrary second(cacheRoot);
+        auto disk=second.get(s,.25,1000,signal,.25,true);
+        if(fresh.origin!="generated"||memory.origin!="memory"||memory.audio.get()!=fresh.audio.get()||
+           disk.audio->samples!=uncached.samples||disk.audio->right!=uncached.right||
+           (std::endian::native==std::endian::little&&disk.origin!="disk"))return 48;
+    }
+    auto fresh=cache.get(s,.25,1000,opa::NullSignal::sine,.25,true);
+    if(std::endian::native==std::endian::little){
+        std::ofstream damaged(cacheRoot/(fresh.id+".stim"),std::ios::binary|std::ios::trunc);damaged<<"bad";damaged.close();
+        opa::DeepStimulusLibrary repair(cacheRoot);auto repaired=repair.get(s,.25,1000,opa::NullSignal::sine,.25,true);
+        if(repaired.origin!="generated"||repaired.audio->samples!=fresh.audio->samples)return 49;
+    }
+    auto other=cache.get(s,.125,1000,opa::NullSignal::sine,.25,true);if(other.id==fresh.id||other.audio->samples==fresh.audio->samples)return 50;
+    opa::SineStimulusCache tones;auto referenceTone=opa::sine(65536,137,.25);
+    {opa::SineCacheScope scope(tones);auto a=opa::sine(65536,137,.25),b=opa::sine(65536,137,.25);
+     a[0]=1.;if(b!=referenceTone||tones.hits!=1||tones.misses!=1)return 51;}
+    opa::deepfs::remove_all(cacheRoot);
     auto replay=opa::replayDeepInput(g,s,r.input);
     if(replay.samples!=r.output.samples||replay.right!=r.output.right)return 14;
     auto metrics=opa::deepError(r.output.samples,replay.samples);

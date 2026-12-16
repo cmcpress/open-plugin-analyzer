@@ -1604,6 +1604,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     auto* view=safe.getComponent();if(!view||view->busy||view->pluginKey()!=key||view->hardwareMode()||view->sessionRunning||view->chainTarget()||!parent.isDirectory())return;
                     auto folder=parent.getNonexistentChildFile("OPA-deep-capture","",false);
                     command.add(folder.getFullPathName());command.add(id);command.add(values);command.addArray(plan);command.addArray(state);
+                    auto cacheRoot=(view->workflowTest?view->stateDirectory:File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer")).getChildFile("stimulus-library-v1");
+                    command.add("--stimulus-cache");command.add(cacheRoot.getFullPathName());
                     const auto timeoutMs=timeoutMinutes*60000;
                     view->launch("Deep Capture running - "+String(timeoutMinutes/60)+" hour safety limit; Cancel to stop",supervised(worker,command,timeoutMs),timeoutMs+10000,[safe,folder,timeoutMinutes,expectedPoints](Result measured){
                         if(auto* v=safe.getComponent()){

@@ -5,6 +5,8 @@
 #include "opa/measurement_csv.hpp"
 #include "opa/deep_analysis.hpp"
 #include "opa/deep_progress.hpp"
+#include "opa/deep_stimulus.hpp"
+#include "opa/deep_timing.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -20,7 +22,7 @@ namespace opa {
 namespace deepfs=std::filesystem;
 struct DeepOptions{
     ProbeSettings settings;
-    deepfs::path folder,state;
+    deepfs::path folder,state,stimulusCache;
     std::string parameter;
     std::vector<double> values;
     std::vector<std::pair<std::string,double>> overrides;
@@ -111,6 +113,7 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     for(std::size_t i=8;i<args.size();){
         auto flag=args[i++];
         if(flag=="--state"&&i<args.size()&&o.state.empty())o.state=deepfs::u8path(args[i++]);
+        else if(flag=="--stimulus-cache"&&i<args.size()&&o.stimulusCache.empty()){o.stimulusCache=deepfs::u8path(args[i++]);if(o.stimulusCache.empty())throw std::invalid_argument("Empty stimulus cache path");}
         else if(flag=="--param"&&i+1<args.size()){
             auto id=args[i++];deepId(id);auto value=deepNumber(args[i++]);o.overrides.emplace_back(id,value);
         }else if(flag=="--axis"&&i+1<args.size()&&!axisSeen){
@@ -161,19 +164,24 @@ inline std::string deepUtf8(const deepfs::path& p){auto s=p.u8string();return st
 inline void deepWrite(const deepfs::path& path,const std::string& text){
     std::ofstream out(path,std::ios::binary|std::ios::trunc);out<<text;out.close();if(!out)throw std::runtime_error("Cannot write dataset metadata");
 }
-struct DeepPair{NullAudio input,output;std::size_t preroll=0,active=0;};
+struct DeepPair{NullAudio input,output;std::size_t preroll=0,active=0;std::string stimulusOrigin,stimulusId;};
 // The host adapters use float32. Quantize the stimulus before processing.
 // Capture all measured silence and raw latency, not just the active payload.
-inline DeepPair captureDeepPair(Processor& p,ProcessSpec s,double peak,NullSignal kind,double seconds=2.,double hz=1000.){
+inline DeepPair captureDeepPair(Processor& p,ProcessSpec s,double peak,NullSignal kind,double seconds=2.,double hz=1000.,DeepStimulusLibrary* library=nullptr,DeepTiming* timing=nullptr){
+    auto captureStarted=DeepClock::now();
     if(!s.blockSize||s.blockSize>65536)throw std::invalid_argument("Invalid block size");
-    auto x=makeNullSignal(s,peak,hz,kind,seconds,kind==NullSignal::pink?0x6d2b79f5u:0xabc12345u);
     auto active=static_cast<std::size_t>(std::llround(s.sampleRate*seconds));
-    bool stereo=p.supportsStereo();if(stereo)makeStereoNullSignal(x,active);
+    bool stereo=p.supportsStereo();
+    DeepStimulusLibrary local;
+    auto stimulusStarted=DeepClock::now();
+    auto cached=(library?*library:local).get(s,peak,hz,kind,seconds,stereo);
+    const auto& x=*cached.audio;
+    if(timing)timing->stimulus=deepSeconds(stimulusStarted);
     p.reset();auto latency=p.latency();
     auto pre=((static_cast<std::size_t>(x.rate)+s.blockSize-1)/s.blockSize)*s.blockSize;
     if(latency>x.rate*10ull||pre+x.samples.size()+latency>maxNullSamples)throw std::runtime_error("Capture length exceeds limit");
     auto frames=pre+x.samples.size()+latency;
-    DeepPair r;r.preroll=pre;r.active=active;
+    DeepPair r;r.preroll=pre;r.active=active;r.stimulusOrigin=cached.origin;r.stimulusId=cached.id;
     r.input={x.rate,0,std::vector<double>(frames)};r.output={x.rate,latency,std::vector<double>(frames)};
     if(stereo){r.input.right.resize(frames);r.output.right.resize(frames);}
     for(std::size_t i=0;i<x.samples.size();++i){r.input.samples[pre+i]=static_cast<float>(x.samples[i]);if(stereo)r.input.right[pre+i]=static_cast<float>(x.right[i]);}
@@ -189,19 +197,35 @@ inline DeepPair captureDeepPair(Processor& p,ProcessSpec s,double peak,NullSigna
         }
         off+=count;
     }
-    if(p.latency()!=latency)throw std::runtime_error("Latency changed during capture");return r;
+    if(p.latency()!=latency)throw std::runtime_error("Latency changed during capture");
+    if(timing)timing->compute=std::max(0.,deepSeconds(captureStarted)-timing->stimulus-timing->setup-timing->process);
+    return r;
 }
 class DeepDataset{
     DeepOptions o_;
+    DeepStimulusLibrary library_;
+    SineStimulusCache sineLibrary_;
+    bool timingWarning_=false;
+    DeepClock::time_point settingStart_=DeepClock::now();
     std::ostringstream rows_;
     std::size_t points_=0;
     std::uint64_t audioBytes_=0,analysisBytes_=0;
     std::ostringstream analysisRows_;
     std::size_t analysisCompleted_=0,analysisUnavailable_=0;
     int workUnits_=0;
+    void timing(std::size_t level,const std::string& task,const std::string& status,double wall,const DeepTiming& t={},const std::string& origin={},const std::string& id={},std::uint64_t toneHits=0,std::uint64_t toneMisses=0){
+        if(timingWarning_)return;
+        // Advisory timing rows are append-only; an I/O problem in the
+        // diagnostic file must not invalidate otherwise successful measurements.
+        try{
+            std::ofstream row(o_.folder/"timings.csv",std::ios::binary|std::ios::app);
+            row.imbue(std::locale::classic());row<<std::setprecision(12)<<points_+1<<','<<level<<','<<task<<','<<status<<','<<wall<<','<<t.setup<<','<<t.process<<','<<t.stimulus<<','<<t.compute<<','<<t.output<<','<<t.blocks<<','<<t.samples<<','<<t.audioSeconds<<','<<origin<<','<<id<<','<<toneHits<<','<<toneMisses<<'\n';
+            row.close();if(!row)throw std::runtime_error("timing row");
+        }catch(...){if(!timingWarning_){std::cerr<<"deep_timing_warning=unable to append timing row\n";timingWarning_=true;}}
+    }
     void progress(const std::string& phase){deepReportProgress(o_.folder,{static_cast<int>(points_),workUnits_,phase});}
 public:
-    DeepDataset(const DeepOptions& o,const std::string& format,const std::string& path,unsigned index,const std::string& name,const std::string& version,const std::string& identifier):o_(o){
+    DeepDataset(const DeepOptions& o,const std::string& format,const std::string& path,unsigned index,const std::string& name,const std::string& version,const std::string& identifier):o_(o),library_(o.stimulusCache){
         if(!deepfs::create_directory(o.folder))throw std::runtime_error("Dataset directory already exists or cannot be created");
         std::ostringstream m;m.imbue(std::locale::classic());
         m<<"field,value\nschema_version,3\napplication_version,"<<csvCell(version)<<"\ntarget_format,"<<csvCell(format)
@@ -211,7 +235,7 @@ public:
          <<"\nexpected_audio_pairs,"<<o.pointCount()*o.levels.size()*(o.training.size()+1)
          <<"\nanalysis_profile,"<<o.analysis<<"\nanalysis_tasks_per_level,"<<o.analysisPlan(o.levels.front()).size()
          <<"\nanalysis_sweep_policy,full_profile_internal_sweeps_minus60_to_0_dbfs_and_bounded_settled_compression"
-         <<"\nstate_source,"<<(o.state.empty()?(o.overrides.empty()?"defaults":"defaults_with_overrides"):"saved_state")
+         <<"\nstimulus_library,deterministic_float32_v1\nstate_source,"<<(o.state.empty()?(o.overrides.empty()?"defaults":"defaults_with_overrides"):"saved_state")
          <<"\nsample_rate,"<<o.settings.spec.sampleRate<<"\nblock_size,"<<o.settings.spec.blockSize
          <<"\nrequested_peak,"<<std::setprecision(17)<<o.settings.peak
          <<"\nactive_seconds,"<<o.seconds<<"\nsine_frequency_hz,"<<o.settings.frequency<<"\nnominal_preroll_seconds,1\nnominal_tail_seconds,0.25"
@@ -236,6 +260,8 @@ public:
         deepWrite(o.folder/"captures.csv",rows_.str());
         analysisRows_<<"point,level_index,input_dbfs,analysis_id,status,relative_directory,arguments\n";
         deepWrite(o.folder/"analyses.csv",analysisRows_.str());
+        try{deepWrite(o.folder/"timings.csv","point,level_index,task,status,wall_seconds,adapter_setup_seconds,adapter_process_seconds,stimulus_seconds,host_compute_seconds,export_seconds,process_blocks,processed_frames,processed_audio_seconds,stimulus_origin,stimulus_id,coherent_cache_hits,coherent_cache_misses\n");}
+        catch(...){std::cerr<<"deep_timing_warning=unable to create timing log\n";timingWarning_=true;}
         progress("Preparing setting");
     }
     deepfs::path beginPoint(){
@@ -244,6 +270,7 @@ public:
         if(!deepfs::create_directory(dir))throw std::runtime_error("Cannot create capture point");return dir;
     }
     void capturePoint(Processor& p,const deepfs::path& dir,const std::vector<double>& actual,const std::string& state,const std::function<void()>& verify={}){
+        SineCacheScope sineScope(sineLibrary_);
         auto prefix=dir.filename().string()+"/";
         if(actual.size()!=o_.controls(points_).size())throw std::runtime_error("Missing parameter readback");
         auto signals=o_.training;signals.push_back("pink");
@@ -251,7 +278,9 @@ public:
             progress("Recording "+name+" (level "+std::to_string(level+1)+")");
             if(verify)verify();
             auto peak=std::pow(10.,o_.levels[level]/20.);
-            auto pair=captureDeepPair(p,o_.settings.spec,peak,deepSignal(name),o_.seconds,o_.settings.frequency);
+            auto taskStart=DeepClock::now();DeepTiming t;
+            TimedDeepProcessor timed(p,t,o_.settings.spec.sampleRate);
+            auto pair=captureDeepPair(timed,o_.settings.spec,peak,deepSignal(name),o_.seconds,o_.settings.frequency,&library_,&t);
             if(verify)verify();
             auto channels=pair.input.right.empty()?1:2;
             std::uint64_t bytes=112+8ull*channels*pair.input.samples.size();
@@ -260,8 +289,11 @@ public:
             audioBytes_+=bytes;
             auto stem=(o_.levels.size()==1?std::string{}:"level-"+std::to_string(level+1)+"-")+name;
             auto in=stem+"-input.wav",out=stem+"-output.wav";
+            auto exporting=DeepClock::now();
             writeFloatWav(dir/in,pair.input.rate,pair.input.samples,pair.input.right);
             writeFloatWav(dir/out,pair.output.rate,pair.output.samples,pair.output.right);
+            t.output=deepSeconds(exporting);
+            timing(level+1,"raw-"+name,"complete",deepSeconds(taskStart),t,pair.stimulusOrigin,pair.stimulusId);
             rows_<<points_+1<<',';if(!actual.empty())rows_<<actual[0];
             rows_<<','<<(name=="pink"?"validation":"training")<<','<<name<<','<<prefix<<in<<','<<prefix<<out<<','
                  <<channels<<','<<pair.input.samples.size()<<','<<pair.preroll<<','<<pair.active<<','<<pair.output.latency<<','
@@ -280,7 +312,11 @@ public:
                 for(auto& job:o_.analysisPlan(o_.levels[level])){
                     progress("Analysing "+job.id+" (level "+std::to_string(level+1)+")");
                     if(verify)verify();
-                    auto status=exportDeepAnalysis(p,job,sub/job.id,analysisBytes_);
+                    auto taskStart=DeepClock::now();DeepTiming t;
+                    TimedDeepProcessor timed(p,t,o_.settings.spec.sampleRate);
+                    auto hits=sineLibrary_.hits,misses=sineLibrary_.misses;
+                    auto status=exportDeepAnalysis(timed,job,sub/job.id,analysisBytes_,&t);
+                    timing(level+1,job.id,status,deepSeconds(taskStart),t,{}, {},sineLibrary_.hits-hits,sineLibrary_.misses-misses);
                     if(verify)verify();
                     if(status=="complete")++analysisCompleted_;else ++analysisUnavailable_;
                     analysisRows_<<points_+1<<','<<level+1<<','<<deepDecimal(o_.levels[level])<<','<<job.id<<','<<status<<','
@@ -290,7 +326,7 @@ public:
                 }
             }
         }
-        deepWrite(o_.folder/"captures.csv",rows_.str());++points_;++workUnits_;progress("Setting saved");std::cout<<"deep_point="<<points_<<std::endl;
+        deepWrite(o_.folder/"captures.csv",rows_.str());timing(0,"setting-total","complete",deepSeconds(settingStart_));settingStart_=DeepClock::now();++points_;++workUnits_;progress("Setting saved");std::cout<<"deep_point="<<points_<<std::endl;
     }
     void finish(){
         if(points_!=o_.pointCount())throw std::runtime_error("Incomplete dataset");

@@ -3,7 +3,9 @@
 #include "opa/probe_measurement.hpp"
 #include "opa/measurement_csv.hpp"
 #include "opa/null_test.hpp"
+#include "opa/deep_timing.hpp"
 #include <bit>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -107,10 +109,11 @@ inline bool deepHasMarker(const std::string& text,const std::string& marker){
 }
 // Use the original measurement engine. Only expected domain unavailability
 // is skipped; unexpected processing or I/O failures abort the dataset.
-inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used){
+inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing=nullptr){
     if(job.stereoOnly&&!p.supportsStereo())return "not_applicable_mono";
     if(!std::filesystem::create_directory(dir))throw std::runtime_error("Cannot create analysis folder");
     std::ostringstream out;out.imbue(std::locale::classic());
+    auto measuring=DeepClock::now();
     try{
         // Preserve exact float32 impulse chunks and spectrogram cells in the
         // source record, in addition to decoded CSV exports.
@@ -128,8 +131,14 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
             emitDynamicCapture(ramp,out);
         }else emitMeasurement(p,job.linear,job.settings,out);
     }catch(const ImdUnavailable& e){
-        deepAnalysisWrite(dir/"unavailable.txt",e.what(),used);return "unavailable_imd";
+        if(timing)timing->compute=std::max(0.,deepSeconds(measuring)-timing->setup-timing->process);
+        auto exporting=DeepClock::now();
+        deepAnalysisWrite(dir/"unavailable.txt",e.what(),used);
+        if(timing)timing->output=deepSeconds(exporting);
+        return "unavailable_imd";
     }
+    if(timing)timing->compute=std::max(0.,deepSeconds(measuring)-timing->setup-timing->process);
+    auto exporting=DeepClock::now();
     auto raw=out.str();
     if(job.id=="dynamics-ramp"&&job.staticWithRamp&&!deepHasMarker(raw,"static_compressor_end"))throw std::runtime_error("Incomplete static compression analysis");
     if(!deepHasMarker(raw,job.marker))throw std::runtime_error("Incomplete analysis: "+job.id);
@@ -158,6 +167,7 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
             used+=bytes;
         }
     }
+    if(timing)timing->output=deepSeconds(exporting);
     return "complete";
 }
 }

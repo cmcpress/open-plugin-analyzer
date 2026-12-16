@@ -5,6 +5,7 @@
 #include <numbers>
 #include <stdexcept>
 #include <utility>
+#include <algorithm>
 namespace opa {
 Spectrum fft(std::span<const double> signal) {
     const auto n = signal.size();
@@ -29,11 +30,35 @@ Spectrum fft(std::span<const double> signal) {
     }
     return a;
 }
-std::vector<double> sine(std::size_t n,std::size_t bin,double amplitude) {
-    if(n<3 || bin==0 || bin>=n/2+(n%2) || !std::isfinite(amplitude) || amplitude<0) throw std::invalid_argument("Invalid sine settings");
+namespace {
+thread_local SineStimulusCache* sineCache=nullptr;
+std::vector<double> makeSine(std::size_t n,std::size_t bin,double amplitude){
     std::vector<double> y(n);
     for(std::size_t i=0;i<n;++i) y[i]=amplitude*std::sin(2.0*std::numbers::pi*static_cast<double>(bin)*static_cast<double>(i)/static_cast<double>(n));
     return y;
+}
+}
+SineCacheScope::SineCacheScope(SineStimulusCache& cache):previous_(sineCache){sineCache=&cache;}
+SineCacheScope::~SineCacheScope(){sineCache=previous_;}
+std::vector<double> SineStimulusCache::get(std::size_t n,std::size_t bin,double amplitude){
+    constexpr std::size_t cap=64ull*1024*1024;
+    Key key{n,bin,std::bit_cast<std::uint64_t>(amplitude)};
+    if(auto it=entries_.find(key);it!=entries_.end()){++hits;it->second.touched=++serial_;return it->second.values;}
+    ++misses;auto result=makeSine(n,bin,amplitude);
+    if(n<=cap/sizeof(double)){
+        const auto bytes=n*sizeof(double);
+        while(bytes_+bytes>cap&&!entries_.empty()){
+            auto oldest=std::min_element(entries_.begin(),entries_.end(),[](auto& a,auto& b){return a.second.touched<b.second.touched;});
+            bytes_-=oldest->second.values.size()*sizeof(double);entries_.erase(oldest);
+        }
+        entries_.emplace(key,Entry{result,++serial_});bytes_+=bytes;
+    }
+    return result;
+}
+std::vector<double> sine(std::size_t n, std::size_t bin, double amplitude) {
+    if(n<3 || bin==0 || bin>=n/2+(n%2) || !std::isfinite(amplitude) || amplitude<0)
+        throw std::invalid_argument("Invalid sine settings");
+    return sineCache?sineCache->get(n,bin,amplitude):makeSine(n,bin,amplitude);
 }
 double peak(const Spectrum& s,std::size_t bin) {
     if(s.size()<2 || bin>s.size()/2) throw std::invalid_argument("Invalid spectrum bin");
@@ -50,3 +75,4 @@ double thd(const Spectrum& s,std::size_t f,std::size_t h) {
     return std::sqrt(sum)/fundamental;
 }
 }
+

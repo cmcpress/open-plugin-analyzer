@@ -24,13 +24,13 @@ static HarmonicResult measureHarmonicsImpl(Processor& p, ProcessSpec spec,double
     // Run a continuous coherent tone, discard >=1 second and reported latency.
     const auto warmup=static_cast<std::size_t>(std::ceil(spec.sampleRate))+latency;
     std::vector<double> result(n), block(spec.blockSize);
+    const auto signal=sine(n,bin,inputPeak);
     for(std::size_t offset=0;offset<warmup+n;) {
         const auto count=std::min(spec.blockSize,warmup+n-offset);
         // Render a complete final block with continuous coherent excitation,
         // retaining only the exact requested FFT window.
         for(std::size_t i=0;i<spec.blockSize;++i)
-            block[i]=inputPeak*std::sin(2*std::numbers::pi*static_cast<double>(bin)*
-                static_cast<double>((offset+i)%n)/static_cast<double>(n));
+            block[i]=signal[(offset+i)%n];
         p.process(block);
         for(std::size_t i=0;i<count;++i) {
             if(!std::isfinite(block[i])) throw std::runtime_error("Non-finite plugin output");
