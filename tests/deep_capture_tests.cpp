@@ -115,9 +115,77 @@ static void testSharedGrid(){
     }
     deepfs::remove_all(root);
 }
+static void testSharedImd(){
+    using namespace opa;
+    auto root=deepfs::current_path()/"deep-shared-imd-fixture";
+    deepfs::remove_all(root);deepfs::create_directory(root);
+    SharedGridFixture p;ProbeSettings base;base.fftSize=16384;base.spec.blockSize=512;
+    const std::vector<std::string> ids={"imd","imd-level","imd-frequency","imd-map","imd-pair-map"};
+    auto jobs=deepSelectedAnalysisPlan(base,-20,ids);
+    auto shared=deepShareImd(jobs);
+    if(!shared||shared->entries.size()!=8||deepShareImd({jobs[0]})||
+       deepShareImd(deepSelectedAnalysisPlan(base,-18,ids)))throw std::runtime_error("Unexpected default IMD overlap");
+    auto mismatch=jobs;mismatch[1].settings.imdRatio*=2;
+    if(deepShareImd({mismatch[0],mismatch[1]}))throw std::runtime_error("Mismatched ratio shared");
+    auto run=[&](std::vector<DeepAnalysisTask> tasks,const std::string& label,bool benchmark){
+        auto cache=deepShareImd(tasks),reverse=deepShareImd(tasks);
+        if(!cache||!reverse)throw std::runtime_error("Missing candidate IMD overlap");
+        std::uint64_t used=0;DeepTiming oldTime,newTime,revTime;
+        TimedDeepProcessor old(p,oldTime,48000),now(p,newTime,48000),rev(p,revTime,48000);
+        auto start=DeepClock::now();
+        for(auto& j:tasks)if(exportDeepAnalysis(old,j,root/(label+"-old-"+j.id),used)!="complete")throw std::runtime_error("Independent IMD export");
+        auto oldSeconds=deepSeconds(start);start=DeepClock::now();
+        for(auto& j:tasks){
+            std::size_t last=0;
+            if(exportDeepAnalysis(now,j,root/(label+"-new-"+j.id),used,nullptr,[&](auto done,auto total){
+                if(done!=last+1||done>total)throw std::runtime_error("Shared IMD progress");last=done;
+            },nullptr,nullptr,&*cache)!="complete"||last!=deepGridCells(j))throw std::runtime_error("Shared IMD export");
+            if(deepCheckpointRead(root/(label+"-old-"+j.id)/"measurement.txt")!=deepCheckpointRead(root/(label+"-new-"+j.id)/"measurement.txt"))throw std::runtime_error("Shared IMD changed measurement "+j.id);
+            if(cache->used(j.id)&&!deepfs::exists(root/(label+"-new-"+j.id)/"shared-imd-observations.csv"))throw std::runtime_error("Missing IMD provenance");
+        }
+        auto newSeconds=deepSeconds(start);
+        for(auto it=tasks.rbegin();it!=tasks.rend();++it)
+            if(exportDeepAnalysis(rev,*it,root/(label+"-rev-"+it->id),used,nullptr,{},nullptr,nullptr,&*reverse)!="complete"||
+                deepCheckpointRead(root/(label+"-rev-"+it->id)/"measurement.txt")!=deepCheckpointRead(root/(label+"-old-"+it->id)/"measurement.txt"))throw std::runtime_error("Reverse IMD changed measurement "+it->id);
+        std::size_t reused=0;
+        for(auto& [id,u]:cache->usage)reused+=u.reused;
+        if(!reused||oldTime.samples-newTime.samples!=reused*65536ull||revTime.samples!=newTime.samples)throw std::runtime_error("Wrong IMD acquisition reduction");
+        if(!benchmark&&!cache->used("imd-pair-map"))throw std::runtime_error("Custom pair map did not share");
+        if(benchmark)std::cout<<"shared_imd_keys="<<cache->entries.size()<<" reused="<<reused<<" frames_before="<<oldTime.samples<<" after="<<newTime.samples<<" wall_before="<<oldSeconds<<" after="<<newSeconds<<"\n";
+    };
+    run(jobs,"standard",true);
+    // Force all report types to overlap, including a pair map preceding a
+    // summary-producing job; the retained spectrum must still be identical.
+    auto custom=jobs;
+    for(auto& j:custom)if(!j.settings.imdPairMap){j.settings.imdLow=250;j.settings.imdHigh=1000;}
+    run(custom,"custom",false);
+    // Known domain failure is reused with its reason, not treated as success.
+    ReferenceGain silent(0);auto unavailable=deepShareImd(jobs);std::uint64_t bytes=0;
+    DeepTiming first,second;TimedDeepProcessor a(silent,first,48000),b(silent,second,48000);
+    if(exportDeepAnalysis(a,jobs[0],root/"silent-first",bytes,nullptr,{},nullptr,nullptr,&*unavailable)!="unavailable_imd")throw std::runtime_error("Silent IMD not unavailable");
+    if(exportDeepAnalysis(b,jobs[1],root/"silent-level",bytes,nullptr,{},nullptr,nullptr,&*unavailable)!="complete"||
+       !unavailable->used("imd-level")||unavailable->used("imd-level")->reused!=1||
+       deepCheckpointRead(root/"silent-level"/"measurement.txt").find("imd_sweep_valid=0")==std::string::npos||
+       deepCheckpointRead(root/"silent-level"/"shared-imd-observations.csv").find(",reused,2")==std::string::npos)throw std::runtime_error("Unavailable observation not preserved");
+    if(first.samples!=65536||second.samples!=3*65536)throw std::runtime_error("Silent IMD repeated processing");
+    // Real dataset scheduler limits reuse to a setting and selected level,
+    // while repeat-fixed opts out of sharing.
+    for(bool repeat:{false,true}){
+        auto data=root/(repeat?"repeat":"shared");
+        std::vector<std::string> args={"48000","512","16384","-20","500",deepUtf8(data),"-","-","--levels","-20,-18","--training","sine","--seconds","0.25","--tests","imd,imd-frequency,imd-map"};
+        if(repeat)args.push_back("--repeat-fixed");
+        auto options=parseDeepOptions(args);
+        DeepDataset dataset(options,"test","fixture",0,"IMD fixture","test","fixture");
+        auto point=dataset.beginPoint();dataset.capturePoint(p,point,{},"");dataset.finish();
+        auto rows=deepCheckpointRead(data/"timings.csv");
+        if((rows.find("shared-imd-observations")!=std::string::npos)==repeat||!deepfs::exists(data/"COMPLETE"))throw std::runtime_error("IMD scheduler scope");
+    }
+    deepfs::remove_all(root);
+}
 int main(){try{
     testSharedTone();
     testSharedGrid();
+    testSharedImd();
     opa::ProcessSpec s{48000,127};opa::ReferenceGain g(.5);g.prepare(s);
     auto r=opa::captureDeepPair(g,s,.25,opa::NullSignal::pink);
     if(r.input.right.empty()||r.input.samples.size()!=r.output.samples.size()||r.preroll%127||r.active!=96000||r.output.latency)return 1;

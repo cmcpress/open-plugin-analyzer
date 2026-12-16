@@ -350,3 +350,7 @@ When selected together at matching conditions in a software Deep Capture, harmon
 ### v0.1.70 — shared fixed frequency grid
 
 In software Deep Capture, a fixed mono frequency sweep and distortion map can share exact FFT-bin observations at the same drive level where the sweep matches a map row. Both original grids and exports are preserved. Other map levels, adaptive sweeps and nonmatching conditions are measured independently. Repeat fixed-range tests disables this row sharing. Standalone diagnostics are unchanged. A standard map row is -60, -40, -20 or 0 dBFS; -18 dBFS does not match. See DEVELOPMENT.md for measured frame reduction and benchmark limits.
+
+### v0.1.71 — shared exact IMD observations
+
+Matching requested two-tone pairs at identical drive, ratio, rate, block and FFT can share the original measured observation across selected IMD reports within one setting and input level. Each original report/grid, first-valid spectrum and unavailable status is preserved. shared-imd-observations.csv identifies the acquisition source and reuse per shared cell; timing rows show counts. Repeat fixed-range tests disables IMD sharing. Standalone tests are unchanged and unique pairs still render normally. See DEVELOPMENT.md for local benchmark and limits.

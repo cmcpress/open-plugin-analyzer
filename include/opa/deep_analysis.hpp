@@ -13,6 +13,8 @@
 #include <sstream>
 #include <cstdint>
 #include <optional>
+#include <map>
+#include <set>
 namespace opa {
 struct DeepAnalysisTask{
     std::string id,marker;
@@ -220,9 +222,64 @@ inline std::optional<DeepSharedGrid> deepShareGrid(const std::vector<DeepAnalysi
     }
     return {};
 }
+// Only exact keys requested by distinct IMD reports are retained. Shared
+// observations cannot be interpreted as independent repeatability runs.
+struct DeepSharedImd{
+    struct Entry{
+        std::set<std::string> tasks;
+        std::optional<ImdResult> result;
+        std::optional<ImdUnavailableReason> unavailable;
+        std::string owner,message;
+    };
+    struct Usage{std::size_t acquired=0,reused=0;std::string rows;};
+    std::map<ImdObservationKey,Entry> entries;
+    std::map<std::string,Usage> usage;
+    ImdResult observe(const std::string& task,Processor& p,const ProbeSettings& s,double lo,double hi,double peak,bool spectrum){
+        auto key=imdObservationKey(s,lo,hi,peak);
+        auto it=entries.find(key);
+        if(it==entries.end()||!it->second.tasks.contains(task))
+            return measureImd(p,s.spec,lo,hi,s.imdRatio,peak,s.fftSize,spectrum);
+        auto& e=it->second;auto& u=usage[task];
+        const bool acquire=e.owner.empty();
+        if(acquire){
+            // Always retain the spectrum of a shared observation: it may
+            // become the first valid point in a different report.
+            try{e.result=measureImd(p,s.spec,lo,hi,s.imdRatio,peak,s.fftSize,true);}
+            catch(const ImdUnavailable& error){e.unavailable=error.reason;e.message=error.what();}
+            e.owner=task;++u.acquired;
+        }else ++u.reused;
+        std::ostringstream row;row.imbue(std::locale::classic());row<<std::setprecision(17)
+            <<lo<<','<<hi<<','<<peak<<','<<s.imdRatio<<','<<e.owner<<','<<(acquire?"acquired":"reused")<<','
+            <<(e.unavailable?static_cast<int>(*e.unavailable):0)<<'\n';
+        u.rows+=row.str();
+        if(e.unavailable)throw ImdUnavailable(*e.unavailable,e.message.c_str());
+        if(!e.result)throw std::runtime_error("Missing shared IMD observation");
+        auto result=*e.result;if(!spectrum)result.spectrum.clear();return result;
+    }
+    const Usage* used(const std::string& task)const{
+        auto it=usage.find(task);return it==usage.end()?nullptr:&it->second;
+    }
+};
+inline std::optional<DeepSharedImd> deepShareImd(const std::vector<DeepAnalysisTask>& jobs){
+    DeepSharedImd cache;
+    for(auto& job:jobs){
+        auto& s=job.settings;if(job.linear||!s.imd)continue;
+        if(s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap){
+            ImdSweepJob sweep(s);
+            for(auto& key:sweep.observationKeys())cache.entries[key].tasks.insert(job.id);
+        }else cache.entries[imdObservationKey(s,s.imdLow,s.imdHigh,s.peak)].tasks.insert(job.id);
+    }
+    std::erase_if(cache.entries,[](const auto& x){return x.second.tasks.size()<2;});
+    if(cache.entries.empty())return {};
+    return cache;
+}
+inline void exportSharedImdUsage(const DeepSharedImd* cache,const std::string& task,const std::filesystem::path& dir,std::uint64_t& used){
+    if(cache)if(auto u=cache->used(task))
+        deepAnalysisWrite(dir/"shared-imd-observations.csv","requested_f1_hz,requested_f2_hz,combined_input_peak,amplitude_ratio,acquisition_task,role,status_code\n"+u->rows,used);
+}
 // Use the original measurement engine. Only expected domain unavailability
 // is skipped; unexpected processing or I/O failures abort the dataset.
-inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing=nullptr,const std::function<void(std::size_t,std::size_t)>& onCell={},DeepSharedTone* sharedTone=nullptr,DeepSharedGrid* sharedGrid=nullptr){
+inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing=nullptr,const std::function<void(std::size_t,std::size_t)>& onCell={},DeepSharedTone* sharedTone=nullptr,DeepSharedGrid* sharedGrid=nullptr,DeepSharedImd* sharedImd=nullptr){
     if(job.stereoOnly&&!p.supportsStereo())return "not_applicable_mono";
     if(!std::filesystem::create_directory(dir))throw std::runtime_error("Cannot create analysis folder");
     std::ostringstream out;out.imbue(std::locale::classic());
@@ -266,15 +323,24 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
             emitDistortionMap(p,s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.mapLow,s.mapHigh,s.mapStep,s.mapChannel,out,nullptr,onCell,provider);
         }else if(job.settings.imdSweep||job.settings.imdFrequencySweep||job.settings.imdMap||job.settings.imdPairMap){
             ImdSweepJob sweep(job.settings);
+            ImdObservationProvider provider;
+            if(sharedImd)provider=[&](Processor& point,const ProbeSettings& s,double lo,double hi,double peak,bool spectrum){
+                return sharedImd->observe(job.id,point,s,lo,hi,peak,spectrum);
+            };
             while(sweep.completed()<sweep.size()){
-                sweep.advance(p);if(onCell)onCell(sweep.completed(),sweep.size());
+                sweep.advance(p,false,nullptr,provider);if(onCell)onCell(sweep.completed(),sweep.size());
             }
             out<<sweep.output(true);
+        }else if(sharedImd&&job.id=="imd"){
+            const auto& s=job.settings;
+            emitImdSummary(sharedImd->observe(job.id,p,s,s.imdLow,s.imdHigh,s.peak,true),s,out);
+            out<<"imd_end=1\n";
         }else emitMeasurement(p,job.linear,job.settings,out);
     }catch(const ImdUnavailable& e){
         if(timing)timing->compute=std::max(0.,deepSeconds(measuring)-timing->setup-timing->process);
         auto exporting=DeepClock::now();
         deepAnalysisWrite(dir/"unavailable.txt",e.what(),used);
+        exportSharedImdUsage(sharedImd,job.id,dir,used);
         if(timing)timing->output=deepSeconds(exporting);
         return "unavailable_imd";
     }
@@ -295,6 +361,12 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
         metadata["acquisition_task"]=sharedGrid->acquisitionTask;
         metadata["shared_grid_level_dbfs"]=std::to_string(sharedGrid->db);
         metadata["shared_grid_overlap_bins"]=std::to_string(sharedGrid->overlap());
+    }
+    if(sharedImd)if(auto u=sharedImd->used(job.id)){
+        metadata["acquisition_policy"]="shared_exact_imd_observations";
+        metadata["shared_imd_acquired"]=std::to_string(u->acquired);
+        metadata["shared_imd_reused"]=std::to_string(u->reused);
+        exportSharedImdUsage(sharedImd,job.id,dir,used);
     }
     for(auto& table:measurementTables(raw,metadata))deepAnalysisWrite(dir/(table.id+".csv"),table.csv,used);
     if(job.settings.spectrogram){
