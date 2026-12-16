@@ -29,25 +29,19 @@ struct DeepOptions{
     std::vector<std::string> training{"sweep","multitone"};
     double seconds=2;
     std::string analysis="none";
+    std::vector<std::string> selectedTests;
+    std::vector<DeepAnalysisTask> analysisPlan(double db)const{return analysis=="custom"?deepSelectedAnalysisPlan(settings,db,selectedTests):deepAnalysisPlan(settings,db,analysis);}
     std::size_t pointCount()const{return values.size()*secondValues.size();}
     std::vector<std::pair<unsigned,double>> controls(std::size_t point)const;
 };
 inline int deepWorkUnits(const DeepOptions& o){
-    std::size_t units=1; // final COMPLETE marker
-    for(auto level:o.levels)units+=o.training.size()+1+deepAnalysisPlan(o.settings,level,o.analysis).size();
+    std::size_t units=1; // setting metadata commit
+    for(auto level:o.levels)units+=o.training.size()+1+o.analysisPlan(level).size();
     // One additional unit per setting for committing capture metadata.
     return static_cast<int>(1+o.pointCount()*units);
 }
-// Desktop wall-clock budget for a validated capture plan, not an ETA.
-// Analysis cost scales with setting/level combinations, not raw signal count.
-inline int deepTimeoutMinutes(const DeepOptions& o,int minimumMinutes=0){
-    // Keep the explicit supervisor ceiling, allow the user to extend a
-    // conservative workload-based allowance, never shorten it.
-    if(minimumMinutes<0||minimumMinutes>75)throw std::invalid_argument("Deep Capture time allowance must be 0 to 75 minutes");
-    const auto combinations=static_cast<int>(o.pointCount()*o.levels.size());
-    const auto automatic=std::clamp(5+(o.analysis=="full"?8:o.analysis=="core"?4:0)*combinations,9,75);
-    return std::max(automatic,minimumMinutes);
-}
+// A long safety watchdog, not a capture-time estimate.
+inline constexpr int deepTimeoutMinutes(const DeepOptions&){return 360;}
 inline double deepNumber(const std::string& t){
     std::size_t used=0;auto v=std::stod(t,&used);
     if(used!=t.size()||!std::isfinite(v))throw std::invalid_argument("Invalid capture parameter value");
@@ -57,13 +51,13 @@ inline unsigned deepId(const std::string& t){
     if(t.empty()||t.find_first_not_of("0123456789")!=std::string::npos)throw std::invalid_argument("Invalid parameter ID");
     auto v=std::stoull(t);if(v>4294967295ull)throw std::invalid_argument("Parameter ID too large");return static_cast<unsigned>(v);
 }
-inline std::vector<std::string> deepTokens(const std::string& raw){
+inline std::vector<std::string> deepTokens(const std::string& raw,std::size_t limit=16){
     if(raw.empty()||raw.back()==',')throw std::invalid_argument("Missing list values");
     std::vector<std::string> out;std::istringstream in(raw);std::string t;
     while(std::getline(in,t,',')){
         auto first=t.find_first_not_of(" \t"),last=t.find_last_not_of(" \t");
         if(first==std::string::npos)throw std::invalid_argument("Empty list value");
-        t=t.substr(first,last-first+1);if(out.size()>=16)throw std::invalid_argument("Too many list values");
+        t=t.substr(first,last-first+1);if(out.size()>=limit)throw std::invalid_argument("Too many list values");
         out.push_back(t);
     }
     return out;
@@ -136,6 +130,9 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
         }else if(flag=="--seconds"&&i<args.size()&&!secondsSeen){
             secondsSeen=true;o.seconds=deepNumber(args[i++]);
             if(o.seconds<.25||o.seconds>10)throw std::invalid_argument("Stimulus duration must be 0.25 to 10 seconds");
+        }else if(flag=="--tests"&&i<args.size()&&!analysisSeen){
+            analysisSeen=true;o.analysis="custom";auto list=args[i++];
+            if(list!="-")o.selectedTests=deepTokens(list,25);
         }else if(flag=="--analysis"&&i<args.size()&&!analysisSeen){
             analysisSeen=true;o.analysis=args[i++];
             if(o.analysis!="none"&&o.analysis!="core"&&o.analysis!="full")throw std::invalid_argument("Analysis profile must be none, core or full");
@@ -153,7 +150,7 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     if(o.analysis=="core"&&pointLevels>32)
         throw std::invalid_argument(std::to_string(pointLevels)+" setting/level combinations exceed Core's limit of 32. Use Raw audio only or reduce settings/levels.");
     // Preflight all measurement settings before creating a dataset.
-    for(auto db:o.levels)deepAnalysisPlan(o.settings,db,o.analysis);
+    for(auto db:o.levels)o.analysisPlan(db);
     // Conservative nominal stereo estimate; actual latency is checked before every write.
     auto nominal=std::ceil(o.settings.spec.sampleRate*(o.seconds+1.25))+o.settings.spec.blockSize;
     if(nominal*16*o.pointCount()*o.levels.size()*(o.training.size()+1)>deepAudioBudget)
@@ -212,7 +209,7 @@ public:
          <<"\nplugin_identifier,"<<csvCell(identifier)<<"\nparameter_id,"<<csvCell(o.parameter)
          <<"\nparameter_units,"<<(format=="VST3"?"normalized":"native")<<"\nsecond_parameter_id,"<<csvCell(o.secondParameter)<<"\nexpected_points,"<<o.pointCount()
          <<"\nexpected_audio_pairs,"<<o.pointCount()*o.levels.size()*(o.training.size()+1)
-         <<"\nanalysis_profile,"<<o.analysis<<"\nanalysis_tasks_per_level,"<<deepAnalysisPlan(o.settings,o.levels.front(),o.analysis).size()
+         <<"\nanalysis_profile,"<<o.analysis<<"\nanalysis_tasks_per_level,"<<o.analysisPlan(o.levels.front()).size()
          <<"\nanalysis_sweep_policy,full_profile_internal_sweeps_minus60_to_0_dbfs_and_bounded_settled_compression"
          <<"\nstate_source,"<<(o.state.empty()?(o.overrides.empty()?"defaults":"defaults_with_overrides"):"saved_state")
          <<"\nsample_rate,"<<o.settings.spec.sampleRate<<"\nblock_size,"<<o.settings.spec.blockSize
@@ -220,6 +217,10 @@ public:
          <<"\nactive_seconds,"<<o.seconds<<"\nsine_frequency_hz,"<<o.settings.frequency<<"\nnominal_preroll_seconds,1\nnominal_tail_seconds,0.25"
          <<"\nchannel_policy,native_mono_or_stereo_rotated_right_137_samples"
          <<"\ntraining_noise_seed,2881561413\nvalidation_noise_seed,1831565813\naudio_format,float32_interleaved_wav\noutput_alignment,raw_no_alignment_or_gain_matching\n";
+        if(o.analysis=="custom"){
+            std::string ids;for(const auto& id:o.selectedTests){if(!ids.empty())ids+=",";ids+=id;}
+            m<<"selected_analysis_ids,"<<csvCell(ids)<<'\n';
+        }
         deepWrite(o.folder/"manifest.csv",m.str());
         std::ostringstream plan;plan.imbue(std::locale::classic());plan<<std::setprecision(17)<<"point,parameter_id,requested_value\n";
         for(std::size_t i=0;i<o.pointCount();++i)for(auto [id,value]:o.controls(i))plan<<i+1<<','<<id<<','<<value<<'\n';
@@ -269,14 +270,14 @@ public:
             rows_<<','<<o_.levels[level]<<','<<level+1<<'\n';
             ++workUnits_;progress("Recorded "+name);
         }
-        if(o_.analysis!="none"){
+        if(!o_.analysisPlan(o_.levels.front()).empty()){
             auto root=dir/"analyses";
             if(!deepfs::create_directory(root))throw std::runtime_error("Cannot create analysis root");
             for(std::size_t level=0;level<o_.levels.size();++level){
                 auto levelName="level-"+std::to_string(level+1);
                 auto sub=root/levelName;
                 if(!deepfs::create_directory(sub))throw std::runtime_error("Cannot create analysis level");
-                for(auto& job:deepAnalysisPlan(o_.settings,o_.levels[level],o_.analysis)){
+                for(auto& job:o_.analysisPlan(o_.levels[level])){
                     progress("Analysing "+job.id+" (level "+std::to_string(level+1)+")");
                     if(verify)verify();
                     auto status=exportDeepAnalysis(p,job,sub/job.id,analysisBytes_);

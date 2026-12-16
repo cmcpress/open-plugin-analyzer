@@ -16,6 +16,7 @@ struct DeepAnalysisTask{
     ProbeSettings settings;
     bool linear=false,stereoOnly=false;
     std::string options;
+    bool staticWithRamp=true; // historical combined full-suite analysis
 };
 inline std::string deepDecimal(double v){
     std::ostringstream s;s.imbue(std::locale::classic());s<<std::setprecision(17)<<v;return s.str();
@@ -65,6 +66,33 @@ inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,
     }
     return jobs;
 }
+// Individual analysis IDs are stable and shared by CLI, UI and manifest.
+inline std::vector<DeepAnalysisTask> deepAnalysisCatalogue(const ProbeSettings& base,double db){
+    auto tasks=deepAnalysisPlan(base,db,"full");
+    auto ramp=std::find_if(tasks.begin(),tasks.end(),[](auto& task){return task.id=="dynamics-ramp";});
+    if(ramp!=tasks.end()){
+        ramp->staticWithRamp=false;
+        auto stat=*ramp;stat.id="static-compression";stat.marker="static_compressor_end";
+        tasks.push_back(std::move(stat));
+    }
+    return tasks;
+}
+inline std::vector<std::string> deepAnalysisIds(){
+    std::vector<std::string> ids;
+    for(const auto& task:deepAnalysisCatalogue(ProbeSettings{},-18))ids.push_back(task.id);
+    return ids;
+}
+inline std::vector<DeepAnalysisTask> deepSelectedAnalysisPlan(const ProbeSettings& base,double db,const std::vector<std::string>& ids){
+    auto all=deepAnalysisCatalogue(base,db);
+    std::vector<DeepAnalysisTask> selected;
+    for(const auto& id:ids){
+        auto it=std::find_if(all.begin(),all.end(),[&](const auto& task){return task.id==id;});
+        if(it==all.end()||std::any_of(selected.begin(),selected.end(),[&](const auto& task){return task.id==id;}))
+            throw std::invalid_argument("Unknown or duplicate analysis: "+id);
+        selected.push_back(*it);
+    }
+    return selected;
+}
 inline constexpr std::uint64_t deepAnalysisBudget=512ull*1024*1024;
 inline void deepAnalysisWrite(const std::filesystem::path& file,const std::string& contents,std::uint64_t& used){
     if(contents.size()>deepAnalysisBudget-used)throw std::runtime_error("512 MiB analysis export budget reached");
@@ -86,7 +114,9 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
     try{
         // Preserve exact float32 impulse chunks and spectrogram cells in the
         // source record, in addition to decoded CSV exports.
-        if(job.id=="dynamics-ramp"){
+        if(job.id=="static-compression"){
+            auto& s=job.settings;emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency),out);
+        }else if(job.id=="dynamics-ramp"){
             // Retain the original short bidirectional ramp as a memory/hysteresis
             // observation, not as a static curve estimate. Add a separately
             // settled transfer curve and explicitly qualified fit.
@@ -94,14 +124,14 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
             auto ramp=measureDynamicCapture(p,s.spec,s.frequency,s.lowDb,s.highDb,s.settle,s.hold,s.release,s.dynamicsChannel,true);
             ramp.fit.valid=false;
             out<<"compressor_fit_source=transient_ramp_not_static\n";
-            emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency),out);
+            if(job.staticWithRamp)emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency),out);
             emitDynamicCapture(ramp,out);
         }else emitMeasurement(p,job.linear,job.settings,out);
     }catch(const ImdUnavailable& e){
         deepAnalysisWrite(dir/"unavailable.txt",e.what(),used);return "unavailable_imd";
     }
     auto raw=out.str();
-    if(job.id=="dynamics-ramp"&&!deepHasMarker(raw,"static_compressor_end"))throw std::runtime_error("Incomplete static compression analysis");
+    if(job.id=="dynamics-ramp"&&job.staticWithRamp&&!deepHasMarker(raw,"static_compressor_end"))throw std::runtime_error("Incomplete static compression analysis");
     if(!deepHasMarker(raw,job.marker))throw std::runtime_error("Incomplete analysis: "+job.id);
     deepAnalysisWrite(dir/"measurement.txt",raw,used);
     std::map<std::string,std::string> metadata{{"analysis_id",job.id},{"arguments",job.options},{"linear",job.linear?"1":"0"},{"requested_sample_rate",deepDecimal(job.settings.spec.sampleRate)},{"requested_block_size",std::to_string(job.settings.spec.blockSize)},{"requested_fft_size",std::to_string(job.settings.fftSize)},{"requested_input_peak_dbfs",deepDecimal(20*std::log10(job.settings.peak))}};

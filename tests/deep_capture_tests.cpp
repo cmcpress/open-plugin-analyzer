@@ -12,7 +12,7 @@ int main(){try{
         if(r.output.samples[i]!=.5*r.input.samples[i]||r.output.right[i]!=.5*r.input.right[i])return 2;
     if(!std::all_of(r.input.samples.begin(),r.input.samples.begin()+r.preroll,[](double x){return x==0;}))return 3;
     auto o=opa::parseDeepOptions({"48000","127","4096","-18","1000","dataset","0","0, 0.5, 1"});
-    if(o.values.size()!=3||o.values[1]!=.5||opa::deepTimeoutMinutes(o)!=9)return 4;
+    if(o.values.size()!=3||o.values[1]!=.5||opa::deepTimeoutMinutes(o)!=360)return 4;
     bool rejected=false;try{opa::parseDeepOptions({"48000","127","4096","-18","1000","dataset","0","0,0"});}catch(...){rejected=true;}
     if(!rejected)return 5;
     auto grid=opa::parseDeepOptions({"48000","127","4096","-18","1000","dataset","0","0.25,0.75","--axis","1","0,0.5","--levels","-24,-12","--training","sine,white","--seconds","0.25"});
@@ -46,7 +46,7 @@ int main(){try{
     // Regression for the reported five-position stereo Focus capture and the
     // rejected 5 x 5 full grid. The UI uses this same worker parser.
     auto oneAxis=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","1","0,0.3,0.5,0.7,1","--levels","-18","--training","sweep,multitone","--seconds","2","--analysis","full"});
-    if(oneAxis.pointCount()!=5||oneAxis.levels.size()!=1||oneAxis.training.size()+1!=3||oneAxis.analysis!="full"||opa::deepTimeoutMinutes(oneAxis)!=45)return 31;
+    if(oneAxis.pointCount()!=5||oneAxis.levels.size()!=1||oneAxis.training.size()+1!=3||oneAxis.analysis!="full"||opa::deepTimeoutMinutes(oneAxis)!=360)return 31;
     std::vector<std::string> focusGrid={"48000","512","65536","-18","1000","dataset","1","0,0.3,0.5,0.7,1","--axis","2","0,0.3,0.5,0.7,1","--levels","-18","--analysis","full"};
     bool rejectedWithCount=false;
     try{opa::parseDeepOptions(focusGrid);}catch(const std::invalid_argument& e){
@@ -55,17 +55,15 @@ int main(){try{
     }
     if(!rejectedWithCount)return 32;
     focusGrid.back()="core";auto coreGrid=opa::parseDeepOptions(focusGrid);
-    if(coreGrid.pointCount()!=25||coreGrid.levels.size()!=1||coreGrid.analysis!="core"||opa::deepTimeoutMinutes(coreGrid)!=75)return 33;
-    // Largest allowed analyzed grids must remain inside the supervisor's 75-minute cap.
-    auto maxFull=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","1","0,0.25,0.5,0.75","--levels","-18,-12","--analysis","full"});
-    auto maxCore=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","1","0,0.25,0.5,0.75","--axis","2","0,0.25,0.5,0.75","--levels","-18,-12","--analysis","core"});
-    if(opa::deepTimeoutMinutes(maxFull)!=69||opa::deepTimeoutMinutes(maxCore)!=75)return 34;
-    // 5x2 Core on slower plugin previously hit 25 min after 9/10 settings.
+    if(coreGrid.pointCount()!=25||coreGrid.levels.size()!=1||coreGrid.analysis!="core"||opa::deepTimeoutMinutes(coreGrid)!=360)return 33;
+    // Legacy CLI profiles retain their historical plan limits, but custom test lists
+    // do not inherit the 8/32 analysis-profile caps.
     auto toast=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","0","0,0.25,0.5,0.75,1","--axis","4","0,1","--analysis","core"});
-    if(toast.pointCount()!=10||opa::deepTimeoutMinutes(toast)!=45||opa::deepTimeoutMinutes(toast,60)!=60||opa::deepTimeoutMinutes(toast,75)!=75||
-       opa::deepTimeoutMinutes(toast,30)!=45||opa::deepTimeoutMinutes(o,75)!=75||opa::deepTimeoutMinutes(maxFull,45)!=69)return 37;
-    bool badTimeout=false;try{opa::deepTimeoutMinutes(toast,76);}catch(const std::invalid_argument&){badTimeout=true;}
-    if(!badTimeout)return 38;
+    if(toast.pointCount()!=10||opa::deepTimeoutMinutes(toast)!=360)return 37;
+    auto custom=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","0","0,0.25,0.5,0.75,1","--axis","4","0,1","--tests","linear,dynamics-step"});
+    if(custom.pointCount()!=10||custom.analysisPlan(-18).size()!=2||opa::deepWorkUnits(custom)!=61)return 38;
+    if(!invalid({"--tests","linear,linear"})||!invalid({"--tests","invalid"})||!invalid({"--analysis","full","--tests","linear"}))return 45;
+    auto all=opa::deepAnalysisIds();if(all.size()!=25||opa::deepSelectedAnalysisPlan(o.settings,-18,all).size()!=25)return 46;
     // Progress uses actual completed work, survives partial status writes, and never marks a dataset complete.
     auto progressRoot=opa::deepfs::current_path()/"deep-progress-test-fixture";
     opa::deepfs::remove_all(progressRoot);
@@ -88,6 +86,14 @@ int main(){try{
     if(snapshot.phase!="Complete")return 43;
     if(opa::deepRemainingSeconds(10,0,60,0)||opa::deepRemainingSeconds(10,5,900,600)!=300||
        opa::deepRemainingSeconds(10,9,1600,1200)||opa::deepRemainingSeconds(10,10,1200,1200)!=0)return 44;
+    opa::deepfs::remove_all(progressRoot);
+    // Execute the individually selected tests rather than only validating their IDs.
+    auto selectedPlan=opa::parseDeepOptions({"48000","127","4096","-18","1000",opa::deepUtf8(progressRoot),"-","-","--training","sine","--seconds","0.25","--tests","linear,static-compression"});
+    opa::DeepDataset selected(selectedPlan,"test","fixture",0,"Gain","test","fixture");
+    selected.capturePoint(g,selected.beginPoint(),{},"");selected.finish();
+    auto result=opa::deepReadProgress(progressRoot,1,6);
+    if(result.points!=1||result.units!=6||!opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/static-compression/static_compressor_point.csv")||
+       opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/dynamics-ramp"))return 47;
     opa::deepfs::remove_all(progressRoot);
     auto replay=opa::replayDeepInput(g,s,r.input);
     if(replay.samples!=r.output.samples||replay.right!=r.output.right)return 14;
