@@ -38,6 +38,7 @@ inline DeepProgress deepReadProgress(const std::filesystem::path& folder,int tot
 
     while(std::getline(in,line)){
         if(in.eof())break; // writer may still be appending this record
+        if(!line.empty()&&line.back()=='\r')line.pop_back(); // accept Windows CRLF journals
         std::istringstream row(line);int points=0,units=0;char a=0,b=0;std::string phase;
         if(!(row>>points>>a>>units>>b)||a!=','||b!=','||!std::getline(row,phase,',')||phase.empty()||
            points<previous.points||units<previous.units||points>totalPoints||units>totalUnits)continue;

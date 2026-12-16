@@ -484,8 +484,9 @@ int main(int argc,char** argv)
             if(mode=="--deep-vst3"){
                 auto o=opa::parseDeepOptions(std::vector<std::string>(a.begin()+3,a.end()));
                 if(!o.overrides.empty())throw std::invalid_argument("VST3 uses saved state");
-                opa::DeepDataset ds(o,"VST3",a[1],static_cast<unsigned>(index),types[index]->name.toStdString(),OPA_APP_VERSION,types[index]->createIdentifierString().toStdString());
-                std::size_t point=0;
+                opa::DeepDataset ds(o,"VST3",a[1],static_cast<unsigned>(index),types[index]->name.toStdString(),OPA_APP_VERSION,types[index]->createIdentifierString().toStdString(),headless?"headless":showEditors?"visible-editor":"background-editor");
+                o.state=ds.baseState();std::size_t point=ds.completedPoints();
+                if(point==o.pointCount()){ds.finish();return 0;}
                 int ticks=0;
                 bool controlsApplied=false;
                 // Window must be destroyed before its owning processor.
@@ -632,3 +633,4 @@ int main(int argc,char** argv)
         throw std::invalid_argument("Usage: opa_probe --reference | --linear-reference | --scan PATH | --vst3 PATH [INDEX] | --linear-vst3 PATH [INDEX]; measurement commands accept rate block fft dBFS");
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
+

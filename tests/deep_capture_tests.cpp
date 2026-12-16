@@ -95,7 +95,7 @@ int main(){try{
     snapshot=opa::deepReadProgress(progressRoot,2,7,snapshot);
     if(snapshot.phase!="Complete")return 43;
     // A bounded progress read must still see the newest complete event in a long journal.
-    {std::ofstream out(progressRoot/"progress.csv",std::ios::trunc);for(int i=0;i<2000;++i)out<<"0,0,grid-cell "<<i<<"\n";out<<"2,7,Complete\n2,7,partial";}
+    {std::ofstream out(progressRoot/"progress.csv",std::ios::binary|std::ios::trunc);for(int i=0;i<2000;++i)out<<"0,0,grid-cell "<<i<<"\r\n";out<<"2,7,Complete\r\n2,7,partial";}
     auto tail=opa::deepReadProgress(progressRoot,2,7);
     if(tail.phase!="Complete"||tail.points!=2||tail.units!=7)return 56;
     {std::ofstream out(progressRoot/"progress.csv",std::ios::trunc);out<<"0,2,distortion-map: 9/60 cells,9,60\n0,2,bad,61,60\n0,2,partial,10";}
@@ -107,6 +107,48 @@ int main(){try{
      if(text.find("adapter_process_seconds")==std::string::npos||text.find(",generated,opa-stim-v1-")==std::string::npos||
         text.find(",memory,opa-stim-v1-")==std::string::npos||text.find("setting-total")==std::string::npos)return 52;}
     opa::deepfs::remove_all(progressRoot);
+    // Resume only fully committed points from a matching target/state/plan.
+    auto recoveryRoot=opa::deepfs::current_path()/"deep-recovery-test-fixture";
+    opa::deepfs::remove_all(recoveryRoot);opa::deepfs::create_directory(recoveryRoot);
+    auto target=recoveryRoot/"plugin.bin",base=recoveryRoot/"base.state",source=recoveryRoot/"original",dest=recoveryRoot/"resumed";
+    opa::deepWrite(target,"fixture-plugin");opa::deepWrite(base,"fixture-state");
+    auto savedPlan=opa::parseDeepOptions({"48000","127","4096","-18","1000",opa::deepUtf8(source),"0","0,0.5,1","--training","sine","--seconds","0.25","--tests","linear","--state",opa::deepUtf8(base)});
+    {
+        opa::DeepDataset original(savedPlan,"test",opa::deepUtf8(target),0,"Gain","test","fixture");
+        if(original.baseState()!=source/"resume-base.state")return 58;
+        original.capturePoint(g,original.beginPoint(),{0},"");
+        auto interrupted=original.beginPoint();opa::deepWrite(interrupted/"partial.txt","partial");
+    }
+    auto savedMarker=opa::deepCheckpointRead(source/"point-1/POINT_COMPLETE");
+    // Global indexes may have been interrupted; local checkpoint rows are authoritative.
+    opa::deepWrite(source/"captures.csv","truncated");opa::deepWrite(source/"analyses.csv","truncated");
+    opa::deepfs::remove(base);
+    auto resume=opa::parseDeepOptions(opa::deepResumeArguments(source,dest));
+    {
+        opa::DeepDataset recovered(resume,"test",opa::deepUtf8(target),0,"Gain","test","fixture");
+        if(recovered.completedPoints()!=1||opa::deepfs::exists(dest/"point-2")||
+           opa::deepCheckpointRead(dest/"point-1/POINT_COMPLETE")!=savedMarker||
+           opa::deepReadProgress(dest,3,13).units!=4)return 59;
+        recovered.capturePoint(g,recovered.beginPoint(),{.5},"");
+        recovered.capturePoint(g,recovered.beginPoint(),{1},"");recovered.finish();
+    }
+    if(!opa::deepfs::exists(dest/"COMPLETE")||opa::deepfs::exists(source/"COMPLETE")||
+       !opa::deepfs::exists(source/"point-2/partial.txt")||opa::deepCheckpointRead(source/"captures.csv")!="truncated")return 60;
+    auto restoredRows=opa::deepCheckpointRead(dest/"captures.csv");
+    auto restoredAnalyses=opa::deepCheckpointRead(dest/"analyses.csv");
+    if(std::count(restoredRows.begin(),restoredRows.end(),'\n')!=7||std::count(restoredAnalyses.begin(),restoredAnalyses.end(),'\n')!=4)return 61;
+    auto fails=[&](const std::string& name,const std::string& version="test"){
+        try{auto plan=opa::parseDeepOptions(opa::deepResumeArguments(source,recoveryRoot/name));
+            opa::DeepDataset d(plan,"test",opa::deepUtf8(target),0,"Gain",version,"fixture");return false;}
+        catch(...){return true;}
+    };
+    if(!fails("version-mismatch","other"))return 62;
+    opa::deepWrite(target,"changed-plugin");if(!fails("plugin-mismatch"))return 63;opa::deepWrite(target,"fixture-plugin");
+    opa::deepWrite(source/"resume-base.state","bad state");if(!fails("state-mismatch"))return 64;opa::deepWrite(source/"resume-base.state","fixture-state");
+    opa::deepWrite(source/"point-1/sine-output.wav","corrupt");if(!fails("corrupt-point"))return 65;
+    bool completeRejected=false;try{opa::deepResumeArguments(dest,recoveryRoot/"complete-copy");}catch(...){completeRejected=true;}
+    if(!completeRejected)return 66;
+    opa::deepfs::remove_all(recoveryRoot);
     // Execute the individually selected tests rather than only validating their IDs.
     auto selectedPlan=opa::parseDeepOptions({"48000","127","4096","-18","1000",opa::deepUtf8(progressRoot),"-","-","--training","sine","--seconds","0.25","--levels","-24,-12","--tests","linear,static-compression"});
     opa::DeepDataset selected(selectedPlan,"test","fixture",0,"Gain","test","fixture");

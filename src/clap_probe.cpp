@@ -489,7 +489,8 @@ int main(int argc,char** argv)
             std::vector<std::string> args;for(int i=4;i<argc;++i)args.push_back(utf8(fs::path(argv[i])));
             auto o=opa::parseDeepOptions(args);
             opa::DeepDataset ds(o,"CLAP",utf8(fs::path(argv[2])),static_cast<unsigned>(index),desc->name?desc->name:"",OPA_APP_VERSION,desc->id);
-            for(std::size_t i=0;i<o.pointCount();++i){
+            o.state=ds.baseState();
+            for(std::size_t i=ds.completedPoints();i<o.pointCount();++i){
                 ClapProcessor point(m,desc->id);
                 if(!o.state.empty())point.loadState(o.state);
                 for(auto& [id,v]:o.overrides)point.setParam(opa::deepId(id),v);
@@ -560,3 +561,4 @@ int main(int argc,char** argv)
 }
 
 #endif // OPA_CLAP_CHAIN_LIBRARY
+

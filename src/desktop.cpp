@@ -505,7 +505,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     static String stereoName(int id){const char* names[]={"Left (L -> L)","Right -> Left","Left -> Right","Right (R -> R)","Mid (M -> M)","Side -> Mid","Mid -> Side","Side (S -> S)"};return names[id];}
     std::array<std::vector<PlotPoint>,8> stereoPoints;
     TextButton exportCsv{"Export CSV"},savePreset{"Save preset"},loadPreset{"Load preset"},openLogs{"Logs"};
-    TextButton hardwareButton{"Hardware settings"},validationButton{"Validation Lab"},deepButton{"Deep Capture"},replicaButton{"Replica test"};
+    TextButton hardwareButton{"Hardware settings"},validationButton{"Validation Lab"},deepButton{"Deep Capture"},resumeButton{"Resume"},replicaButton{"Replica test"};
     std::unique_ptr<opa::HardwareDeepDataset> hardwareDeep;
     std::size_t hardwareDeepSignal=0,hardwareDeepAnalysis=0;
     bool hardwareDeepClosing=false;
@@ -650,7 +650,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     double closeRequestedAt=0,workerStartedAt=0;
     int deepWorkerDeadlineMinutes=0,deepElapsedSeconds=-1;
     File deepProgressFolder;
-    int deepExpectedPoints=0,deepExpectedUnits=0,deepLastPointElapsed=0,deepRawPerPoint=0,deepTestsPerPoint=0;
+    int deepExpectedPoints=0,deepExpectedUnits=0,deepLastPointElapsed=0,deepRawPerPoint=0,deepTestsPerPoint=0,deepReusedPoints=0,deepResumeElapsed=0;
+    bool deepAwaitingRestore=false;
+    std::unique_ptr<FileChooser> resumeChooser;
     opa::DeepProgress deepProgressState;
     double deepProgressFraction=0;
     ProgressBar deepProgressBar{deepProgressFraction};
@@ -1040,7 +1042,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         if(!chains[0].empty())measureChain(0,!chains[1].empty());else measureChain(1,false);
     }
     void setBusy(bool b) {
-        bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));showMeasureEditors.setEnabled(!b);validationButton.setEnabled(!b);deepButton.setEnabled(!b&&!sessionRunning&&(hardwareMode()?(hardwareWindow&&!hardwareWindow->isVisible()&&hardwareWindow->view().canMeasure()&&hardwareArm.getToggleState()):(!chainTarget()&&types.getSelectedId()>0)));replicaButton.setEnabled(!b&&!hardwareMode()&&!sessionRunning&&!chainTarget()&&types.getSelectedId()>0); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
+        bool changed=busy!=b;busy=b;cancelWork.setButtonText(softCancelAt>0?"Force stop":sessionRunning&&sessionReady&&!sessionPending&&!sessionClosing?"Stop editor":"Cancel");cancelWork.setEnabled(b&&!cancelRequested&&workerCancel!=File{});for(auto* c:std::initializer_list<Component*>{&imdPreset,&imdRun,&imdLow,&imdHigh,&imdRatio,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing})c->setEnabled(!b||((libraryEditorReady()||chainEditorReady())&&!sessionPending));showMeasureEditors.setEnabled(!b);validationButton.setEnabled(!b);deepButton.setEnabled(!b&&!sessionRunning&&(hardwareMode()?(hardwareWindow&&!hardwareWindow->isVisible()&&hardwareWindow->view().canMeasure()&&hardwareArm.getToggleState()):(!chainTarget()&&types.getSelectedId()>0)));resumeButton.setEnabled(!b&&!hardwareMode()&&!sessionRunning&&!chainTarget()&&types.getSelectedId()>0);replicaButton.setEnabled(!b&&!hardwareMode()&&!sessionRunning&&!chainTarget()&&types.getSelectedId()>0); discover.setEnabled(!b);browse.setEnabled(!b);reference.setEnabled(!b);
         list.setEnabled(!b||(sessionRunning&&sessionReady&&!sessionClosing&&!stageEditing&&!liveChain&&!sessionPending));search.setEnabled(!b||(libraryEditorReady()&&!sessionPending));types.setEnabled(!b&&types.getNumItems()>1);
         for(auto* tab:{&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab})tab->setEnabled(!b||(sessionReady&&!sessionPending&&!sessionClosing&&!stageEditing));
         for(auto* c:{&analysis,&rate,&block,&fftSize,&level,&toneFrequency,&stepHigh,&stepDuration})c->setEnabled(!b);
@@ -1592,6 +1594,63 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         std::vector<std::string> raw;for(auto& a:args)raw.push_back(a.toStdString());
         request.parsed=opa::parseDeepOptions(raw);request.timeoutMinutes=opa::deepTimeoutMinutes(request.parsed);return request;
     }
+    void runDeepWorker(File folder,String worker,StringArray command,int timeoutMinutes,int expectedPoints,int expectedUnits,int rawPerPoint,int testsPerPoint,bool resuming){
+        auto safe=Component::SafePointer<MainView>(this);
+        const auto timeoutMs=timeoutMinutes*60000;
+        this->launch("Deep Capture running - "+String(timeoutMinutes/60)+" hour safety limit; Cancel to stop",supervised(worker,command,timeoutMs),timeoutMs+10000,[safe,folder,timeoutMinutes,expectedPoints](Result measured){
+            if(auto* v=safe.getComponent()){
+                bool ok=measured.code==0&&field(measured.output,"deep_end")=="1"&&folder.getChildFile("COMPLETE").existsAsFile();
+                v->log.setText(measured.output.substring(0,16384),false);
+                auto lines=StringArray::fromLines(measured.output.trim());
+                lines.removeEmptyStrings();
+                auto reason="Worker exit "+String(measured.code)+(lines.isEmpty()?String{}:": "+lines[lines.size()-1].trim().substring(0,150));
+                int completed=0;
+                for(auto& line:lines)if(line.startsWith("deep_point=")){
+                    auto n=line.substring(11).trim();
+                    if(n.isNotEmpty()&&n.containsOnly("0123456789"))completed=std::max(completed,std::clamp(n.getIntValue(),0,expectedPoints));
+                }
+                if(measured.code==124)reason="timed out after "+String(timeoutMinutes)+" min; "+String(completed)+"/"+String(expectedPoints)+" settings finished; incomplete dataset";
+                else if(measured.code==-1||measured.code==125)reason="could not launch or monitor worker; see Logs";
+                else if(measured.code==126)reason="worker exited abnormally; see Logs";
+                else if(measured.code==0&&!ok)reason="incomplete dataset (missing completion confirmation)";
+                v->status.setText(ok?"Deep Capture complete: "+field(measured.output,"deep_points")+" settings; "+field(measured.output,"deep_analysis_completed")+" analyses, "+field(measured.output,"deep_analysis_unavailable")+" unavailable":"Deep Capture failed: "+reason,dontSendNotification);
+                v->uiTrace("DEEP DIALOG","worker finished | "+v->uiInputState());
+                if(!v->workflowTest&&folder.isDirectory())folder.revealToUser();
+            }
+        });
+        if(this->busy){
+            this->deepWorkerDeadlineMinutes=timeoutMinutes;
+            this->deepProgressFolder=folder;this->deepExpectedPoints=expectedPoints;this->deepExpectedUnits=expectedUnits;
+            this->deepRawPerPoint=rawPerPoint;this->deepTestsPerPoint=testsPerPoint;
+            this->deepReusedPoints=0;this->deepResumeElapsed=0;this->deepAwaitingRestore=resuming;
+            this->deepProgressState={};this->deepLastPointElapsed=0;this->deepProgressFraction=0;
+            this->deepProgressLabel.setText("Preparing worker - estimating time",dontSendNotification);
+            this->showDeepProgress(true);this->startTimer(100);
+        }
+    }
+    void startDeepResume(){
+        if(busy||hardwareMode()||sessionRunning||chainTarget()||types.getSelectedId()<=0)return;
+        auto safe=Component::SafePointer<MainView>(this);auto key=pluginKey();
+        resumeChooser=std::make_unique<FileChooser>("Select resume-request.txt in an incomplete Deep Capture",File::getSpecialLocation(File::userDocumentsDirectory),"resume-request.txt");
+        resumeChooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe,key](const FileChooser& fc){
+            auto* v=safe.getComponent();if(!v||v->busy||v->pluginKey()!=key||v->hardwareMode()||v->chainTarget()||v->sessionRunning)return;
+            auto selected=fc.getResult();if(selected==File{})return;
+            try{
+                if(selected.getFileName()!="resume-request.txt")throw std::runtime_error("Select the dataset's resume-request.txt");
+                auto source=selected.getParentDirectory();auto folder=source.getSiblingFile(source.getFileName()+"-resumed");
+                folder=folder.getParentDirectory().getNonexistentChildFile(folder.getFileName(),"",false);
+                auto raw=opa::deepResumeArguments(std::filesystem::u8path(source.getFullPathName().toStdString()),std::filesystem::u8path(folder.getFullPathName().toStdString()));
+                auto parsed=opa::parseDeepOptions(raw);
+                StringArray command{v->clap()?"--deep-clap":"--deep-vst3",v->currentPath,String(v->types.getSelectedId()-1)};
+                for(auto& a:raw)command.add(String::fromUTF8(a.c_str()));
+                auto cacheRoot=(v->workflowTest?v->stateDirectory:File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer")).getChildFile("stimulus-library-v1");
+                command.add("--stimulus-cache");command.add(cacheRoot.getFullPathName());
+                // Resuming is explicit: no source files are ever modified; the worker
+                // verifies the stored plan, target identity and every reused setting.
+                v->runDeepWorker(folder,v->tool(),command,opa::deepTimeoutMinutes(parsed),static_cast<int>(parsed.pointCount()),opa::deepWorkUnits(parsed),static_cast<int>(parsed.levels.size()*(parsed.training.size()+1)),static_cast<int>(parsed.testsPerPoint()),true);
+            }catch(const std::exception& e){v->status.setText("Resume failed: "+String::fromUTF8(e.what()),dontSendNotification);}
+        });
+    }
     void launchDeepPlan(DeepDialogPlan request,const String& key){
         auto safe=Component::SafePointer<MainView>(this);
                 auto id=request.id,values=request.values;auto plan=request.options;
@@ -1606,36 +1665,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     command.add(folder.getFullPathName());command.add(id);command.add(values);command.addArray(plan);command.addArray(state);
                     auto cacheRoot=(view->workflowTest?view->stateDirectory:File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer")).getChildFile("stimulus-library-v1");
                     command.add("--stimulus-cache");command.add(cacheRoot.getFullPathName());
-                    const auto timeoutMs=timeoutMinutes*60000;
-                    view->launch("Deep Capture running - "+String(timeoutMinutes/60)+" hour safety limit; Cancel to stop",supervised(worker,command,timeoutMs),timeoutMs+10000,[safe,folder,timeoutMinutes,expectedPoints](Result measured){
-                        if(auto* v=safe.getComponent()){
-                            bool ok=measured.code==0&&field(measured.output,"deep_end")=="1"&&folder.getChildFile("COMPLETE").existsAsFile();
-                            v->log.setText(measured.output.substring(0,16384),false);
-                            auto lines=StringArray::fromLines(measured.output.trim());
-                            lines.removeEmptyStrings();
-                            auto reason="Worker exit "+String(measured.code)+(lines.isEmpty()?String{}:": "+lines[lines.size()-1].trim().substring(0,150));
-                            int completed=0;
-                            for(auto& line:lines)if(line.startsWith("deep_point=")){
-                                auto n=line.substring(11).trim();
-                                if(n.isNotEmpty()&&n.containsOnly("0123456789"))completed=std::max(completed,std::clamp(n.getIntValue(),0,expectedPoints));
-                            }
-                            if(measured.code==124)reason="timed out after "+String(timeoutMinutes)+" min; "+String(completed)+"/"+String(expectedPoints)+" settings finished; incomplete dataset";
-                            else if(measured.code==-1||measured.code==125)reason="could not launch or monitor worker; see Logs";
-                            else if(measured.code==126)reason="worker exited abnormally; see Logs";
-                            else if(measured.code==0&&!ok)reason="incomplete dataset (missing completion confirmation)";
-                            v->status.setText(ok?"Deep Capture complete: "+field(measured.output,"deep_points")+" settings; "+field(measured.output,"deep_analysis_completed")+" analyses, "+field(measured.output,"deep_analysis_unavailable")+" unavailable":"Deep Capture failed: "+reason,dontSendNotification);
-                            v->uiTrace("DEEP DIALOG","worker finished | "+v->uiInputState());
-                            if(ok&&!v->workflowTest)folder.revealToUser();
-                        }
-                    });
-                    if(view->busy){
-                        view->deepWorkerDeadlineMinutes=timeoutMinutes;
-                        view->deepProgressFolder=folder;view->deepExpectedPoints=expectedPoints;view->deepExpectedUnits=expectedUnits;
-                        view->deepRawPerPoint=rawPerPoint;view->deepTestsPerPoint=testsPerPoint;
-                        view->deepProgressState={};view->deepLastPointElapsed=0;view->deepProgressFraction=0;
-                        view->deepProgressLabel.setText("Preparing worker - estimating time",dontSendNotification);
-                        view->showDeepProgress(true);view->startTimer(100);
-                    }
+                    view->runDeepWorker(folder,worker,command,timeoutMinutes,expectedPoints,expectedUnits,rawPerPoint,testsPerPoint,false);
                 });
     }
     struct DeepTestPanel final:Component{
@@ -1947,14 +1977,20 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(elapsed!=deepElapsedSeconds){
                     deepElapsedSeconds=elapsed;
                     auto snapshot=opa::deepReadProgress(std::filesystem::u8path(deepProgressFolder.getFullPathName().toStdString()),deepExpectedPoints,deepExpectedUnits,deepProgressState);
-                    if(snapshot.points>deepProgressState.points)deepLastPointElapsed=elapsed;
+                    if(deepAwaitingRestore){
+                        auto count=deepProgressFolder.getChildFile("resume-count.txt");
+                        if(count.existsAsFile()){auto raw=count.loadFileAsString().trim();if(raw.isNotEmpty()&&raw.containsOnly("0123456789")){
+                            deepReusedPoints=std::clamp(raw.getIntValue(),0,deepExpectedPoints);deepResumeElapsed=elapsed;deepAwaitingRestore=false;
+                        }}
+                    }
+                    if(snapshot.points>deepProgressState.points&&snapshot.points>deepReusedPoints)deepLastPointElapsed=elapsed;
                     deepProgressState=std::move(snapshot);
                     const double partialTest=deepProgressState.cellTotal>0?double(deepProgressState.cellDone)/deepProgressState.cellTotal:0.;
                     deepProgressFraction=deepProgressState.units==deepExpectedUnits?1.0:std::min(0.99,(deepProgressState.units+partialTest)/std::max(1,deepExpectedUnits));
-                    auto remaining=opa::deepRemainingSeconds(deepExpectedPoints,deepProgressState.points,elapsed,deepLastPointElapsed);
+                    auto remaining=deepAwaitingRestore?std::optional<int>{}:opa::deepRemainingSeconds(deepExpectedPoints-deepReusedPoints,std::max(0,deepProgressState.points-deepReusedPoints),elapsed-deepResumeElapsed,std::max(0,deepLastPointElapsed-deepResumeElapsed));
                     auto duration=[](int seconds){return String(seconds/60)+"m "+String(seconds%60)+"s";};
-                    String eta=remaining?(*remaining==0?String("Finalising"):String("~")+duration(*remaining)+" left"):String("Estimating time");
-                    status.setText(String(deepProgressState.points)+"/"+String(deepExpectedPoints)+" settings saved | "+duration(elapsed)+" elapsed | "+eta,dontSendNotification);
+                    String eta=deepAwaitingRestore?String("Verifying checkpoints"):remaining?(*remaining==0?String("Finalising"):String("~")+duration(*remaining)+" left"):String("Estimating time");
+                    status.setText(String(deepProgressState.points)+"/"+String(deepExpectedPoints)+" settings saved"+(deepReusedPoints>0?" ("+String(deepReusedPoints)+" reused)":String{})+" | "+duration(elapsed)+" elapsed | "+eta,dontSendNotification);
                     const auto totalTests=deepExpectedPoints*deepTestsPerPoint;
                     const auto partialUnits=deepProgressState.units-deepProgressState.points*(deepRawPerPoint+deepTestsPerPoint+1);
                     const auto testsDone=deepProgressState.points*deepTestsPerPoint+std::clamp(partialUnits-deepRawPerPoint,0,deepTestsPerPoint);
@@ -2591,6 +2627,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(auto* self=safe.getComponent()){
                     self->diagnosticResult(label,r);auto cancelled=self->cancelRequested||r.code==130;auto reason=self->cancelReason;
                     self->busy=false;self->cancelRequested=false;self->softCancelAt=0;self->workerCancel=File{};
+                    auto stoppedDeep=self->deepWorkerDeadlineMinutes>0?self->deepProgressFolder:File{};
                     if(self->deepWorkerDeadlineMinutes>0){self->stopTimer();self->showDeepProgress(false);self->deepProgressFolder=File{};}
                     self->deepWorkerDeadlineMinutes=0;self->deepElapsedSeconds=-1;
                     if(self->offlineImdDir!=File{}){self->finishOfflineImd(std::move(r),cancelled,reason);self->restoreLostForeground(wasForeground);return;}
@@ -2600,8 +2637,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     if(cancelled&&!self->busy){
                         bool partial=self->analysis.getSelectedId()==9&&self->valid&&self->measurementMeta.contains("imd_completion")&&self->measurementMeta.at("imd_completion")=="partial";
                         if(!partial)self->clearResult();
-                        self->status.setText((reason.isEmpty()?String("Cancelled"):reason)+(partial?" - completed sweep points retained":" - worker stopped; controls restored"),dontSendNotification);
+                        self->status.setText((reason.isEmpty()?String("Cancelled"):reason)+(stoppedDeep!=File{}?" - completed settings retained; use Resume":partial?" - completed sweep points retained":" - worker stopped; controls restored"),dontSendNotification);
                     }
+                    if(cancelled&&stoppedDeep.isDirectory()&&!self->workflowTest)stoppedDeep.revealToUser();
                     self->diagnostic("STATUS",self->status.getText());self->setBusy(self->busy);if(!self->busy)self->restoreLostForeground(wasForeground);
                 }
             });
@@ -2674,7 +2712,7 @@ public:
         setLookAndFeel(&theme);
         addChildComponent(deepProgressBar);addChildComponent(deepProgressLabel);
         deepProgressLabel.setColour(Label::textColourId,ink);
-        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&hardwareNullReset,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&deepButton,&replicaButton,&cancelWork})addAndMakeVisible(c);
+        for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&hardwareNullReset,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&deepButton,&resumeButton,&replicaButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
         title.setText("OpenPluginAnalyzer",dontSendNotification);title.setFont(22.0f);title.setColour(Label::textColourId,ink);
@@ -2724,7 +2762,7 @@ public:
         stageChoice.setTextWhenNothingSelected("No stages");chainSummary.setColour(Label::textColourId,muted);
         chainChoice.onChange=[this]{invalidateChainResult();refreshChain();setBusy(busy);};stageChoice.onChange=[this]{refreshChain();};
         cancelWork.onClick=[this]{cancelMeasurement();};cancelWork.setEnabled(false);cancelWork.setTooltip("Stops the isolated worker. Unsaved editor changes may be lost.");
-        deepButton.setTooltip("Capture raw input/output WAVs for a saved state or a two-control grid; configure levels and stimuli. Close editors first.");deepButton.onClick=[this]{if(hardwareMode())startHardwareDeep();else startDeepCapture();};replicaButton.onClick=[this]{startReplicaValidation();};replicaButton.setTooltip("Replay a completed Deep Capture input into the selected replica plugin, using the saved sample rate and block size.");
+        deepButton.setTooltip("Capture raw input/output WAVs for a saved state or a two-control grid; configure levels and stimuli. Close editors first.");deepButton.onClick=[this]{if(hardwareMode())startHardwareDeep();else startDeepCapture();};resumeButton.onClick=[this]{startDeepResume();};resumeButton.setTooltip("Resume an incomplete capture into a new sibling folder. Select the original resume-request.txt.");replicaButton.onClick=[this]{startReplicaValidation();};replicaButton.setTooltip("Replay a completed Deep Capture input into the selected replica plugin, using the saved sample rate and block size.");
         validationButton.setTooltip("Run mathematical reference checks. Close any plugin editor before running.");
         validationButton.onClick=[this]{
             if(busy)return;
@@ -3282,7 +3320,7 @@ public:
         auto* c=e.eventComponent;
         uiTrace("COMPONENT DOWN",uiComponentTag(c));
         // Log analyzer controls, never text contents or clicks in other applications.
-        for(auto* target:{&discover,&browse,&advanced,&chainsButton,&hardwareButton,&validationButton,&deepButton,&replicaButton,&measure,&cancelWork,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&exportCsv,&editPlugin,&closeEditor,&openLogs}){
+        for(auto* target:{&discover,&browse,&advanced,&chainsButton,&hardwareButton,&validationButton,&deepButton,&resumeButton,&replicaButton,&measure,&cancelWork,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&exportCsv,&editPlugin,&closeEditor,&openLogs}){
             if(c==target||(c&&target->isParentOf(c))){uiTrace("CLICK",target->getButtonText());return;}
         }
         if(c==&list||(c&&list.isParentOf(c)))uiTrace("CLICK","Plugin library");
@@ -3326,7 +3364,7 @@ public:
         heading.setBounds(left.removeFromTop(24));
         auto buttons=left.removeFromTop(32);discover.setBounds(buttons.removeFromLeft(buttons.getWidth()/2).reduced(2));browse.setBounds(buttons.reduced(2));
         search.setBounds(left.removeFromTop(32).reduced(2));
-        auto captureRow=left.removeFromTop(30);chainsButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/3).reduced(2));deepButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/2).reduced(2));replicaButton.setBounds(captureRow.reduced(2));auto labs=left.removeFromTop(30);hardwareButton.setBounds(labs.removeFromLeft(labs.getWidth()/2).reduced(2));validationButton.setBounds(labs.reduced(2));hardwareTarget.setBounds(left.removeFromTop(28).reduced(2));
+        auto captureRow=left.removeFromTop(30);chainsButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/3).reduced(2));deepButton.setBounds(captureRow.removeFromLeft(captureRow.getWidth()/2).reduced(2));replicaButton.setBounds(captureRow.reduced(2));auto labs=left.removeFromTop(30);hardwareButton.setBounds(labs.removeFromLeft(labs.getWidth()/2).reduced(2));validationButton.setBounds(labs.reduced(2));auto targetRow=left.removeFromTop(28);resumeButton.setBounds(targetRow.removeFromRight(78).reduced(2));hardwareTarget.setBounds(targetRow.reduced(2));
         if(chainsOpen){
             chainSummary.setBounds(left.removeFromTop(22).reduced(2));
             auto select=left.removeFromTop(30);chainChoice.setBounds(select.removeFromLeft(95).reduced(2));addStage.setBounds(select.reduced(2));
