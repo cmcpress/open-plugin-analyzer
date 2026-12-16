@@ -46,7 +46,7 @@ int main(){try{
     // Regression for the reported five-position stereo Focus capture and the
     // rejected 5 x 5 full grid. The UI uses this same worker parser.
     auto oneAxis=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","1","0,0.3,0.5,0.7,1","--levels","-18","--training","sweep,multitone","--seconds","2","--analysis","full"});
-    if(oneAxis.pointCount()!=5||oneAxis.levels.size()!=1||oneAxis.training.size()+1!=3||oneAxis.analysis!="full"||opa::deepTimeoutMinutes(oneAxis)!=30)return 31;
+    if(oneAxis.pointCount()!=5||oneAxis.levels.size()!=1||oneAxis.training.size()+1!=3||oneAxis.analysis!="full"||opa::deepTimeoutMinutes(oneAxis)!=45)return 31;
     std::vector<std::string> focusGrid={"48000","512","65536","-18","1000","dataset","1","0,0.3,0.5,0.7,1","--axis","2","0,0.3,0.5,0.7,1","--levels","-18","--analysis","full"};
     bool rejectedWithCount=false;
     try{opa::parseDeepOptions(focusGrid);}catch(const std::invalid_argument& e){
@@ -55,11 +55,17 @@ int main(){try{
     }
     if(!rejectedWithCount)return 32;
     focusGrid.back()="core";auto coreGrid=opa::parseDeepOptions(focusGrid);
-    if(coreGrid.pointCount()!=25||coreGrid.levels.size()!=1||coreGrid.analysis!="core"||opa::deepTimeoutMinutes(coreGrid)!=55)return 33;
+    if(coreGrid.pointCount()!=25||coreGrid.levels.size()!=1||coreGrid.analysis!="core"||opa::deepTimeoutMinutes(coreGrid)!=75)return 33;
     // Largest allowed analyzed grids must remain inside the supervisor's 75-minute cap.
     auto maxFull=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","1","0,0.25,0.5,0.75","--levels","-18,-12","--analysis","full"});
     auto maxCore=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","1","0,0.25,0.5,0.75","--axis","2","0,0.25,0.5,0.75","--levels","-18,-12","--analysis","core"});
-    if(opa::deepTimeoutMinutes(maxFull)!=45||opa::deepTimeoutMinutes(maxCore)!=69)return 34;
+    if(opa::deepTimeoutMinutes(maxFull)!=69||opa::deepTimeoutMinutes(maxCore)!=75)return 34;
+    // 5x2 Core on slower plugin previously hit 25 min after 9/10 settings.
+    auto toast=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","0","0,0.25,0.5,0.75,1","--axis","4","0,1","--analysis","core"});
+    if(toast.pointCount()!=10||opa::deepTimeoutMinutes(toast)!=45||opa::deepTimeoutMinutes(toast,60)!=60||opa::deepTimeoutMinutes(toast,75)!=75||
+       opa::deepTimeoutMinutes(toast,30)!=45||opa::deepTimeoutMinutes(o,75)!=75||opa::deepTimeoutMinutes(maxFull,45)!=69)return 37;
+    bool badTimeout=false;try{opa::deepTimeoutMinutes(toast,76);}catch(const std::invalid_argument&){badTimeout=true;}
+    if(!badTimeout)return 38;
     auto replay=opa::replayDeepInput(g,s,r.input);
     if(replay.samples!=r.output.samples||replay.right!=r.output.right)return 14;
     auto metrics=opa::deepError(r.output.samples,replay.samples);

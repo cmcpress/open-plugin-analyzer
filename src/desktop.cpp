@@ -1553,6 +1553,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         String id,values;
         StringArray options;
         opa::DeepOptions parsed;
+        int timeoutMinutes=9;
     };
     DeepDialogPlan readDeepDialogPlan(AlertWindow& dialog,const StringArray& ids)const{
         DeepDialogPlan result;
@@ -1574,6 +1575,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         args.add("OPA-preview");args.add(result.id);args.add(result.values);args.addArray(result.options);
         std::vector<std::string> raw;for(auto& a:args)raw.push_back(a.toStdString());
         result.parsed=opa::parseDeepOptions(raw);
+        const auto timeout=dialog.getComboBoxComponent("workerAllowance")->getSelectedId();
+        result.timeoutMinutes=opa::deepTimeoutMinutes(result.parsed,timeout==1?0:timeout);
         return result;
     }
     void startDeepCapture(){
@@ -1601,6 +1604,11 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             dialog->addTextEditor("seconds","2","Active duration (0.25-10 s)");
             dialog->addComboBox("analysis",StringArray{"Raw audio only","Core measurement suite (8 tests)","Comprehensive suite (24 tests)"},"Analysis profile");
             dialog->getComboBoxComponent("analysis")->setSelectedItemIndex(1,dontSendNotification);
+            dialog->addComboBox("workerAllowance",StringArray{},"Worker time allowance");
+            auto* allowance=dialog->getComboBoxComponent("workerAllowance");
+            allowance->addItem("Automatic",1);allowance->addItem("At least 45 minutes",45);
+            allowance->addItem("At least 60 minutes",60);allowance->addItem("At least 75 minutes",75);
+            allowance->setSelectedId(1,dontSendNotification);
             auto summary=std::make_shared<Label>();
             summary->setSize(500,72);
             summary->setFont(Font(FontOptions(13.0f)));
@@ -1621,7 +1629,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     summary->setText(String(static_cast<int>(o.pointCount()))+" settings x "+String(static_cast<int>(o.levels.size()))+
                         " levels = "+String(static_cast<int>(settingLevels))+" setting/level combinations\n"+
                         String(static_cast<int>(pairs))+" audio pairs (including validation) | "+String(static_cast<int>(tests))+
-                        " planned analyses\nWorker time limit: "+String(opa::deepTimeoutMinutes(o))+" min (not an estimate)",dontSendNotification);
+                        " planned analyses\nWorker time limit: "+String(plan.timeoutMinutes)+" min (not an estimate)",dontSendNotification);
                     dialog->getButton("Choose folder")->setEnabled(true);
                 }catch(const std::exception& e){
                     summary->setColour(Label::textColourId,Colour(0xffffa88b));
@@ -1629,7 +1637,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     dialog->getButton("Choose folder")->setEnabled(false);
                 }
             };
-            for(auto name:{"parameter","parameter2","analysis"})dialog->getComboBoxComponent(name)->onChange=refreshPlan;
+            for(auto name:{"parameter","parameter2","analysis","workerAllowance"})dialog->getComboBoxComponent(name)->onChange=refreshPlan;
             for(auto name:{"values","values2","levels","training","seconds"})dialog->getTextEditor(name)->onTextChange=refreshPlan;
             refreshPlan();
             uiTrace("DEEP DIALOG","opening configuration");
@@ -1641,7 +1649,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 try{request=self->readDeepDialogPlan(*dialog,ids);}
                 catch(const std::exception& e){self->status.setText("Deep Capture plan: "+String::fromUTF8(e.what()),dontSendNotification);return;}
                 auto id=request.id,values=request.values;auto plan=request.options;
-                const auto timeoutMinutes=opa::deepTimeoutMinutes(request.parsed),expectedPoints=static_cast<int>(request.parsed.pointCount());
+                const auto timeoutMinutes=request.timeoutMinutes,expectedPoints=static_cast<int>(request.parsed.pointCount());
                 StringArray command{self->clap()?"--deep-clap":"--deep-vst3",self->currentPath,String(self->types.getSelectedId()-1)};
                 command.addArray(self->settings());auto worker=self->tool();StringArray state;self->appendPluginSettings(state);
                 self->chooseDeepDatasetFolder("Choose parent folder for new dataset",[safe,key,command,worker,state,id,values,plan,timeoutMinutes,expectedPoints](File parent)mutable{
@@ -2918,6 +2926,8 @@ public:
                 dialog->getComboBoxComponent("analysis")->setSelectedItemIndex(0,dontSendNotification);
                 dialog->getTextEditor("seconds")->setText("0.25",false);
                 dialog->getTextEditor("training")->setText("sweep",false);
+                dialog->getComboBoxComponent("workerAllowance")->setSelectedId(75,dontSendNotification);
+                dialog->getComboBoxComponent("workerAllowance")->onChange();
                 dialog->getComboBoxComponent("analysis")->onChange();
                 if(!dialog->getButton("Choose folder")->isEnabled())return 1;
                 testPhase=testPhase==18?19:22;dialog->exitModalState(1);return -1;

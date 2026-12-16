@@ -33,9 +33,13 @@ struct DeepOptions{
 };
 // Desktop wall-clock budget for a validated capture plan, not an ETA.
 // Analysis cost scales with setting/level combinations, not raw signal count.
-inline int deepTimeoutMinutes(const DeepOptions& o){
+inline int deepTimeoutMinutes(const DeepOptions& o,int minimumMinutes=0){
+    // Keep the explicit supervisor ceiling, allow the user to extend a
+    // conservative workload-based allowance, never shorten it.
+    if(minimumMinutes<0||minimumMinutes>75)throw std::invalid_argument("Deep Capture time allowance must be 0 to 75 minutes");
     const auto combinations=static_cast<int>(o.pointCount()*o.levels.size());
-    return std::max(9,5+(o.analysis=="full"?5:o.analysis=="core"?2:0)*combinations);
+    const auto automatic=std::clamp(5+(o.analysis=="full"?8:o.analysis=="core"?4:0)*combinations,9,75);
+    return std::max(automatic,minimumMinutes);
 }
 inline double deepNumber(const std::string& t){
     std::size_t used=0;auto v=std::stod(t,&used);
