@@ -4,7 +4,59 @@
 #include "opa/hardware_deep.hpp"
 #include "opa/hardware_null.hpp"
 #include <iostream>
+// A deterministic nonlinear reference, including harmonics above order ten.
+class SharedToneFixture final:public opa::Processor{
+public:
+    void prepare(opa::ProcessSpec)override{}
+    void reset()override{}
+    std::size_t latency()const override{return 0;}
+    void process(std::span<double> b)override{for(auto& x:b)x=std::tanh(8*x);}
+};
+static void testSharedTone(){
+    using namespace opa;
+    auto root=deepfs::current_path()/"deep-shared-tone-fixture";
+    deepfs::remove_all(root);deepfs::create_directory(root);
+    SharedToneFixture p;ProbeSettings base;base.fftSize=16384;base.frequency=500;
+    auto jobs=deepSelectedAnalysisPlan(base,-3,{"harmonic","aliasing"});
+    if(!deepShareTone(jobs))throw std::runtime_error("Expected matching tone pair");
+    auto mismatch=jobs;mismatch[1].settings.peak*=.5;
+    if(deepShareTone(mismatch)||deepShareTone({jobs[0]}))throw std::runtime_error("Unexpected shared tone");
+    std::uint64_t used=0;
+    DeepTiming independent,shared;
+    TimedDeepProcessor old(p,independent,48000),now(p,shared,48000);
+    auto before=DeepClock::now();
+    for(auto& j:jobs)if(exportDeepAnalysis(old,j,root/("old-"+j.id),used)!="complete")throw std::runtime_error("Independent export");
+    const auto oldSeconds=deepSeconds(before);
+    DeepSharedTone pair;
+    before=DeepClock::now();
+    for(auto& j:jobs)if(exportDeepAnalysis(now,j,root/("new-"+j.id),used,nullptr,{},&pair)!="complete")throw std::runtime_error("Shared export");
+    const auto newSeconds=deepSeconds(before);
+    if(!shared.blocks||independent.blocks!=2*shared.blocks||independent.samples!=2*shared.samples)throw std::runtime_error("Tone acquisition not halved");
+    for(auto& j:jobs){
+        if(deepCheckpointRead(root/("old-"+j.id)/"measurement.txt")!=deepCheckpointRead(root/("new-"+j.id)/"measurement.txt"))throw std::runtime_error("Shared tone changed measurement");
+        auto meta=deepCheckpointRead(root/("new-"+j.id)/"settings.csv");
+        if(meta.find("shared_coherent_tone")==std::string::npos||meta.find("\"acquisition_task\",\"harmonic\"")==std::string::npos)throw std::runtime_error("Missing acquisition provenance");
+    }
+    // Reverse order must produce the same records without another render.
+    DeepSharedTone reversed;DeepTiming rev;TimedDeepProcessor reverse(p,rev,48000);
+    for(auto it=jobs.rbegin();it!=jobs.rend();++it)
+        if(exportDeepAnalysis(reverse,*it,root/("rev-"+it->id),used,nullptr,{},&reversed)!="complete"||
+           deepCheckpointRead(root/("rev-"+it->id)/"measurement.txt")!=deepCheckpointRead(root/("old-"+it->id)/"measurement.txt"))throw std::runtime_error("Reverse pair");
+    if(rev.samples!=shared.samples||reversed.acquisitionTask!="aliasing")throw std::runtime_error("Reverse acquisition");
+    std::cout<<"shared_tone_frames_before="<<independent.samples<<" after="<<shared.samples<<" blocks_before="<<independent.blocks<<" after="<<shared.blocks<<" export_wall_before="<<oldSeconds<<" after="<<newSeconds<<"\n";
+    // Full dataset scheduler: two settings, two levels, no cross-level/point reuse.
+    auto data=root/"capture";
+    auto plan=parseDeepOptions({"48000","512","16384","-18","500",deepUtf8(data),"0","0,1","--levels","-18,-6","--training","sine","--seconds","0.25","--tests","aliasing,harmonic"});
+    DeepDataset dataset(plan,"test","fixture",0,"Tone fixture","test","fixture");
+    for(int k=0;k<2;++k){auto point=dataset.beginPoint();dataset.capturePoint(p,point,{double(k)},"");}
+    dataset.finish();
+    auto rows=deepCheckpointRead(data/"timings.csv");
+    auto count=[&](const std::string& token){std::size_t n=0,pos=0;while((pos=rows.find(token,pos))!=std::string::npos){++n;pos+=token.size();}return n;};
+    if(count("shared-tone-acquired,aliasing")!=4||count("shared-tone-reused,aliasing")!=4||!deepfs::exists(data/"COMPLETE"))throw std::runtime_error("Shared tone scope");
+    deepfs::remove_all(root);
+}
 int main(){try{
+    testSharedTone();
     opa::ProcessSpec s{48000,127};opa::ReferenceGain g(.5);g.prepare(s);
     auto r=opa::captureDeepPair(g,s,.25,opa::NullSignal::pink);
     if(r.input.right.empty()||r.input.samples.size()!=r.output.samples.size()||r.preroll%127||r.active!=96000||r.output.latency)return 1;

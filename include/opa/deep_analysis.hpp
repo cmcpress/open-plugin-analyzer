@@ -12,6 +12,7 @@
 #include <locale>
 #include <sstream>
 #include <cstdint>
+#include <optional>
 namespace opa {
 struct DeepAnalysisTask{
     std::string id,marker;
@@ -142,9 +143,26 @@ inline void deepAnalysisWrite(const std::filesystem::path& file,const std::strin
 inline bool deepHasMarker(const std::string& text,const std::string& marker){
     std::istringstream in(text);std::string line;while(std::getline(in,line))if(line==marker+"=1")return true;return false;
 }
+// Pair only the two catalogue modes with the exact same acquisition arguments.
+inline bool deepShareTone(const std::vector<DeepAnalysisTask>& jobs){
+    auto h=std::find_if(jobs.begin(),jobs.end(),[](auto& j){return j.id=="harmonic";});
+    auto a=std::find_if(jobs.begin(),jobs.end(),[](auto& j){return j.id=="aliasing";});
+    if(h==jobs.end()||a==jobs.end())return false;
+    const auto& x=h->settings;const auto& y=a->settings;
+    return !h->linear&&!a->linear&&!x.aliasing&&y.aliasing&&
+        h->options+" aliasing"==a->options&&x.spec.sampleRate==y.spec.sampleRate&&
+        x.spec.blockSize==y.spec.blockSize&&x.fftSize==y.fftSize&&
+        x.frequency==y.frequency&&x.peak==y.peak;
+}
+// Lifetime is exactly one setting and selected input level. Shared results are
+// two views of one observation, not independent repeatability measurements.
+struct DeepSharedTone{
+    std::optional<AliasResult> result;
+    std::string acquisitionTask;
+};
 // Use the original measurement engine. Only expected domain unavailability
 // is skipped; unexpected processing or I/O failures abort the dataset.
-inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing=nullptr,const std::function<void(std::size_t,std::size_t)>& onCell={}){
+inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing=nullptr,const std::function<void(std::size_t,std::size_t)>& onCell={},DeepSharedTone* sharedTone=nullptr){
     if(job.stereoOnly&&!p.supportsStereo())return "not_applicable_mono";
     if(!std::filesystem::create_directory(dir))throw std::runtime_error("Cannot create analysis folder");
     std::ostringstream out;out.imbue(std::locale::classic());
@@ -152,7 +170,15 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
     try{
         // Preserve exact float32 impulse chunks and spectrogram cells in the
         // source record, in addition to decoded CSV exports.
-        if(job.id=="static-compression"){
+        if(sharedTone&&(job.id=="harmonic"||job.id=="aliasing")){
+            auto& s=job.settings;
+            if(!sharedTone->result){
+                sharedTone->result=measureAliasing(p,s.spec,s.frequency,s.peak,s.fftSize);
+                sharedTone->acquisitionTask=job.id;
+            }
+            auto& r=*sharedTone->result;
+            emitToneRecord(r.measured,s.aliasing?&r:nullptr,out);
+        }else if(job.id=="static-compression"){
             auto& s=job.settings;emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency,job.staticObservation,onCell),out);
         }else if(job.id=="dynamics-step"){
             auto& s=job.settings;emitDynamicCapture(measureDynamicCapture(p,s.spec,s.frequency,s.lowDb,s.highDb,s.settle,s.hold,s.release,s.dynamicsChannel,false,job.dynamicsTolerance),out);
@@ -192,6 +218,10 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
     if(!deepHasMarker(raw,job.marker))throw std::runtime_error("Incomplete analysis: "+job.id);
     deepAnalysisWrite(dir/"measurement.txt",raw,used);
     std::map<std::string,std::string> metadata{{"analysis_id",job.id},{"arguments",job.options},{"linear",job.linear?"1":"0"},{"requested_sample_rate",deepDecimal(job.settings.spec.sampleRate)},{"requested_block_size",std::to_string(job.settings.spec.blockSize)},{"requested_fft_size",std::to_string(job.settings.fftSize)},{"requested_input_peak_dbfs",deepDecimal(20*std::log10(job.settings.peak))},{"measurement_scope",job.settingScoped?"setting_fixed_range":"selected_input_level"},{"frequency_sampling",job.adaptiveFrequency?"adaptive":"fixed"}};
+    if(sharedTone&&(job.id=="harmonic"||job.id=="aliasing")){
+        metadata["acquisition_policy"]="shared_coherent_tone";
+        metadata["acquisition_task"]=sharedTone->acquisitionTask;
+    }
     for(auto& table:measurementTables(raw,metadata))deepAnalysisWrite(dir/(table.id+".csv"),table.csv,used);
     if(job.settings.spectrogram){
         auto spec=parseSpectrogram(raw);std::ostringstream csv;writeSpectrogramCsv(spec,csv);

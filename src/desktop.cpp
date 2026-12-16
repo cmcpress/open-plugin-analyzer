@@ -1697,9 +1697,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto add=[&](String title,String csv){lists.add(csv);presets.addItem(title,lists.size());};
             add("Raw audio only","-");
             add("EQ","linear,stereo,level-sweep");
-            add("Dynamics","linear,harmonic,stereo,dynamics-step,static-compression,dynamics-ramp,scope");
-            add("Saturation / distortion","linear,harmonic,stereo,imd,hammerstein,level-sweep,frequency-sweep,aliasing");
-            add("Hybrid behavioural","linear,harmonic,stereo,imd,hammerstein,dynamics-step,level-sweep,static-compression,dynamics-ramp,noise-silent");
+            add("Dynamics","linear,harmonic,stereo,dynamics-step,static-compression");
+            add("Saturation / distortion","linear,harmonic,stereo,imd,level-sweep,frequency-sweep,aliasing");
+            add("Hybrid behavioural","linear,harmonic,stereo,imd,dynamics-step,level-sweep,static-compression,aliasing");
             add("Reverb","linear,stereo,reverb,reverb-stereo");
             add("Comprehensive diagnostics",ids.joinIntoString(","));
             if(directory.isDirectory())for(auto& file:directory.findChildFiles(File::findFiles,false,"*.opa-tests")){

@@ -276,6 +276,23 @@ public:
         return out.str();
     }
 };
+// A single coherent acquisition can supply either report; preserve the normal 10-order view.
+inline void emitToneRecord(const HarmonicResult& r,const AliasResult* alias,std::ostream& out){
+    out<<std::fixed<<std::setprecision(8);
+    out<<"frequency_hz="<<r.tone.frequencyHz<<"\ngain_db="<<r.tone.gainDb
+             <<"\nthd_ratio="<<r.tone.thdRatio<<"\nthdn_ratio="<<r.thdnRatio
+             <<"\nresidual_ratio="<<r.residualRatio<<"\ndc="<<r.dc
+             <<"\nlatency_samples="<<r.tone.latencySamples<<"\ntone_version=1\n";
+    for(auto& h:r.harmonics)if(alias||h.order<=10)out<<"harmonic="<<h.order<<','<<h.hz<<','<<h.dbfs<<','<<h.dbc<<'\n';
+    for(auto& q:r.spectrum)out<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
+    for(auto& q:r.waveform)out<<"wave="<<q.milliseconds<<','<<q.input<<','<<q.output<<'\n';
+    if(alias){
+        out<<"alias_version=1\nalias_ratio="<<alias->candidateRatio<<"\nalias_ambiguous="<<alias->ambiguousCount<<'\n';
+        for(auto& q:alias->candidates)out<<"alias="<<q.order<<','<<q.originalHz<<','<<q.foldedHz<<','<<q.dbc<<'\n';
+        out<<"alias_end=1\n";
+    }
+    out<<"tone_end=1\n";
+}
 inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std::ostream& out=std::cout,const MeasurementRunner* runner=nullptr,int maxDb=0) {
     out<<std::fixed<<std::setprecision(8);
     if(s.reverb){
@@ -376,19 +393,7 @@ inline void emitMeasurement(Processor& p,bool linear,const ProbeSettings& s,std:
         AliasResult alias;
         if(s.aliasing)alias=measureAliasing(p,s.spec,s.frequency,s.peak,s.fftSize);
         auto r=s.aliasing?std::move(alias.measured):measureHarmonics(p,s.spec,s.frequency,s.peak,s.fftSize);
-        out<<"frequency_hz="<<r.tone.frequencyHz<<"\ngain_db="<<r.tone.gainDb
-                 <<"\nthd_ratio="<<r.tone.thdRatio<<"\nthdn_ratio="<<r.thdnRatio
-                 <<"\nresidual_ratio="<<r.residualRatio<<"\ndc="<<r.dc
-                 <<"\nlatency_samples="<<r.tone.latencySamples<<"\ntone_version=1\n";
-        for(auto& h:r.harmonics)out<<"harmonic="<<h.order<<','<<h.hz<<','<<h.dbfs<<','<<h.dbc<<'\n';
-        for(auto& q:r.spectrum)out<<"spectrum="<<q.hz<<','<<q.dbfs<<'\n';
-        for(auto& q:r.waveform)out<<"wave="<<q.milliseconds<<','<<q.input<<','<<q.output<<'\n';
-        if(s.aliasing){
-            out<<"alias_version=1\nalias_ratio="<<alias.candidateRatio<<"\nalias_ambiguous="<<alias.ambiguousCount<<'\n';
-            for(auto& q:alias.candidates)out<<"alias="<<q.order<<','<<q.originalHz<<','<<q.foldedHz<<','<<q.dbc<<'\n';
-            out<<"alias_end=1\n";
-        }
-        out<<"tone_end=1\n";
+        emitToneRecord(r,s.aliasing?&alias:nullptr,out);
         return;
     }
     auto r=s.broadband?measureBroadbandResponse(p,s.spec,s.peak):s.steady?measureSteadyResponse(p,s.spec,s.peak):measureResponse(p,s.spec,s.peak,s.fftSize);

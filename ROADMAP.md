@@ -4,6 +4,21 @@
 
 Goal: open-source plugin and hardware analysis, behavioural capture and validation of independently developed replicas. Measurements must be mathematically validated and reproducible. Replica development, DSP code generation, neural training and VST creation are outside OPA's scope.
 
+## Authoritative objectives (owner, 2026-12-16)
+
+1. Full PluginDoctor functional analysis parity, with OPA's own interface and implementation.
+2. Capture plugin effect behaviour for independent recreation.
+3. Capture hardware effect behaviour for recreation in software.
+4. Analyse plugins, including DSP implementation diagnostics when useful.
+5. Automate effect characterisation through Deep Capture.
+6. Verify behaviour through null tests and complementary measurements.
+
+Standalone diagnostic analysis is not restricted to replication essentials. Deep Capture runs selectable, processor-relevant tests, consolidating redundant acquisitions without dropping distinct behavioural information. The effect, not the proprietary implementation, is the target; OPA is not a model-training or plugin-generation tool. Prioritise accuracy and offline performance, then coverage/presets, hardware and verification; defer further inspector expansion until these priorities are addressed.
+
+### Current consolidation work
+- v0.1.69: shared coherent acquisition for matching harmonic and alias reports; no standalone test removed; leaner built-in Dynamics, Saturation and Hybrid checklists. Next: benchmark real commercial-plugin timings, audit identical grid-cell acquisitions across sweep/map engines (different preparation/reset policies must be respected), then improve level-dependent and dynamic coverage. Preserve exhaustive opt-in diagnostics and user presets.
+- Audit actual PluginDoctor parity and hardware/verification coverage separately. No claim that parity or all effect recreation is complete.
+
 ## Phase 1 — Measurement confidence
 - [x] Auto refresh opt-in (0.1.26).
 - [x] Mathematical Validation Lab (0.1.27, PR #33).
