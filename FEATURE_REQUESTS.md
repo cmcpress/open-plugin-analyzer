@@ -17,14 +17,14 @@ This is a living backlog for OpenPluginAnalyzer (OPA), separate from ROADMAP.md 
 | ID | Feature | Priority | Status |
 |---|---|---|---|
 | FR-001 | Effective compression ratio versus input level | P1 | Accepted |
-| FR-002 | Configurable and adaptive dynamics observation | P1 | Proposed |
-| FR-003 | Deep Capture dataset inspector and comparison | P1 | Proposed |
-| FR-004 | Repeatability, uncertainty and measurement validity | P1 | Proposed |
-| FR-005 | Dedicated dynamic excitation and memory measurements | P1 | Proposed |
-| FR-006 | Sample-rate-aware extended measurement bandwidth | P2 | Proposed |
-| FR-007 | Stereo dynamics and sidechain testing | P2 | Proposed |
-| FR-008 | Capture presets, preflight and recoverable capture plans | P2 | Proposed |
-| FR-009 | Advanced hardware capture and calibrated matching | P3 | Proposed |
+| FR-002 | Configurable and adaptive dynamics observation | P1 | Accepted |
+| FR-003 | Deep Capture dataset inspector and comparison | P1 | Accepted |
+| FR-004 | Repeatability, uncertainty and measurement validity | P1 | Accepted |
+| FR-005 | Dedicated dynamic excitation and memory measurements | P1 | Accepted |
+| FR-006 | Sample-rate-aware extended measurement bandwidth | P2 | Accepted |
+| FR-007 | Stereo dynamics and sidechain testing | P2 | Accepted |
+| FR-008 | Capture presets, preflight and recoverable capture plans | P2 | Accepted |
+| FR-009 | Advanced hardware capture and calibrated matching | P3 | Accepted |
 
 ## FR-001 — Effective compression ratio versus input level
 
@@ -83,4 +83,6 @@ This is a living backlog for OpenPluginAnalyzer (OPA), separate from ROADMAP.md 
 
 ## Decision log
 
-- 2026-12-16: FR-001 accepted by project owner; all other entries are proposals, not commitments. Keep 0.1.59 as the verified compression-capture baseline; no version bump for this backlog.
+- 2026-12-16: FR-001 accepted by project owner; FR-002 through FR-009 initially proposed. Keep 0.1.59 as the verified compression-capture baseline; no version bump for this backlog.
+
+- 2026-12-16: Project owner explicitly accepted all proposals FR-002 through FR-009. All nine feature requests are now accepted and awaiting implementation; priorities remain recommendations, not release commitments. No application version change.
