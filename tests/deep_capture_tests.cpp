@@ -3,6 +3,7 @@
 #include "opa/deep_validation.hpp"
 #include "opa/hardware_deep.hpp"
 #include "opa/hardware_null.hpp"
+#include <iostream>
 int main(){try{
     opa::ProcessSpec s{48000,127};opa::ReferenceGain g(.5);g.prepare(s);
     auto r=opa::captureDeepPair(g,s,.25,opa::NullSignal::pink);
@@ -34,6 +35,7 @@ int main(){try{
     opa::deepfs::remove_all(staticRoot);std::uint64_t used=0;
     if(rampJob==full.end()||opa::exportDeepAnalysis(g,*rampJob,staticRoot,used)!="complete")return 35;
     std::ifstream recordFile(staticRoot/"measurement.txt");std::string record((std::istreambuf_iterator<char>(recordFile)),{});
+    recordFile.close(); // Windows does not allow deleting an open file.
     if(!opa::deepHasMarker(record,"static_compressor_end")||!opa::deepHasMarker(record,"static_compressor_all_settled")||
        record.find("static_compressor_fit_valid=0")==std::string::npos||record.find("compressor_fit_source=transient_ramp_not_static")==std::string::npos||
        !opa::deepfs::exists(staticRoot/"static_compressor_point.csv")||!opa::deepHasMarker(record,"dynamic_capture_end"))return 36;
@@ -92,5 +94,5 @@ int main(){try{
     for(auto* ch:{&residual.samples,&residual.right})for(auto sample:*ch)if(sample!=0)return 20;
     opa::deepfs::remove_all(root);
     return 0;
-}catch(...){return 6;}}
+}catch(const std::exception& e){std::cerr<<"Deep Capture regression exception: "<<e.what()<<'\n';return 6;}catch(...){return 6;}}
 
