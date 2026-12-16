@@ -4,6 +4,7 @@
 #include "opa/probe_measurement.hpp"
 #include "opa/measurement_csv.hpp"
 #include "opa/deep_analysis.hpp"
+#include "opa/deep_progress.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -31,6 +32,12 @@ struct DeepOptions{
     std::size_t pointCount()const{return values.size()*secondValues.size();}
     std::vector<std::pair<unsigned,double>> controls(std::size_t point)const;
 };
+inline int deepWorkUnits(const DeepOptions& o){
+    std::size_t units=1; // final COMPLETE marker
+    for(auto level:o.levels)units+=o.training.size()+1+deepAnalysisPlan(o.settings,level,o.analysis).size();
+    // One additional unit per setting for committing capture metadata.
+    return static_cast<int>(1+o.pointCount()*units);
+}
 // Desktop wall-clock budget for a validated capture plan, not an ETA.
 // Analysis cost scales with setting/level combinations, not raw signal count.
 inline int deepTimeoutMinutes(const DeepOptions& o,int minimumMinutes=0){
@@ -194,6 +201,8 @@ class DeepDataset{
     std::uint64_t audioBytes_=0,analysisBytes_=0;
     std::ostringstream analysisRows_;
     std::size_t analysisCompleted_=0,analysisUnavailable_=0;
+    int workUnits_=0;
+    void progress(const std::string& phase){deepReportProgress(o_.folder,{static_cast<int>(points_),workUnits_,phase});}
 public:
     DeepDataset(const DeepOptions& o,const std::string& format,const std::string& path,unsigned index,const std::string& name,const std::string& version,const std::string& identifier):o_(o){
         if(!deepfs::create_directory(o.folder))throw std::runtime_error("Dataset directory already exists or cannot be created");
@@ -226,8 +235,10 @@ public:
         deepWrite(o.folder/"captures.csv",rows_.str());
         analysisRows_<<"point,level_index,input_dbfs,analysis_id,status,relative_directory,arguments\n";
         deepWrite(o.folder/"analyses.csv",analysisRows_.str());
+        progress("Preparing setting");
     }
     deepfs::path beginPoint(){
+        progress("Preparing setting");
         auto dir=o_.folder/("point-"+std::to_string(points_+1));
         if(!deepfs::create_directory(dir))throw std::runtime_error("Cannot create capture point");return dir;
     }
@@ -236,6 +247,7 @@ public:
         if(actual.size()!=o_.controls(points_).size())throw std::runtime_error("Missing parameter readback");
         auto signals=o_.training;signals.push_back("pink");
         for(std::size_t level=0;level<o_.levels.size();++level)for(auto& name:signals){
+            progress("Recording "+name+" (level "+std::to_string(level+1)+")");
             if(verify)verify();
             auto peak=std::pow(10.,o_.levels[level]/20.);
             auto pair=captureDeepPair(p,o_.settings.spec,peak,deepSignal(name),o_.seconds,o_.settings.frequency);
@@ -255,6 +267,7 @@ public:
                  <<(state.empty()?"":prefix+state)<<','<<prefix<<"parameters.csv,";
             if(actual.size()>1)rows_<<actual[1];
             rows_<<','<<o_.levels[level]<<','<<level+1<<'\n';
+            ++workUnits_;progress("Recorded "+name);
         }
         if(o_.analysis!="none"){
             auto root=dir/"analyses";
@@ -264,6 +277,7 @@ public:
                 auto sub=root/levelName;
                 if(!deepfs::create_directory(sub))throw std::runtime_error("Cannot create analysis level");
                 for(auto& job:deepAnalysisPlan(o_.settings,o_.levels[level],o_.analysis)){
+                    progress("Analysing "+job.id+" (level "+std::to_string(level+1)+")");
                     if(verify)verify();
                     auto status=exportDeepAnalysis(p,job,sub/job.id,analysisBytes_);
                     if(verify)verify();
@@ -271,14 +285,16 @@ public:
                     analysisRows_<<points_+1<<','<<level+1<<','<<deepDecimal(o_.levels[level])<<','<<job.id<<','<<status<<','
                         <<(status=="not_applicable_mono"?"":prefix+"analyses/"+levelName+"/"+job.id)<<','<<csvCell(job.options)<<'\n';
                     deepWrite(o_.folder/"analyses.csv",analysisRows_.str());
+                    ++workUnits_;progress("Finished "+job.id);
                 }
             }
         }
-        ++points_;deepWrite(o_.folder/"captures.csv",rows_.str());std::cout<<"deep_point="<<points_<<std::endl;
+        deepWrite(o_.folder/"captures.csv",rows_.str());++points_;++workUnits_;progress("Setting saved");std::cout<<"deep_point="<<points_<<std::endl;
     }
     void finish(){
         if(points_!=o_.pointCount())throw std::runtime_error("Incomplete dataset");
         deepWrite(o_.folder/"COMPLETE","OPA behavioural dataset schema 3\n");
+        ++workUnits_;progress("Complete");
         std::cout<<"deep_points="<<points_<<"\ndeep_analysis_completed="<<analysisCompleted_<<"\ndeep_analysis_unavailable="<<analysisUnavailable_<<"\ndeep_end=1\n";
     }
 };

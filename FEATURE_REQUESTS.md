@@ -86,3 +86,5 @@ This is a living backlog for OpenPluginAnalyzer (OPA), separate from ROADMAP.md 
 - 2026-12-16: FR-001 accepted by project owner; FR-002 through FR-009 initially proposed. Keep 0.1.59 as the verified compression-capture baseline; no version bump for this backlog.
 
 - 2026-12-16: Project owner explicitly accepted all proposals FR-002 through FR-009. All nine feature requests are now accepted and awaiting implementation; priorities remain recommendations, not release commitments. No application version change.
+
+- 2026-12-16: FR-008 partially implemented in candidate 0.1.61: software Deep Capture live progress, current phase, elapsed time and observed-pace ETA. Presets, integrity-checked resume and other FR-008 work remain pending; FR-001 is still pending. No release or merge.

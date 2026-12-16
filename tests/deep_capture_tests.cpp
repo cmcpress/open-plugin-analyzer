@@ -66,6 +66,29 @@ int main(){try{
        opa::deepTimeoutMinutes(toast,30)!=45||opa::deepTimeoutMinutes(o,75)!=75||opa::deepTimeoutMinutes(maxFull,45)!=69)return 37;
     bool badTimeout=false;try{opa::deepTimeoutMinutes(toast,76);}catch(const std::invalid_argument&){badTimeout=true;}
     if(!badTimeout)return 38;
+    // Progress uses actual completed work, survives partial status writes, and never marks a dataset complete.
+    auto progressRoot=opa::deepfs::current_path()/"deep-progress-test-fixture";
+    opa::deepfs::remove_all(progressRoot);
+    auto progressPlan=opa::parseDeepOptions({"48000","127","4096","-18","1000",opa::deepUtf8(progressRoot),"0","0,1","--training","sine","--seconds","0.25"});
+    if(opa::deepWorkUnits(progressPlan)!=7||opa::deepWorkUnits(toast)!=121)return 39;
+    opa::DeepDataset dataset(progressPlan,"test","fixture",0,"Gain","test","fixture");
+    auto snapshot=opa::deepReadProgress(progressRoot,2,7);
+    if(snapshot.points||snapshot.units||snapshot.phase!="Preparing setting")return 40;
+    for(int point=0;point<2;++point){
+        auto dir=dataset.beginPoint();
+        dataset.capturePoint(g,dir,{double(point)},"");
+        snapshot=opa::deepReadProgress(progressRoot,2,7,snapshot);
+        if(snapshot.points!=point+1||snapshot.units!=3*(point+1)||opa::deepfs::exists(progressRoot/"COMPLETE"))return 41;
+    }
+    dataset.finish();
+    snapshot=opa::deepReadProgress(progressRoot,2,7,snapshot);
+    if(snapshot.points!=2||snapshot.units!=7||snapshot.phase!="Complete"||!opa::deepfs::exists(progressRoot/"COMPLETE"))return 42;
+    {std::ofstream out(progressRoot/"progress.csv",std::ios::app);out<<"99,99,invalid\n2,7,truncated";}
+    snapshot=opa::deepReadProgress(progressRoot,2,7,snapshot);
+    if(snapshot.phase!="Complete")return 43;
+    if(opa::deepRemainingSeconds(10,0,60,0)||opa::deepRemainingSeconds(10,5,900,600)!=300||
+       opa::deepRemainingSeconds(10,9,1600,1200)||opa::deepRemainingSeconds(10,10,1200,1200)!=0)return 44;
+    opa::deepfs::remove_all(progressRoot);
     auto replay=opa::replayDeepInput(g,s,r.input);
     if(replay.samples!=r.output.samples||replay.right!=r.output.right)return 14;
     auto metrics=opa::deepError(r.output.samples,replay.samples);

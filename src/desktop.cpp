@@ -649,6 +649,15 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     String cancelReason;
     double closeRequestedAt=0,workerStartedAt=0;
     int deepWorkerDeadlineMinutes=0,deepElapsedSeconds=-1;
+    File deepProgressFolder;
+    int deepExpectedPoints=0,deepExpectedUnits=0,deepLastPointElapsed=0;
+    opa::DeepProgress deepProgressState;
+    double deepProgressFraction=0;
+    ProgressBar deepProgressBar{deepProgressFraction};
+    Label deepProgressLabel;
+    void showDeepProgress(bool show){
+        deepProgressBar.setVisible(show);deepProgressLabel.setVisible(show);resized();
+    }
     TextButton cancelWork{"Cancel"};
     bool busy=false;
     String currentPath;
@@ -1649,10 +1658,10 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 try{request=self->readDeepDialogPlan(*dialog,ids);}
                 catch(const std::exception& e){self->status.setText("Deep Capture plan: "+String::fromUTF8(e.what()),dontSendNotification);return;}
                 auto id=request.id,values=request.values;auto plan=request.options;
-                const auto timeoutMinutes=request.timeoutMinutes,expectedPoints=static_cast<int>(request.parsed.pointCount());
+                const auto timeoutMinutes=request.timeoutMinutes,expectedPoints=static_cast<int>(request.parsed.pointCount()),expectedUnits=opa::deepWorkUnits(request.parsed);
                 StringArray command{self->clap()?"--deep-clap":"--deep-vst3",self->currentPath,String(self->types.getSelectedId()-1)};
                 command.addArray(self->settings());auto worker=self->tool();StringArray state;self->appendPluginSettings(state);
-                self->chooseDeepDatasetFolder("Choose parent folder for new dataset",[safe,key,command,worker,state,id,values,plan,timeoutMinutes,expectedPoints](File parent)mutable{
+                self->chooseDeepDatasetFolder("Choose parent folder for new dataset",[safe,key,command,worker,state,id,values,plan,timeoutMinutes,expectedPoints,expectedUnits](File parent)mutable{
                     auto* view=safe.getComponent();if(!view||view->busy||view->pluginKey()!=key||view->hardwareMode()||view->sessionRunning||view->chainTarget()||!parent.isDirectory())return;
                     auto folder=parent.getNonexistentChildFile("OPA-deep-capture","",false);
                     command.add(folder.getFullPathName());command.add(id);command.add(values);command.addArray(plan);command.addArray(state);
@@ -1678,7 +1687,13 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                             if(ok&&!v->workflowTest)folder.revealToUser();
                         }
                     });
-                    if(view->busy){view->deepWorkerDeadlineMinutes=timeoutMinutes;view->startTimer(100);}
+                    if(view->busy){
+                        view->deepWorkerDeadlineMinutes=timeoutMinutes;
+                        view->deepProgressFolder=folder;view->deepExpectedPoints=expectedPoints;view->deepExpectedUnits=expectedUnits;
+                        view->deepProgressState={};view->deepLastPointElapsed=0;view->deepProgressFraction=0;
+                        view->deepProgressLabel.setText("Preparing worker - estimating time",dontSendNotification);
+                        view->showDeepProgress(true);view->startTimer(100);
+                    }
                 });
             }),true);
         });
@@ -1816,7 +1831,15 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 auto elapsed=std::max(0,static_cast<int>((Time::getMillisecondCounterHiRes()-workerStartedAt)/1000.));
                 if(elapsed!=deepElapsedSeconds){
                     deepElapsedSeconds=elapsed;
-                    status.setText("Deep Capture running - "+String(elapsed/60)+"m "+String(elapsed%60)+"s elapsed / "+String(deepWorkerDeadlineMinutes)+" min limit; Cancel to stop",dontSendNotification);
+                    auto snapshot=opa::deepReadProgress(std::filesystem::u8path(deepProgressFolder.getFullPathName().toStdString()),deepExpectedPoints,deepExpectedUnits,deepProgressState);
+                    if(snapshot.points>deepProgressState.points)deepLastPointElapsed=elapsed;
+                    deepProgressState=std::move(snapshot);
+                    deepProgressFraction=deepProgressState.units==deepExpectedUnits?1.0:std::min(0.99,double(deepProgressState.units)/std::max(1,deepExpectedUnits));
+                    auto remaining=opa::deepRemainingSeconds(deepExpectedPoints,deepProgressState.points,elapsed,deepLastPointElapsed);
+                    auto duration=[](int seconds){return String(seconds/60)+"m "+String(seconds%60)+"s";};
+                    String eta=remaining?(*remaining==0?String("Finalising"):String("~")+duration(*remaining)+" left"):String("Estimating time");
+                    status.setText(String(deepProgressState.points)+"/"+String(deepExpectedPoints)+" settings saved | "+duration(elapsed)+" elapsed | "+eta,dontSendNotification);
+                    deepProgressLabel.setText(String::fromUTF8(deepProgressState.phase.c_str())+" | "+String(deepWorkerDeadlineMinutes)+" min safety limit",dontSendNotification);
                 }
             }
             pollOfflineImd();return;
@@ -2448,7 +2471,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(auto* self=safe.getComponent()){
                     self->diagnosticResult(label,r);auto cancelled=self->cancelRequested||r.code==130;auto reason=self->cancelReason;
                     self->busy=false;self->cancelRequested=false;self->softCancelAt=0;self->workerCancel=File{};
-                    if(self->deepWorkerDeadlineMinutes>0)self->stopTimer();
+                    if(self->deepWorkerDeadlineMinutes>0){self->stopTimer();self->showDeepProgress(false);self->deepProgressFolder=File{};}
                     self->deepWorkerDeadlineMinutes=0;self->deepElapsedSeconds=-1;
                     if(self->offlineImdDir!=File{}){self->finishOfflineImd(std::move(r),cancelled,reason);self->restoreLostForeground(wasForeground);return;}
                     // Session callbacks must clean up their mailbox/state; other cancelled operations must not chain new work.
@@ -2529,6 +2552,8 @@ public:
         theme.setColour(TextEditor::backgroundColourId,panel);
         theme.setColour(TextEditor::textColourId,muted);
         setLookAndFeel(&theme);
+        addChildComponent(deepProgressBar);addChildComponent(deepProgressLabel);
+        deepProgressLabel.setColour(Label::textColourId,ink);
         for(auto* c:std::initializer_list<Component*>{&title,&sub,&heading,&status,&details,&discover,&browse,&reference,&measure,&inspect,&list,&types,&log,&analysis,&rate,&block,&fftSize,&level,&linearMethod,&phaseView,&sweepKind,&sweepMetric,&sweepDensity,&sweepBasis,&sweepFloor,&sweepStart,&sweepStop,&spectrogramCurve,&spectrogramDuration,&spectrogramFft,&spectrogramOverlap,&spectrogramChannel,&spectrogramAxis,&spectrogramTop,&spectrogramPng,&spectrogramReset,&spectrogramPlot,&distortionMapPlot,&mapDensity,&mapLow,&mapHigh,&mapStep,&stereoPath,&stereoMethod,&stereoFirst,&stereoSecond,&stereoOpacity,&stereoOpacityLabel,&hold,&clearHold,&zoom,&plot,&tonePlot,&toneFrequency,&toneView,&scopeShape,&scopeCycles,&scopeChannel,&scopeDelay,&scopeInput,&scopeOutput,&scopeReset,&scopePlot,&dynamicsView,&stepHigh,&stepDuration,&dynamicsRun,&dynamicView,&dynamicLow,&dynamicHigh,&dynamicSettle,&dynamicUp,&dynamicDown,&dynamicChannel,&dynamicPlot,&noiseMode,&noiseAverages,&noiseChannel,&noiseSettle,&noiseView,&noiseFloor,&noiseFft,&noisePlot,&reverbDuration,&reverbSettle,&reverbChannel,&reverbView,&reverbBand,&reverbFloor,&reverbRaw,&reverbZoom,&reverbExcitation,&reverbPath,&reverbWav,&irNormalize,&irTrim,&irLatency,&reverbPlot,&editPlugin,&resetSettings,&paramChoice,&paramValue,&applyParam,&closeEditor,&autoRefresh,&genericParams,&exportCsv,&savePreset,&loadPreset,&driveMeters,&sourceLabel,&search,&linearTab,&harmonicTab,&scopeTab,&dynamicsTab,&aliasTab,&sweepTab,&hammerTab,&perfTab,&nullTab,&imdTab,&stereoTab,&noiseTab,&reverbTab,&advanced,&openLogs,&chainsButton,&chainChoice,&stageChoice,&chainSummary,&addStage,&bypassStage,&removeStage,&compareChains,&editStage,&moveStageUp,&moveStageDown,&saveChains,&loadChains,&liveChainButton,&nullSignal,&nullDuration,&nullChannels,&nullBasis,&nullAlign,&nullMatch,&nullRepeat,&nullImport,&nullExport,&hardwareNullReset,&showMeasureEditors,&imdPreset,&imdRun,&imdView,&imdLow,&imdHigh,&imdRatio,&imdLowLabel,&imdHighLabel,&imdRatioLabel,&imdStrategy,&imdResolution,&imdStep,&imdStart,&imdStop,&imdSpacing,&imdStartLabel,&imdStopLabel,&imdSpacingLabel,&imdPairFloor,&imdPairTop,&imdPairPlot,&hardwareButton,&hardwareTarget,&hardwareArm,&hardwareRaw,&validationButton,&deepButton,&replicaButton,&cancelWork})addAndMakeVisible(c);
         addAndMakeVisible(uiPulse);uiPulse.setColour(Label::textColourId,muted);uiPulse.setJustificationType(Justification::centredRight);uiPulse.setInterceptsMouseClicks(false,false);
         uiPulse.setTooltip("Interface heartbeat. If this stops changing while the log continues, the screen is not repainting.");
@@ -2944,7 +2969,9 @@ public:
         if(testPhase==20&&deepUiReady()&&status.getText()=="Deep Capture cancelled"){
             testPhase=21;startDeepCapture();return -1;
         }
+        if(testPhase==23&&busy&&deepWorkerDeadlineMinutes>0&&(!deepProgressBar.isVisible()||!deepProgressLabel.isVisible()))return 1;
         if(testPhase==23&&deepUiReady()&&status.getText().startsWith("Deep Capture complete")){
+            if(deepProgressBar.isVisible()||deepProgressLabel.isVisible())return 1;
             return stateDirectory.getChildFile("focus-test").getChildFile("OPA-deep-capture").getChildFile("COMPLETE").existsAsFile()&&
                 !stateDirectory.getChildFile("cancelled-test").exists()?0:1;
         }
@@ -3189,6 +3216,11 @@ public:
         details.setBounds(pluginRow.reduced(3,0));
         if(!hardwareMode()&&types.getNumItems()>1){types.setBounds(r.removeFromTop(30).reduced(2));}
         auto statusRow=r.removeFromTop(27);if(!hardwareMode()){autoRefresh.setBounds(statusRow.removeFromRight(112));driveMeters.setBounds(statusRow.removeFromRight(110));}status.setBounds(statusRow.reduced(3,0));
+        if(deepProgressBar.isVisible()){
+            auto progressRow=r.removeFromTop(27);
+            deepProgressBar.setBounds(progressRow.removeFromLeft(std::min(240,progressRow.getWidth()/3)).reduced(3,3));
+            deepProgressLabel.setBounds(progressRow.reduced(3,0));
+        }
         auto config=r.removeFromTop(32);
         rate.setBounds(config.removeFromLeft(104).reduced(2));if(level.isVisible())level.setBounds(config.removeFromLeft(100).reduced(2));
         if(toneFrequency.isVisible())toneFrequency.setBounds(config.removeFromLeft(112).reduced(2));
