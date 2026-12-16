@@ -1,0 +1,77 @@
+name: Manual screenshots v0.1.59
+on:
+  push:
+    branches: [docs/manual-v0.1.59]
+    paths: [.github/workflows/manual-screenshots.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: opa-ubuntu-22.04-vst3-ON
+          run-id: '49803523745'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: opa
+      - name: Prepare virtual desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox xdotool imagemagick libasound2 libgl1 libfontconfig1 libfreetype6 libx11-6 libxext6 libxinerama1 libxrandr2 libxcursor1
+          chmod +x opa/bin/OpenPluginAnalyzer opa/bin/opa opa/bin/opa_probe opa/bin/opa_clap_probe opa/bin/opa_discover opa/bin/opa_supervise
+      - name: Capture genuine application screens
+        run: |
+          mkdir -p screenshots
+          cat > capture.sh <<'SH'
+          #!/usr/bin/env bash
+          set -u
+          openbox >openbox.log 2>&1 &
+          sleep 1
+          opa/bin/OpenPluginAnalyzer >screenshots/application.log 2>&1 &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true' EXIT
+          w=$(xdotool search --sync --onlyvisible --name OpenPluginAnalyzer | head -1)
+          xdotool windowactivate --sync "$w"
+          sleep 3
+          eval "$(xdotool getwindowgeometry --shell "$w")"
+          echo "window $WIDTH x $HEIGHT" > screenshots/provenance.txt
+          echo "OPA v0.1.59; app code commit 45d3fb8afea6130661aaebe6869a18d456db80dd; artifact from run 49803523745; Linux x11" >> screenshots/provenance.txt
+          click(){ xdotool mousemove --window "$w" "$1" "$2" click 1; sleep 0.5; }
+          shot(){ xdotool mousemove 3 3; sleep 0.6; import -window root "screenshots/$1.png"; }
+          tab(){ click "$((298+(WIDTH-310)*(2*$1+1)/26))" 69; }
+          selftest(){ click 468 "$((HEIGHT-27))"; sleep 4; }
+          shot 01-main-window
+          click 57 "$((HEIGHT-28))"
+          shot 02-settings
+          tab 0; selftest; shot 03-linear-reference
+          click 365 255; shot 04-linear-phase-options; xdotool key Escape
+          tab 1; selftest; shot 05-harmonic-reference
+          tab 2; selftest; shot 06-scope-reference
+          tab 3; selftest; sleep 4; shot 07-dynamics-reference
+          tab 4; selftest; shot 08-aliasing-reference
+          tab 5; selftest; shot 09-sweep-reference
+          tab 6; selftest; shot 10-hammerstein-reference
+          tab 7; selftest; shot 11-performance-reference
+          tab 8; shot 12-null-test-controls
+          tab 9; selftest; shot 13-imd-reference
+          tab 10; shot 14-stereo-controls
+          tab 11; selftest; shot 15-noise-reference
+          tab 12; selftest; sleep 5; shot 16-reverb-reference
+          tab 0; selftest; click 241 "$((HEIGHT-28))"; shot 17-export-menu; xdotool key Escape
+          click 55 183; shot 18-chains-controls; click 55 183
+          click 78 212; sleep 2; shot 19-hardware-settings
+          # capture window and logs for diagnostic verification, not publication of private paths
+          find "$HOME/.config/OpenPluginAnalyzer/logs" -name 'session*.log' -exec cp {} screenshots/ \; 2>/dev/null || true
+          SH
+          chmod +x capture.sh
+          xvfb-run -a -s "-screen 0 1600x1000x24" ./capture.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: opa-manual-screens-v0159
+          path: screenshots/
+          retention-days: 30
