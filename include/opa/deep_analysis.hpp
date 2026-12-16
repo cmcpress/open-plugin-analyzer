@@ -20,6 +20,8 @@ struct DeepAnalysisTask{
     std::string options;
     bool staticWithRamp=true; // historical combined full-suite analysis
     bool adaptiveFrequency=false,settingScoped=false;
+    StaticObservation staticObservation;
+    double dynamicsTolerance=.1;
 };
 inline std::string deepDecimal(double v){
     std::ostringstream s;s.imbue(std::locale::classic());s<<std::setprecision(17)<<v;return s.str();
@@ -74,6 +76,15 @@ inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,
     }
     return jobs;
 }
+inline std::string deepStaticObservationText(const StaticObservation& o){
+    return deepDecimal(o.low)+" "+deepDecimal(o.high)+" "+deepDecimal(o.step)+" "+deepDecimal(o.minSeconds)+" "+deepDecimal(o.maxSeconds)+" "+deepDecimal(o.tolerance)+" "+(o.adaptive?"adaptive":"fixed");
+}
+struct DeepDynamicObservation{
+    double low,high,baseline,hold,release,tolerance=.1;
+};
+inline std::string deepDynamicObservationText(const DeepDynamicObservation& d){
+    return deepDecimal(d.low)+" "+deepDecimal(d.high)+" "+deepDecimal(d.baseline)+" "+deepDecimal(d.hold)+" "+deepDecimal(d.release)+" "+deepDecimal(d.tolerance);
+}
 // Individual analysis IDs are stable and shared by CLI, UI and manifest.
 inline std::vector<DeepAnalysisTask> deepAnalysisCatalogue(const ProbeSettings& base,double db,const std::string& density="standard"){
     auto tasks=deepAnalysisPlan(base,db,"full",density);
@@ -112,6 +123,7 @@ inline bool deepFixedRangeTest(const std::string& id){
 // Exact grid cell count, or upper bound for explicitly adaptive sweep.
 inline std::size_t deepGridCells(const DeepAnalysisTask& job){
     const auto& s=job.settings;
+    if(job.id=="static-compression"||(job.id=="dynamics-ramp"&&job.staticWithRamp))return 2*staticObservationCount(job.staticObservation);
     if(job.adaptiveFrequency)return 96;
     if(s.frequencySweep)return harmonicFrequencyBins(s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions).size();
     if(s.distortionMap)return harmonicFrequencyBins(s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions).size()*static_cast<std::size_t>((s.mapHigh-s.mapLow)/s.mapStep+1);
@@ -141,7 +153,9 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
         // Preserve exact float32 impulse chunks and spectrogram cells in the
         // source record, in addition to decoded CSV exports.
         if(job.id=="static-compression"){
-            auto& s=job.settings;emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency),out);
+            auto& s=job.settings;emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency,job.staticObservation,onCell),out);
+        }else if(job.id=="dynamics-step"){
+            auto& s=job.settings;emitDynamicCapture(measureDynamicCapture(p,s.spec,s.frequency,s.lowDb,s.highDb,s.settle,s.hold,s.release,s.dynamicsChannel,false,job.dynamicsTolerance),out);
         }else if(job.id=="dynamics-ramp"){
             // Retain the original short bidirectional ramp as a memory/hysteresis
             // observation, not as a static curve estimate. Add a separately
@@ -150,7 +164,7 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
             auto ramp=measureDynamicCapture(p,s.spec,s.frequency,s.lowDb,s.highDb,s.settle,s.hold,s.release,s.dynamicsChannel,true);
             ramp.fit.valid=false;
             out<<"compressor_fit_source=transient_ramp_not_static\n";
-            if(job.staticWithRamp)emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency),out);
+            if(job.staticWithRamp)emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency,job.staticObservation,onCell),out);
             emitDynamicCapture(ramp,out);
         }else if(job.adaptiveFrequency||job.settings.frequencySweep){
             auto& s=job.settings;emitFrequencySweep(p,s.spec,s.peak,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.frequencyBasis,out,-1,nullptr,job.adaptiveFrequency,onCell);

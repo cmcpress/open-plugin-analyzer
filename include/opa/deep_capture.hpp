@@ -36,7 +36,26 @@ struct DeepOptions{
     std::vector<std::string> selectedTests;
     std::string density="standard";
     bool repeatFixed=false;
-    std::vector<DeepAnalysisTask> analysisPlan(double db)const{return analysis=="custom"?deepSelectedAnalysisPlan(settings,db,selectedTests,density):deepAnalysisPlan(settings,db,analysis);}
+    StaticObservation staticObservation;
+    DeepDynamicObservation stepObservation{-36,-6,.5,1,3,.1},rampObservation{-60,0,.25,1,1,.1};
+    std::vector<DeepAnalysisTask> analysisPlan(double db)const{
+        auto jobs=analysis=="custom"?deepSelectedAnalysisPlan(settings,db,selectedTests,density):deepAnalysisPlan(settings,db,analysis);
+        for(auto& job:jobs){
+            auto& s=job.settings;
+            if(job.id=="dynamics-step"||job.id=="dynamics-ramp"){
+                const auto& d=job.id=="dynamics-step"?stepObservation:rampObservation;
+                s.lowDb=d.low;s.highDb=d.high;s.settle=d.baseline;s.hold=d.hold;s.release=d.release;job.dynamicsTolerance=d.tolerance;
+                validateDynamicObservation(s.spec,s.frequency,s.lowDb,s.highDb,s.settle,s.hold,s.release,s.dynamicsChannel,s.dynamicsRamp,d.tolerance);
+                job.options=deepDecimal(s.spec.sampleRate)+" "+std::to_string(s.spec.blockSize)+" "+std::to_string(s.fftSize)+" "+deepDecimal(db)+" "+deepDecimal(s.frequency)+" "+job.id+" "+deepDecimal(d.low)+" "+deepDecimal(d.high)+" "+deepDecimal(d.baseline)+" "+deepDecimal(d.hold)+" "+deepDecimal(d.release)+" "+std::to_string(s.dynamicsChannel)+" stability_tolerance_db="+deepDecimal(d.tolerance);
+            }
+            if(job.id=="static-compression"||(job.id=="dynamics-ramp"&&job.staticWithRamp)){
+                job.staticObservation=staticObservation;staticObservationCount(staticObservation);
+                if(job.id=="static-compression")job.options=deepDecimal(s.spec.sampleRate)+" "+std::to_string(s.spec.blockSize)+" "+std::to_string(s.fftSize)+" "+deepDecimal(db)+" "+deepDecimal(s.frequency)+" static-compression";
+                job.options+=" --static-observation "+deepStaticObservationText(staticObservation);
+            }
+        }
+        return jobs;
+    }
     std::vector<DeepAnalysisTask> scheduledAnalysis(std::size_t level)const{
         auto jobs=analysisPlan(levels.at(level));
         if(analysis=="custom"&&!repeatFixed&&level>0)std::erase_if(jobs,[](auto& job){return deepFixedRangeTest(job.id);});
@@ -45,6 +64,15 @@ struct DeepOptions{
     }
     std::size_t testsPerPoint()const{std::size_t total=0;for(std::size_t i=0;i<levels.size();++i)total+=scheduledAnalysis(i).size();return total;}
     std::size_t gridCellsPerPoint()const{std::size_t total=0;for(std::size_t i=0;i<levels.size();++i)for(auto& job:scheduledAnalysis(i))total+=deepGridCells(job);return total;}
+    double staticAudioSecondsPerPoint()const{
+        double total=0;
+        for(std::size_t i=0;i<levels.size();++i)for(const auto& job:scheduledAnalysis(i)){
+            if(job.id!="static-compression"&&!(job.id=="dynamics-ramp"&&job.staticWithRamp))continue;
+            const auto schedule=staticObservationSchedule(job.settings.spec,job.settings.frequency,job.staticObservation);
+            total+=2*staticObservationCount(job.staticObservation)*schedule.maxWindows*schedule.windowSeconds;
+        }
+        return total; // audio duration at max dwell, excluding unknown reported latency
+    }
     std::size_t pointCount()const{return values.size()*secondValues.size();}
     std::vector<std::pair<unsigned,double>> controls(std::size_t point)const;
 };
@@ -105,7 +133,7 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     if(args.size()<8)throw std::invalid_argument("Expected rate block fft dBFS frequency output-directory parameter-id values");
     DeepOptions o;o.settings=parseSettings({args[0],args[1],args[2],args[3],args[4]});
     if(o.settings.spec.sampleRate>192000||o.settings.spec.sampleRate!=std::floor(o.settings.spec.sampleRate))throw std::invalid_argument("Deep Capture requires integer sample rate <=192 kHz");
-    bool axisSeen=false,levelsSeen=false,trainingSeen=false,secondsSeen=false,analysisSeen=false,densitySeen=false;
+    bool axisSeen=false,levelsSeen=false,trainingSeen=false,secondsSeen=false,analysisSeen=false,densitySeen=false,staticSeen=false,stepSeen=false,rampSeen=false;
     o.folder=deepfs::u8path(args[5]);o.parameter=args[6];
     o.resumeRequest.assign(args.begin(),args.begin()+8);o.resumeRequest[5]="OPA-resume-destination";
     if(o.parameter=="-"){
@@ -146,6 +174,15 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
         }else if(flag=="--seconds"&&i<args.size()&&!secondsSeen){
             secondsSeen=true;o.seconds=deepNumber(args[i++]);
             if(o.seconds<.25||o.seconds>10)throw std::invalid_argument("Stimulus duration must be 0.25 to 10 seconds");
+        }else if(flag=="--static-observation"&&i+6<args.size()&&!staticSeen){
+            staticSeen=true;auto& v=o.staticObservation;
+            v.low=deepNumber(args[i++]);v.high=deepNumber(args[i++]);v.step=deepNumber(args[i++]);
+            v.minSeconds=deepNumber(args[i++]);v.maxSeconds=deepNumber(args[i++]);v.tolerance=deepNumber(args[i++]);
+            auto mode=args[i++];if(mode!="adaptive"&&mode!="fixed")throw std::invalid_argument("Static observation mode must be adaptive or fixed");v.adaptive=mode=="adaptive";staticObservationCount(v);
+        }else if(flag=="--step-observation"&&i+5<args.size()&&!stepSeen){
+            stepSeen=true;auto& d=o.stepObservation;d.low=deepNumber(args[i++]);d.high=deepNumber(args[i++]);d.baseline=deepNumber(args[i++]);d.hold=deepNumber(args[i++]);d.release=deepNumber(args[i++]);d.tolerance=deepNumber(args[i++]);
+        }else if(flag=="--ramp-observation"&&i+4<args.size()&&!rampSeen){
+            rampSeen=true;auto& d=o.rampObservation;d.low=deepNumber(args[i++]);d.high=deepNumber(args[i++]);d.baseline=deepNumber(args[i++]);d.hold=deepNumber(args[i++]);d.release=deepNumber(args[i++]);
         }else if(flag=="--density"&&i<args.size()&&!densitySeen){
             densitySeen=true;o.density=args[i++];if(o.density!="standard"&&o.density!="compact"&&o.density!="fine"&&o.density!="adaptive")throw std::invalid_argument("Unknown grid density");
         }else if(flag=="--repeat-fixed"&&!o.repeatFixed){o.repeatFixed=true;
@@ -172,6 +209,12 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     // Preflight all measurement settings before creating a dataset.
     if((densitySeen||o.repeatFixed)&&o.analysis!="custom")throw std::invalid_argument("Density and fixed-range options require --tests");
     for(std::size_t i=0;i<o.levels.size();++i)for(auto& job:o.scheduledAnalysis(i))deepGridCells(job);
+    // Explicit settings must be used by the selected tests, not silently discarded.
+    auto jobs=o.analysisPlan(o.levels.front());
+    auto contains=[&](const std::string& id){return std::any_of(jobs.begin(),jobs.end(),[&](const auto& j){return j.id==id;});};
+    if((staticSeen&&!contains("static-compression")&&!(o.analysis=="full"&&contains("dynamics-ramp")))||
+       (stepSeen&&!contains("dynamics-step"))||(rampSeen&&!contains("dynamics-ramp")))
+        throw std::invalid_argument("Dynamics observation options require their corresponding selected measurement");
     // Conservative nominal stereo estimate; actual latency is checked before every write.
     auto nominal=std::ceil(o.settings.spec.sampleRate*(o.seconds+1.25))+o.settings.spec.blockSize;
     if(nominal*16*o.pointCount()*o.levels.size()*(o.training.size()+1)>deepAudioBudget)
@@ -303,7 +346,7 @@ public:
          <<"\nparameter_units,"<<(format=="VST3"?"normalized":"native")<<"\nsecond_parameter_id,"<<csvCell(o.secondParameter)<<"\nexpected_points,"<<o.pointCount()
          <<"\nexpected_audio_pairs,"<<o.pointCount()*o.levels.size()*(o.training.size()+1)
          <<"\nanalysis_profile,"<<o.analysis<<"\nanalysis_tasks_per_level,"<<o.analysisPlan(o.levels.front()).size()
-         <<"\nexpected_analysis_tasks,"<<o.pointCount()*o.testsPerPoint()<<"\nanalysis_density,"<<o.density<<"\nfixed_range_policy,"<<(o.analysis=="custom"&&!o.repeatFixed?"once_per_setting":"repeat_per_level")<<"\nanalysis_sweep_policy,full_profile_internal_sweeps_minus60_to_0_dbfs_and_bounded_settled_compression"
+         <<"\nexpected_analysis_tasks,"<<o.pointCount()*o.testsPerPoint()<<"\nanalysis_density,"<<o.density<<"\nfixed_range_policy,"<<(o.analysis=="custom"&&!o.repeatFixed?"once_per_setting":"repeat_per_level")<<"\nanalysis_sweep_policy,internal_sweeps_and_explicit_dynamics_observation"
          <<"\nstimulus_library,deterministic_float32_v1\nstate_source,"<<(o.state.empty()?(o.overrides.empty()?"defaults":"defaults_with_overrides"):"saved_state")
          <<"\nsample_rate,"<<o.settings.spec.sampleRate<<"\nblock_size,"<<o.settings.spec.blockSize
          <<"\nrequested_peak,"<<std::setprecision(17)<<o.settings.peak
@@ -314,6 +357,10 @@ public:
             std::string ids;for(const auto& id:o.selectedTests){if(!ids.empty())ids+=",";ids+=id;}
             m<<"selected_analysis_ids,"<<csvCell(ids)<<'\n';
         }
+        m<<"static_observation,"<<csvCell(deepStaticObservationText(o.staticObservation))
+         <<"\nstep_observation,"<<csvCell(deepDynamicObservationText(o.stepObservation))
+         <<"\nramp_observation,"<<csvCell(deepDynamicObservationText(o.rampObservation))
+         <<"\nstatic_max_observation_audio_seconds_excluding_latency,"<<o.pointCount()*o.staticAudioSecondsPerPoint()<<'\n';
         m<<"setting_checkpoints,"<<(resumable_?"fnv1a64_v1":"unavailable")<<'\n';
         if(!o.resume.empty())m<<"resumed_from,"<<csvCell(deepUtf8(o.resume))<<'\n';
         deepWrite(o.folder/"manifest.csv",m.str());

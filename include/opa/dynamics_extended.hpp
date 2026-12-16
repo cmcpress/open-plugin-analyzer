@@ -9,6 +9,7 @@
 #include <ostream>
 #include <iomanip>
 #include <limits>
+#include <functional>
 namespace opa {
 struct DynamicSample{double ms,input,output,gain;int segment;};
 struct CompressorFit{bool valid=false;double threshold=0,ratio=0,knee=0,offset=0,error=0,branchDifference=0;};
@@ -17,6 +18,8 @@ struct DynamicCapture{
     std::size_t latency=0,period=0;
     int channel=0;bool ramp=false,baseSettled=false,heldSettled=false,recoveredSettled=false;
     double attack=-1,release=-1,base=0,held=0,recovered=0;
+    double stabilityTolerance=.1,baseDrift=0,heldDrift=0,recoveredDrift=0;
+    int attackStatus=4,releaseStatus=4;
     CompressorFit fit;
     std::vector<DynamicSample> points;
 };
@@ -54,16 +57,24 @@ inline CompressorFit fitCompressor(const std::vector<DynamicSample>& points,doub
     best.valid=std::isfinite(best.error)&&best.error<=.75;
     return best;
 }
-inline DynamicCapture measureDynamicCapture(Processor& p,ProcessSpec s,double hz,double low,double high,double settle,double up,double down,int ch,bool ramp){
+// Preflight and execution use the same duration and cycle limits. The
+// cap bounds output size, not wall-clock capture time.
+inline void validateDynamicObservation(ProcessSpec s,double hz,double low,double high,double settle,double up,double down,int ch,bool ramp,double tolerance=.1){
     if(!std::isfinite(s.sampleRate)||s.sampleRate<8000||s.sampleRate>384000||!s.blockSize||s.blockSize>65536||
        !std::isfinite(hz)||hz<20||hz>s.sampleRate/8||!std::isfinite(low)||!std::isfinite(high)||low<-100||high>0||high-low<3||
-       !std::isfinite(settle)||settle<.1||settle>5||!std::isfinite(up)||up<.1||up>(ramp?30:5)||!std::isfinite(down)||down<.1||down>(ramp?30:10)||ch<0||ch>4)
-        throw std::invalid_argument("Invalid extended dynamics settings");
+       !std::isfinite(settle)||settle<.1||settle>30||!std::isfinite(up)||up<.1||up>30||!std::isfinite(down)||down<.1||down>(ramp?30:60)||ch<0||ch>4||
+       !std::isfinite(tolerance)||tolerance<.001||tolerance>1.)
+        throw std::invalid_argument("Invalid dynamics range, duration or stability tolerance");
+    auto period=static_cast<std::size_t>(std::llround(s.sampleRate/hz));auto actualHz=s.sampleRate/period;
+    if(std::ceil(settle*actualHz)+std::ceil(up*actualHz)+std::ceil(down*actualHz)>80000)
+        throw std::invalid_argument("Dynamics capture exceeds 80000 cycles; reduce tone frequency or duration");
+}
+inline DynamicCapture measureDynamicCapture(Processor& p,ProcessSpec s,double hz,double low,double high,double settle,double up,double down,int ch,bool ramp,double tolerance=.1){
+    validateDynamicObservation(s,hz,low,high,settle,up,down,ch,ramp,tolerance);
     DynamicCapture r;r.rate=s.sampleRate;r.period=static_cast<std::size_t>(std::llround(s.sampleRate/hz));r.hz=s.sampleRate/r.period;
-    r.low=low;r.high=high;r.channel=ch;r.ramp=ramp;
+    r.low=low;r.high=high;r.channel=ch;r.ramp=ramp;r.stabilityTolerance=tolerance;
     auto cycles=[&](double t){return static_cast<std::size_t>(std::ceil(t*r.hz));};
     auto a=cycles(settle),b=cycles(up),c=cycles(down),total=a+b+c;
-    if(total>80000)throw std::invalid_argument("Dynamics capture exceeds 80000 cycles; reduce tone frequency or duration");
     r.settle=a/r.hz;r.up=b/r.hz;r.down=c/r.hz;
     auto n=total*r.period;
     auto level=[&](std::size_t i){
@@ -104,12 +115,12 @@ inline DynamicCapture measureDynamicCapture(Processor& p,ProcessSpec s,double hz
     // Compare adjacent 100 ms endpoint averages (or half the segment for short
     // legacy requests). A crossing relative to an unsettled target is not a
     // valid time constant. The raw envelope is still retained.
-    auto stable=[&](std::size_t end,std::size_t count){
+    auto stable=[&](std::size_t end,std::size_t count,double& drift){
         auto nTail=std::min(count/2,cycles(.1));if(!nTail)return false;
         double x=0,y=0;for(auto i=end-nTail;i<end;++i){x+=r.points[i].gain;y+=r.points[i-nTail].gain;}
-        return std::abs(x-y)/nTail<=.1;
+        drift=std::abs(x-y)/nTail;return drift<=r.stabilityTolerance;
     };
-    r.baseSettled=stable(a,a);r.heldSettled=stable(a+b,b);r.recoveredSettled=stable(total,c);
+    r.baseSettled=stable(a,a,r.baseDrift);r.heldSettled=stable(a+b,b,r.heldDrift);r.recoveredSettled=stable(total,c,r.recoveredDrift);
     if(ramp)r.fit=fitCompressor(r.points,low,high);
     else{
         auto crossing=[&](std::size_t first,std::size_t end,double initial,double target){
@@ -118,44 +129,78 @@ inline DynamicCapture measureDynamicCapture(Processor& p,ProcessSpec s,double hz
             for(auto i=first;i<end;++i){auto v=r.points[i].gain;if((delta>0&&v>=goal)||(delta<0&&v<=goal)){auto fraction=v==prev?0.:std::clamp((goal-prev)/(v-prev),0.,1.);return std::max(0.,1000*(i-first-.5+fraction)/r.hz);}prev=v;}
             return -1.;
         };
-        if(r.baseSettled&&r.heldSettled)r.attack=crossing(a,a+b,r.base,r.held);// A release constant needs a measurable gain change during the high step.
-        if(r.baseSettled&&r.heldSettled&&r.recoveredSettled&&std::abs(r.recovered-r.base)<=.15&&std::abs(r.held-r.base)>=.5)r.release=crossing(a+b,total,r.held,r.recovered);
+        // Status codes explain why a time constant is unavailable. Preserve
+        // the pre-existing validity and crossing criteria.
+        auto common=!r.baseSettled?1:!r.heldSettled?2:std::abs(r.held-r.base)<.5?3:0;
+        r.attackStatus=common;
+        if(!common){r.attack=crossing(a,a+b,r.base,r.held);if(r.attack<0)r.attackStatus=4;}
+        r.releaseStatus=common?common:!r.recoveredSettled?5:std::abs(r.recovered-r.base)>.15?6:0;
+        if(!r.releaseStatus){r.release=crossing(a+b,total,r.held,r.recovered);if(r.release<0)r.releaseStatus=4;}
     }
     return r;
 }
 // Separate quasi-static transfer measurement from the transient ramp. Use
 // coherent fundamental magnitude at a constant tone level, full processing
 // blocks and bounded, explicitly checked settling in both sweep directions.
+struct StaticObservation {
+    double low=-60,high=0,step=1,minSeconds=.5,maxSeconds=3,tolerance=.02;
+    bool adaptive=true;
+};
+inline std::size_t staticObservationCount(const StaticObservation& o){
+    if(!std::isfinite(o.low)||!std::isfinite(o.high)||!std::isfinite(o.step)||
+       o.low< -100||o.high>0||o.high-o.low<3||o.step<.5||o.step>10||
+       !std::isfinite(o.minSeconds)||!std::isfinite(o.maxSeconds)||o.minSeconds<.3||o.maxSeconds<o.minSeconds||o.maxSeconds>30||
+       !std::isfinite(o.tolerance)||o.tolerance<.001||o.tolerance>1)
+        throw std::invalid_argument("Static compression: range -100 to 0 dBFS, step 0.5 to 10 dB, dwell 0.3 to 30 s, tolerance 0.001 to 1 dB");
+    const auto intervals=(o.high-o.low)/o.step,rounded=std::round(intervals);
+    if(rounded<2||rounded>200||std::abs(intervals-rounded)>1e-8)
+        throw std::invalid_argument("Static compression range must span at least two exact step intervals");
+    return static_cast<std::size_t>(rounded)+1;
+}
+struct StaticObservationSchedule {
+    std::size_t period,frames,observed,minWindows,maxWindows;
+    double windowSeconds;
+};
+inline StaticObservationSchedule staticObservationSchedule(ProcessSpec s,double hz,const StaticObservation& o){
+    staticObservationCount(o);
+    if(!std::isfinite(s.sampleRate)||s.sampleRate<8000||s.sampleRate>384000||!s.blockSize||s.blockSize>65536||
+       !std::isfinite(hz)||hz<20||hz>s.sampleRate/8)throw std::invalid_argument("Invalid static compression settings");
+    auto period=static_cast<std::size_t>(std::llround(s.sampleRate/hz));
+    auto frames=static_cast<std::size_t>(std::ceil(std::max(.1*s.sampleRate,double(period))/s.blockSize))*s.blockSize;
+    auto duration=frames/s.sampleRate;
+    auto minWindows=std::max<std::size_t>(3,static_cast<std::size_t>(std::ceil(o.minSeconds/duration)));
+    auto maxWindows=std::max(minWindows,static_cast<std::size_t>(std::ceil(o.maxSeconds/duration)));
+    return {period,frames,(frames/period)*period,minWindows,maxWindows,duration};
+}
 struct StaticCompressionPoint {
     int direction; double input,output,gain,dwell,drift; bool settled;
+    std::size_t observationWindows=0;int termination=0;
 };
 struct StaticCompression {
     double hz=0,windowSeconds=0,rate=0; std::size_t latency=0;
     bool allSettled=false; CompressorFit fit;
+    StaticObservation observation;std::size_t minWindows=0,maxWindows=0,latencyWindows=0;
     std::vector<StaticCompressionPoint> points;
 };
-inline StaticCompression measureStaticCompression(Processor& p,ProcessSpec s,double hz){
-    if(!std::isfinite(s.sampleRate)||s.sampleRate<8000||s.sampleRate>384000||!s.blockSize||s.blockSize>65536||
-       !std::isfinite(hz)||hz<20||hz>s.sampleRate/8)throw std::invalid_argument("Invalid static compression settings");
-    StaticCompression r; r.rate=s.sampleRate;
-    auto period=static_cast<std::size_t>(std::llround(s.sampleRate/hz));r.hz=s.sampleRate/period;
-    auto frames=static_cast<std::size_t>(std::ceil(std::max(.1*s.sampleRate,double(period))/s.blockSize))*s.blockSize;
-    auto observed=(frames/period)*period;
-    r.windowSeconds=frames/s.sampleRate;
-    // At least 0.5 seconds, up to approximately 3 seconds after reported latency.
-    // Large blocks can make the actual bounded dwell longer; record it explicitly.
-    auto minWindows=std::max<std::size_t>(3,static_cast<std::size_t>(std::ceil(.5/r.windowSeconds)));
-    auto maxWindows=std::max(minWindows,static_cast<std::size_t>(std::ceil(3./r.windowSeconds)));
+inline StaticCompression measureStaticCompression(Processor& p,ProcessSpec s,double hz,const StaticObservation& o={},const std::function<void(std::size_t,std::size_t)>& progress={}){
+    const auto count=staticObservationCount(o); // exact resolved grid
+    const auto schedule=staticObservationSchedule(s,hz,o);
+    StaticCompression r; r.rate=s.sampleRate;r.observation=o;
+    const auto period=schedule.period,frames=schedule.frames,observed=schedule.observed;
+    r.hz=s.sampleRate/period;r.windowSeconds=schedule.windowSeconds;
+    // Whole blocks and at least three windows can extend requested durations.
+    const auto minWindows=schedule.minWindows,maxWindows=schedule.maxWindows;
     p.prepare(s);p.reset();r.latency=p.latency();
     if(r.latency>s.sampleRate*10)throw std::runtime_error("Excessive static compression latency");
-    auto latencyWindows=(r.latency+frames-1)/frames;
+    auto latencyWindows=(r.latency+frames-1)/frames;r.minWindows=minWindows;r.maxWindows=maxWindows;r.latencyWindows=latencyWindows;
     std::vector<double> block(s.blockSize),sn(period),cs(period);
     for(std::size_t j=0;j<period;++j){auto a=2*std::numbers::pi*j/period;sn[j]=std::sin(a);cs[j]=std::cos(a);}
     std::size_t phase=0; r.allSettled=true;
     std::vector<DynamicSample> fitPoints;
     for(int direction=1;direction<=2;++direction){
-        for(int i=0;i<=60;++i){
-            double input=direction==1?-60.+i:-double(i),peak=std::pow(10.,input/20.);
+        for(std::size_t i=0;i<count;++i){
+            auto index=direction==1?i:count-1-i;
+            double input=index==count-1?o.high:o.low+index*o.step,peak=std::pow(10.,input/20.);
             std::array<double,3> recent{};double gain=0,drift=0;bool settled=false;
             std::size_t elapsed=0;
             for(std::size_t w=0;w<latencyWindows+maxWindows;++w){
@@ -175,16 +220,19 @@ inline StaticCompression measureStaticCompression(Processor& p,ProcessSpec s,dou
                 auto k=w-latencyWindows;recent[k%3]=gain;
                 if(k>=2){
                     auto bounds=std::minmax_element(recent.begin(),recent.end());drift=*bounds.second-*bounds.first;
-                    if(k+1>=minWindows&&drift<=.02){settled=true;break;}
+                    if(k+1>=minWindows){settled=drift<=o.tolerance;if(o.adaptive&&settled)break;}
                 }
             }
             if(p.latency()!=r.latency)throw std::runtime_error("Latency changed during static compression measurement");
             gain=(recent[0]+recent[1]+recent[2])/3.;
-            r.points.push_back({direction,input,input+gain,gain,elapsed*r.windowSeconds,drift,settled});
+            // 0 adaptive stable, 1 adaptive cap, 2 fixed stable, 3 fixed unstable.
+            auto reason=o.adaptive?(settled?0:1):(settled?2:3);
+            r.points.push_back({direction,input,input+gain,gain,elapsed*r.windowSeconds,drift,settled,elapsed-latencyWindows,reason});
             fitPoints.push_back({0,input,input+gain,gain,direction});r.allSettled=r.allSettled&&settled;
+            if(progress)progress(r.points.size(),2*count);
         }
     }
-    r.fit=fitCompressor(fitPoints,-60,0);
+    r.fit=fitCompressor(fitPoints,o.low,o.high);
     // A small branch discrepancy is not a proof of equilibrium. Require the
     // stricter static agreement criterion and every plateau to settle.
     r.fit.valid=r.fit.valid&&r.allSettled&&r.fit.branchDifference<=.15&&r.fit.error<=.25;
@@ -241,7 +289,7 @@ inline std::vector<EffectiveCompressionPoint> effectiveCompressionCurve(const St
     }
     return points;
 }
-// Complement the raw 1 dB secants with a documented five-point local
+// Complement the raw adjacent-level secants with a documented five-point local
 // least-squares window (truncated to three/four points at the grid edges).
 // RMSE describes curvature/residual, not a statistical confidence interval.
 struct EffectiveCompressionRegression {
@@ -321,10 +369,16 @@ inline void emitEffectiveCompression(const StaticCompression& r,std::ostream& ou
 }
 inline void emitStaticCompression(const StaticCompression& r,std::ostream& out){
     out<<std::scientific<<std::setprecision(12)
-       <<"static_compressor_version=1\nstatic_compressor_method=bounded_bidirectional_stepped_sine\n"
+       <<"static_compressor_version=2\nstatic_compressor_method=bounded_bidirectional_stepped_sine\n"
        <<"static_compressor_frequency_hz="<<r.hz<<"\nstatic_compressor_sample_rate="<<r.rate
        <<"\nstatic_compressor_latency_samples="<<r.latency<<"\nstatic_compressor_window_seconds="<<r.windowSeconds
-       <<"\nstatic_compressor_settling_tolerance_db=0.02\nstatic_compressor_branch_tolerance_db=0.15\nstatic_compressor_fit_rmse_limit_db=0.25\n"
+       <<"\nstatic_compressor_settling_tolerance_db="<<r.observation.tolerance
+       <<"\nstatic_compressor_requested_low_dbfs="<<r.observation.low<<"\nstatic_compressor_requested_high_dbfs="<<r.observation.high
+       <<"\nstatic_compressor_requested_step_db="<<r.observation.step<<"\nstatic_compressor_requested_min_dwell_seconds="<<r.observation.minSeconds
+       <<"\nstatic_compressor_requested_max_dwell_seconds="<<r.observation.maxSeconds
+       <<"\nstatic_compressor_adaptive="<<r.observation.adaptive<<"\nstatic_compressor_min_observation_windows="<<r.minWindows
+       <<"\nstatic_compressor_max_observation_windows="<<r.maxWindows<<"\nstatic_compressor_latency_discard_windows="<<r.latencyWindows
+       <<"\nstatic_compressor_branch_tolerance_db=0.15\nstatic_compressor_fit_rmse_limit_db=0.25\n"
        <<"static_compressor_all_settled="<<(r.allSettled?1:0)
        <<"\nstatic_compressor_fit_valid="<<(r.fit.valid?1:0)
        <<"\nstatic_compressor_branch_difference_db="<<r.fit.branchDifference<<'\n';
@@ -332,12 +386,19 @@ inline void emitStaticCompression(const StaticCompression& r,std::ostream& out){
        <<"\nstatic_compressor_ratio="<<r.fit.ratio<<"\nstatic_compressor_knee_db="<<r.fit.knee
        <<"\nstatic_compressor_offset_db="<<r.fit.offset<<"\nstatic_compressor_fit_rmse_db="<<r.fit.error<<'\n';
     for(auto& q:r.points)out<<"static_compressor_point="<<q.direction<<','<<q.input<<','<<q.output<<','<<q.gain<<','<<q.dwell<<','<<q.drift<<','<<(q.settled?1:0)<<'\n';
+    out<<"static_observation_termination_0=adaptive_settled\nstatic_observation_termination_1=adaptive_cap_unsettled\n"
+       <<"static_observation_termination_2=fixed_dwell_settled\nstatic_observation_termination_3=fixed_dwell_unsettled\n";
+    for(auto& q:r.points)out<<"static_compressor_observation="<<q.direction<<','<<q.input<<','<<q.dwell<<','<<q.observationWindows*r.windowSeconds<<','<<q.observationWindows<<','<<q.drift<<','<<q.settled<<','<<q.termination<<'\n';
     emitEffectiveCompression(r,out);
     out<<"static_compressor_end=1\n";
 }
 inline void emitDynamicCapture(const DynamicCapture& r,std::ostream& out){
     out<<std::scientific<<std::setprecision(12)<<"dynamic_capture_version=1\nsample_rate="<<r.rate<<"\nfrequency_hz="<<r.hz<<"\nlatency_samples="<<r.latency<<"\ndynamic_ramp="<<r.ramp<<"\ndynamic_channel="<<r.channel<<"\ndynamic_low="<<r.low<<"\ndynamic_high="<<r.high<<"\ndynamic_settle_s="<<r.settle<<"\ndynamic_up_s="<<r.up<<"\ndynamic_down_s="<<r.down<<"\ndynamic_count="<<r.points.size()<<"\nattack_ms="<<r.attack<<"\nrelease_ms="<<r.release<<"\nbaseline_gain_db="<<r.base<<"\nhigh_gain_db="<<r.held<<"\nrecovered_gain_db="<<r.recovered<<"\ncompressor_fit_valid="<<r.fit.valid<<"\n";
-    if(!r.ramp)out<<"dynamic_baseline_settled="<<r.baseSettled<<"\ndynamic_high_settled="<<r.heldSettled<<"\ndynamic_recovered_settled="<<r.recoveredSettled<<'\n';
+    if(!r.ramp)out<<"dynamic_endpoint_stability_tolerance_db="<<r.stabilityTolerance<<"\ndynamic_baseline_endpoint_drift_db="<<r.baseDrift<<"\ndynamic_high_endpoint_drift_db="<<r.heldDrift<<"\ndynamic_recovered_endpoint_drift_db="<<r.recoveredDrift<<"\ndynamic_baseline_settled="<<r.baseSettled<<"\ndynamic_high_settled="<<r.heldSettled<<"\ndynamic_recovered_settled="<<r.recoveredSettled<<'\n';
+    if(!r.ramp)out<<"dynamic_attack_status="<<r.attackStatus<<"\ndynamic_release_status="<<r.releaseStatus
+        <<"\ndynamic_time_status_0=valid\ndynamic_time_status_1=baseline_unsettled\ndynamic_time_status_2=high_unsettled\n"
+        <<"dynamic_time_status_3=insufficient_gain_excursion\ndynamic_time_status_4=no_valid_crossing\n"
+        <<"dynamic_time_status_5=recovery_unsettled\ndynamic_time_status_6=not_returned_to_baseline\n";
     if(r.ramp)out<<"compressor_branch_difference_db="<<r.fit.branchDifference<<'\n';
     if(r.fit.valid)out<<"compressor_threshold_dbfs="<<r.fit.threshold<<"\ncompressor_ratio="<<r.fit.ratio<<"\ncompressor_knee_db="<<r.fit.knee<<"\ncompressor_offset_db="<<r.fit.offset<<"\ncompressor_fit_rmse_db="<<r.fit.error<<'\n';
     for(auto& q:r.points)out<<"dynamic_sample="<<q.ms<<','<<q.segment<<','<<q.input<<','<<q.output<<','<<q.gain<<'\n';

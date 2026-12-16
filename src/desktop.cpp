@@ -1588,8 +1588,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         result.timeoutMinutes=opa::deepTimeoutMinutes(result.parsed);
         return result;
     }
-    DeepDialogPlan validateDeepTests(DeepDialogPlan request,const String& csv,const String& density,bool repeatFixed)const{
-        request.options.add("--tests");request.options.add(csv);request.options.add("--density");request.options.add(density);if(repeatFixed)request.options.add("--repeat-fixed");
+    DeepDialogPlan validateDeepTests(DeepDialogPlan request,const String& csv,const String& density,bool repeatFixed,const StringArray& dynamics)const{
+        request.options.add("--tests");request.options.add(csv);request.options.add("--density");request.options.add(density);if(repeatFixed)request.options.add("--repeat-fixed");request.options.addArray(dynamics);
         auto args=settings();args.add("OPA-preview");args.add(request.id);args.add(request.values);args.addArray(request.options);
         std::vector<std::string> raw;for(auto& a:args)raw.push_back(a.toStdString());
         request.parsed=opa::parseDeepOptions(raw);request.timeoutMinutes=opa::deepTimeoutMinutes(request.parsed);return request;
@@ -1672,7 +1672,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         ComboBox presets,density;
         ToggleButton repeatFixed{"Repeat fixed-range tests at every level"};
         TextEditor name;
-        TextButton save{"Save preset"},clear{"Clear all"},all{"Select all"};
+        TextButton save{"Save preset"},clear{"Clear all"},all{"Select all"},dynamicConfig{"Dynamics settings..."};
+        String staticConfig="-60,0,1,0.5,3,0.02,adaptive",stepConfig="-36,-6,0.5,1,3,0.1",rampConfig="-60,0,0.25,1,1";
         Label message;
         std::vector<std::unique_ptr<ToggleButton>> boxes;
         StringArray ids,lists;
@@ -1685,7 +1686,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 auto box=std::make_unique<ToggleButton>(titles[i]);box->onClick=[this]{if(changed)changed();};
                 addAndMakeVisible(*box);boxes.push_back(std::move(box));
             }
-            for(auto* c:std::initializer_list<Component*>{&presets,&density,&repeatFixed,&name,&save,&clear,&all,&message})addAndMakeVisible(c);
+            for(auto* c:std::initializer_list<Component*>{&presets,&density,&repeatFixed,&name,&save,&clear,&all,&message,&dynamicConfig})addAndMakeVisible(c);
             density.addItem("Compact grids",1);density.addItem("Standard grids",2);density.addItem("Fine grids",3);density.addItem("Adaptive frequency sweep",4);
             density.setSelectedId(2,dontSendNotification);density.onChange=[this]{if(changed)changed();};
             repeatFixed.onClick=[this]{if(changed)changed();};
@@ -1719,7 +1720,40 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 presets.setSelectedItemIndex(found,dontSendNotification);
                 message.setText("Saved: "+n,dontSendNotification);
             };
-            setSize(620,432);
+            dynamicConfig.onClick=[this]{openDynamicsSettings();};
+            dynamicConfig.setTooltip("Configure static level grid, dwell and settling, and step/ramp observation durations. Presets still select tests only.");
+            setSize(620,464);
+        }
+        StringArray dynamicsArgs()const{
+            StringArray args;auto selected=StringArray::fromTokens(csv(),",","");
+            auto append=[&](const String& id,const String& flag,const String& values,const String& defaults){
+                // Untouched defaults need no explicit flag. Preserve every edited
+                // token so an empty/malformed value cannot disappear silently.
+                if(!selected.contains(id)||values==defaults)return;
+                args.add(flag);auto tokens=StringArray::fromTokens(values,",","");
+                const auto expected=flag=="--static-observation"?7:flag=="--step-observation"?6:5;
+                if(tokens.size()!=expected||values.startsWith(",")||values.endsWith(",")){args.add("invalid-observation-list");return;}
+                for(auto& token:tokens)args.add(token.trim());
+            };
+            append("static-compression","--static-observation",staticConfig,"-60,0,1,0.5,3,0.02,adaptive");
+            append("dynamics-step","--step-observation",stepConfig,"-36,-6,0.5,1,3,0.1");
+            append("dynamics-ramp","--ramp-observation",rampConfig,"-60,0,0.25,1,1");
+            return args;
+        }
+        void openDynamicsSettings(){
+            auto safe=Component::SafePointer<DeepTestPanel>(this);
+            auto* dialog=new AlertWindow("Dynamics observation","Enter comma-separated values in the order shown. Levels in dBFS, times in seconds, tolerances in dB. Static adaptive stops at stability; fixed observes the full dwell. Only selected tests use these settings.",MessageBoxIconType::NoIcon,this);
+            dialog->addTextEditor("static",staticConfig,"Static: low, high, step (dB), min, max, tolerance, adaptive/fixed");
+            dialog->addTextEditor("step",stepConfig,"Step: low, high, baseline, high hold, release, tolerance");
+            dialog->addTextEditor("ramp",rampConfig,"Ramp: low, high, baseline, up time, down time");
+            dialog->addButton("Apply",1,KeyPress(KeyPress::returnKey));dialog->addButton("Defaults",2);dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
+            dialog->enterModalState(true,ModalCallbackFunction::create([safe,dialog](int result){
+                auto* panel=safe.getComponent();if(!panel||result==0)return;
+                if(result==2){panel->staticConfig="-60,0,1,0.5,3,0.02,adaptive";panel->stepConfig="-36,-6,0.5,1,3,0.1";panel->rampConfig="-60,0,0.25,1,1";}
+                else{panel->staticConfig=dialog->getTextEditorContents("static").trim();panel->stepConfig=dialog->getTextEditorContents("step").trim();panel->rampConfig=dialog->getTextEditorContents("ramp").trim();}
+                panel->dynamicConfig.setButtonText(panel->dynamicsArgs().isEmpty()?"Dynamics settings...":"Dynamics settings (custom)");
+                if(panel->changed)panel->changed();
+            }),true);
         }
         bool valid(const String& list)const{
             if(list=="-")return true;
@@ -1743,6 +1777,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto top=r.removeFromTop(32);all.setBounds(top.removeFromRight(88).reduced(2));clear.setBounds(top.removeFromRight(88).reduced(2));presets.setBounds(top.reduced(2));
             auto edit=r.removeFromTop(32);save.setBounds(edit.removeFromRight(110).reduced(2));name.setBounds(edit.reduced(2));
             auto resolution=r.removeFromTop(32);density.setBounds(resolution.removeFromLeft(215).reduced(2));repeatFixed.setBounds(resolution.reduced(2));
+            auto dynamicsRow=r.removeFromTop(32);dynamicConfig.setBounds(dynamicsRow.reduced(2));
             message.setBounds(r.removeFromBottom(24));
             for(int i=0;i<13;++i){auto row=r.removeFromTop(23);boxes[static_cast<std::size_t>(i)]->setBounds(row.removeFromLeft(row.getWidth()/2));if(i+13<ids.size())boxes[static_cast<std::size_t>(i+13)]->setBounds(row);}
         }
@@ -1761,11 +1796,13 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto validate=[safe,request,panelPtr=panel.get(),summaryPtr=summary.get(),dialog]()mutable{
                 auto* v=safe.getComponent();if(!v)return;
                 try{
-                    auto plan=v->validateDeepTests(request,panelPtr->csv(),panelPtr->densityId(),panelPtr->repeatFixed.getToggleState());
+                    auto plan=v->validateDeepTests(request,panelPtr->csv(),panelPtr->densityId(),panelPtr->repeatFixed.getToggleState(),panelPtr->dynamicsArgs());
                     auto count=plan.parsed.pointCount()*plan.parsed.testsPerPoint();
                     auto cells=plan.parsed.pointCount()*plan.parsed.gridCellsPerPoint();
                     summaryPtr->setColour(Label::textColourId,accent);
-                    summaryPtr->setText(String(static_cast<int>(count))+" analyses | "+String(static_cast<int>(cells))+" frequency/IMD grid cells (max)\nSix-hour safety watchdog; cancel at any time.",dontSendNotification);
+                    auto staticSeconds=plan.parsed.pointCount()*plan.parsed.staticAudioSecondsPerPoint();
+                    auto note=staticSeconds>0?"Static max audio "+String(staticSeconds,1)+" s (excl. latency; not ETA).":String("Six-hour safety watchdog; cancel at any time.");
+                    summaryPtr->setText(String(static_cast<int>(count))+" analyses | "+String(static_cast<int>(cells))+" grid / static plateau cells (max)\n"+note,dontSendNotification);
                     dialog->getButton("Choose folder")->setEnabled(true);
                 }catch(const std::exception& e){summaryPtr->setColour(Label::textColourId,Colours::orange);summaryPtr->setText(String::fromUTF8(e.what()),dontSendNotification);dialog->getButton("Choose folder")->setEnabled(false);}
             };
@@ -1773,7 +1810,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             dialog->enterModalState(true,ModalCallbackFunction::create([safe,request,key,panel,summary](int result)mutable{
                 auto* v=safe.getComponent();if(!v||v->busy||v->pluginKey()!=key)return;
                 if(result!=1){v->status.setText("Deep Capture cancelled",dontSendNotification);return;}
-                try{v->launchDeepPlan(v->validateDeepTests(request,panel->csv(),panel->densityId(),panel->repeatFixed.getToggleState()),key);}
+                try{v->launchDeepPlan(v->validateDeepTests(request,panel->csv(),panel->densityId(),panel->repeatFixed.getToggleState(),panel->dynamicsArgs()),key);}
                 catch(const std::exception& e){v->status.setText("Deep Capture plan: "+String::fromUTF8(e.what()),dontSendNotification);}
             }),true);
         });
@@ -3127,7 +3164,14 @@ public:
                     panel->density.setSelectedId(4,dontSendNotification);panel->density.onChange();
                     panel->repeatFixed.setToggleState(true,dontSendNotification);panel->repeatFixed.onClick();
                     if(panel->densityId()!="adaptive"||!panel->repeatFixed.getToggleState())return 1;
-                    panel->apply("-");if(panel->changed)panel->changed();
+                    // The exact live preflight must reject an invalid custom
+                    // observation, and an actual short configured capture must run.
+                    panel->staticConfig="-30,-18,5,0.3,0.5,0.02,adaptive";
+                    panel->apply("static-compression");if(panel->changed)panel->changed();
+                    if(dialog->getButton("Choose folder")->isEnabled())return 1;
+                    panel->staticConfig="-30,-18,3,0.3,0.5,0.02,adaptive";
+                    if(testPhase==24)panel->apply("-");
+                    if(panel->changed)panel->changed();
                     if(!dialog->getButton("Choose folder")->isEnabled())return 1;
                     testPhase=testPhase==24?19:22;dialog->exitModalState(1);return -1;
                 }
@@ -3147,7 +3191,9 @@ public:
         if(testPhase==23&&busy&&deepWorkerDeadlineMinutes>0&&(!deepProgressBar.isVisible()||!deepProgressLabel.isVisible()))return 1;
         if(testPhase==23&&deepUiReady()&&status.getText().startsWith("Deep Capture complete")){
             if(deepProgressBar.isVisible()||deepProgressLabel.isVisible())return 1;
-            return stateDirectory.getChildFile("focus-test").getChildFile("OPA-deep-capture").getChildFile("COMPLETE").existsAsFile()&&
+            auto capture=stateDirectory.getChildFile("focus-test").getChildFile("OPA-deep-capture");
+            auto obs=capture.getChildFile("point-1").getChildFile("analyses").getChildFile("level-1").getChildFile("static-compression").getChildFile("static_compressor_observation.csv");
+            return capture.getChildFile("COMPLETE").existsAsFile()&&obs.existsAsFile()&&
                 !stateDirectory.getChildFile("cancelled-test").exists()?0:1;
         }
         if((testPhase==0||testPhase==14||testPhase==15)&&!busy&&!sessionRunning)return 1;

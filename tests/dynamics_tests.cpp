@@ -102,6 +102,48 @@ int main(){
             if(q.high<=-18)near(q.ratio,1.,.05,"Measured regression below knee");
             if(q.low>=-18)near(q.ratio,4.,.15,"Measured regression above knee");
         }
+        // Same static engine, caller-specified range and dwell. A gain stage
+        // stops early in adaptive mode and runs to the cap in fixed mode.
+        opa::StaticObservation shortPolicy{-30,-18,3,.3,1.2,.02,true};
+        std::size_t progressed=0;
+        auto quick=opa::measureStaticCompression(g,{48000,127},1000,shortPolicy,[&](auto done,auto total){
+            if(total!=10||done!=++progressed)throw std::runtime_error("Static plateau progress");
+        });
+        if(progressed!=10||quick.points.size()!=10||!quick.allSettled)throw std::runtime_error("Custom static grid");
+        near(quick.points.front().input,-30,1e-12,"Custom low");
+        near(quick.points[4].input,-18,1e-12,"Custom high");
+        for(const auto& q:quick.points)if(q.termination!=0||q.observationWindows!=quick.minWindows||q.observationWindows>=quick.maxWindows)
+            throw std::runtime_error("Adaptive early termination");
+        shortPolicy.adaptive=false;
+        auto fixed=opa::measureStaticCompression(g,{48000,127},1000,shortPolicy);
+        for(const auto& q:fixed.points)if(q.termination!=2||q.observationWindows!=fixed.maxWindows||!q.settled)
+            throw std::runtime_error("Fixed dwell termination");
+        auto delayedStatic=opa::measureStaticCompression(d,{48000,127},1000,shortPolicy);
+        if(delayedStatic.latencyWindows!=1||delayedStatic.points.front().dwell<=fixed.points.front().dwell)
+            throw std::runtime_error("Reported latency not accounted for");
+        // A measurable slow transition exhausts a short budget but resolves
+        // with a longer adaptive dwell. This tests actual extension, not an
+        // artificial success flag or a fitted estimate.
+        ReferenceCompressor slowPlateau(.35,.35);
+        opa::StaticObservation budget{-18,-12,3,.3,.4,.02,true};
+        auto unresolved=opa::measureStaticCompression(slowPlateau,{48000,127},1000,budget);
+        if(unresolved.allSettled||std::none_of(unresolved.points.begin(),unresolved.points.end(),[](auto q){return q.termination==1&&!q.settled;}))
+            throw std::runtime_error("Short static cap should leave unresolved points");
+        budget.maxSeconds=6.;
+        auto resolved=opa::measureStaticCompression(slowPlateau,{48000,127},1000,budget);
+        if(!resolved.allSettled||std::none_of(resolved.points.begin(),resolved.points.end(),[&](auto q){return q.observationWindows>resolved.minWindows;}))
+            throw std::runtime_error("Adaptive static extension did not settle");
+        for(const auto& q:opa::effectiveCompressionCurve(resolved))near(q.ratio,4.,.2,"Extended static effective ratio");
+        budget.maxSeconds=.4;budget.adaptive=false;
+        auto fixedUnresolved=opa::measureStaticCompression(slowPlateau,{48000,127},1000,budget);
+        if(std::none_of(fixedUnresolved.points.begin(),fixedUnresolved.points.end(),[](auto q){return q.termination==3&&!q.settled;}))
+            throw std::runtime_error("Fixed dwell should retain unresolved points");
+        auto extendedStep=opa::measureDynamicCapture(slowPlateau,{48000,127},1000,-30,-6,1,4,4,0,false,.03);
+        if(!extendedStep.heldSettled||!extendedStep.recoveredSettled||extendedStep.attack<0||extendedStep.release<0||
+            extendedStep.attackStatus!=0||extendedStep.releaseStatus!=0||extendedStep.stabilityTolerance!=.03||extendedStep.heldDrift>.03||extendedStep.recoveredDrift>.03)
+            throw std::runtime_error("Custom step observation");
+        near(extendedStep.attack,350,8,"Custom attack");
+        near(extendedStep.release,350,8,"Custom release");
         // Analytic soft knee: differential ratio must change across the
         // knee, without reducing the curve to a single fitted number.
         auto synthetic=[](const auto& law){
@@ -152,7 +194,7 @@ int main(){
         verifyInvalid(synthetic([](double x){return -x-70.;}),opa::EffectiveRatioStatus::nonMonotonic,true);
         ReferenceCompressor verySlow(4.,4.);
         auto shortStep=opa::measureDynamicCapture(verySlow,{48000,127},1000,-36,-6,.5,.5,1,0,false);
-        if(shortStep.heldSettled||shortStep.attack>=0||shortStep.release>=0)throw std::runtime_error("Unsettled timing reported");
+        if(shortStep.heldSettled||shortStep.attack>=0||shortStep.release>=0||shortStep.attackStatus!=2||shortStep.releaseStatus!=2)throw std::runtime_error("Unsettled timing reported");
         auto unsettled=opa::measureStaticCompression(verySlow,{48000,512},1000);
         if(unsettled.fit.valid||unsettled.allSettled)throw std::runtime_error("Slow compressor received settled fit");
         auto slowRatios=opa::effectiveCompressionCurve(unsettled);

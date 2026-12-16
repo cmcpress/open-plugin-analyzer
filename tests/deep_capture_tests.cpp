@@ -79,6 +79,33 @@ int main(){try{
        !adaptive.scheduledAnalysis(0)[2].adaptiveFrequency||!once.scheduledAnalysis(0)[1].settingScoped||
        !repeat.scheduledAnalysis(0)[1].settingScoped)return 54;
     if(!invalid({"--density","fast"})||!invalid({"--density","compact"})||!invalid({"--repeat-fixed"}))return 55;
+    // Observation options are carried into actual jobs and checkpoint requests.
+    auto customized=opa::parseDeepOptions({"48000","127","4096","-18","1000","dataset","-","-","--tests","static-compression,dynamics-step,dynamics-ramp","--static-observation","-30","-18","3","0.3","1.2","0.01","fixed","--step-observation","-45","-5","1","2","12","0.03","--ramp-observation","-50","-10","0.5","3","4"});
+    auto dynJobs=customized.scheduledAnalysis(0);
+    auto dynSchedule=opa::staticObservationSchedule(dynJobs[0].settings.spec,dynJobs[0].settings.frequency,dynJobs[0].staticObservation);
+    if(std::abs(customized.staticAudioSecondsPerPoint()-10*dynSchedule.maxWindows*dynSchedule.windowSeconds)>1e-9)return 74;
+    if(dynJobs.size()!=3||opa::deepGridCells(dynJobs[0])!=10||dynJobs[0].staticObservation.adaptive||
+       dynJobs[0].staticObservation.tolerance!=.01||dynJobs[1].settings.release!=12||dynJobs[1].dynamicsTolerance!=.03||
+       dynJobs[2].settings.lowDb!=-50||dynJobs[2].settings.hold!=3||dynJobs[0].options.find("--static-observation")==std::string::npos)return 70;
+    if(!invalid({"--tests","static-compression","--static-observation","-20","0","3","0.3","1","0.02","adaptive"})||
+       !invalid({"--tests","static-compression","--static-observation","-20","0","2","3","1","0.02","adaptive"})||
+       !invalid({"--tests","static-compression","--static-observation","-20","0","2","0.3","31","0.02","adaptive"})||
+       !invalid({"--tests","linear","--static-observation","-20","0","2","0.3","1","0.02","adaptive"})||
+       !invalid({"--tests","dynamics-step","--step-observation","-36","-6","30","30","60","0.1"})||
+       !invalid({"--tests","dynamics-ramp","--ramp-observation","-36","-6","0.5","31","1"})||
+       !invalid({"--tests","dynamics-step","--step-observation","-36","-6","0.5","1","3","0"}))return 71;
+    auto customRoot=opa::deepfs::current_path()/"deep-custom-observation-fixture";opa::deepfs::remove_all(customRoot);
+    std::size_t plateauProgress=0;used=0;
+    if(opa::exportDeepAnalysis(g,dynJobs[0],customRoot,used,nullptr,[&](auto done,auto total){if(total!=10||done!=++plateauProgress)throw std::runtime_error("Plateau progress");})!="complete"||plateauProgress!=10||
+       !opa::deepfs::exists(customRoot/"static_compressor_observation.csv"))return 72;
+    auto customRecord=opa::deepCheckpointRead(customRoot/"measurement.txt");
+    if(customRecord.find("static_compressor_adaptive=0")==std::string::npos||customRecord.find("effective_compression_interval_count=4")==std::string::npos||
+       customRecord.find("effective_compression_regression_count=5")==std::string::npos)return 73;
+    opa::deepWrite(customRoot/"resume-request.txt",opa::deepRequestText(customized.resumeRequest,false));
+    auto resumedConfig=opa::parseDeepOptions(opa::deepResumeArguments(customRoot,customRoot.parent_path()/"custom-resumed"));
+    if(resumedConfig.resumeRequest!=customized.resumeRequest||resumedConfig.staticObservation.adaptive||
+       resumedConfig.stepObservation.release!=12||resumedConfig.rampObservation.hold!=3)return 75;
+    opa::deepfs::remove_all(customRoot);
     // Progress uses actual completed work, survives partial status writes, and never marks a dataset complete.
     auto progressRoot=opa::deepfs::current_path()/"deep-progress-test-fixture";
     opa::deepfs::remove_all(progressRoot);
