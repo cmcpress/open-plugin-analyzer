@@ -12,24 +12,41 @@ namespace opa {
 struct DeepProgress {
     int points=0, units=0;
     std::string phase="Preparing worker";
+    int cellDone=0,cellTotal=0;
 };
 inline void deepReportProgress(const std::filesystem::path& folder,const DeepProgress& p) noexcept {
     // Append and close so the desktop can read even while stdout is redirected.
     // A transient sharing or disk error must not abort a measurement.
     try {
         std::ofstream out(folder/"progress.csv",std::ios::binary|std::ios::app);
-        out<<p.points<<','<<p.units<<','<<p.phase<<'\n';
+        out<<p.points<<','<<p.units<<','<<p.phase;
+        if(p.cellTotal>0)out<<','<<p.cellDone<<','<<p.cellTotal;
+        out<<'\n';
     } catch (...) {}
 }
 inline DeepProgress deepReadProgress(const std::filesystem::path& folder,int totalPoints,int totalUnits,DeepProgress previous={}) {
     std::ifstream in(folder/"progress.csv",std::ios::binary);
     std::string line;
+    // Cell-level progress can produce many records. Only the newest complete
+    // record is relevant; bound polling cost and discard a split leading row.
+    constexpr std::streamoff window=16384;
+    if(!in)return previous;
+    in.seekg(0,std::ios::end);const auto length=in.tellg();
+    if(length<0)return previous;
+    if(length>window){in.seekg(length-window);std::getline(in,line);}
+    else in.seekg(0,std::ios::beg);
+
     while(std::getline(in,line)){
         if(in.eof())break; // writer may still be appending this record
         std::istringstream row(line);int points=0,units=0;char a=0,b=0;std::string phase;
-        if(!(row>>points>>a>>units>>b)||a!=','||b!=','||!std::getline(row,phase)||phase.empty()||
+        if(!(row>>points>>a>>units>>b)||a!=','||b!=','||!std::getline(row,phase,',')||phase.empty()||
            points<previous.points||units<previous.units||points>totalPoints||units>totalUnits)continue;
-        previous={points,units,phase};
+        int done=0,total=0;
+        if(!row.eof()){
+            char comma=0;if(!(row>>done>>comma>>total)||comma!=','||done<0||total<=0||done>total||total>3000)continue;
+            row>>std::ws;if(!row.eof())continue;
+        }
+        previous={points,units,phase,done,total};
     }
     return previous;
 }

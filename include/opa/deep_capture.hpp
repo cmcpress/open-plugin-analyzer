@@ -32,13 +32,22 @@ struct DeepOptions{
     double seconds=2;
     std::string analysis="none";
     std::vector<std::string> selectedTests;
-    std::vector<DeepAnalysisTask> analysisPlan(double db)const{return analysis=="custom"?deepSelectedAnalysisPlan(settings,db,selectedTests):deepAnalysisPlan(settings,db,analysis);}
+    std::string density="standard";
+    bool repeatFixed=false;
+    std::vector<DeepAnalysisTask> analysisPlan(double db)const{return analysis=="custom"?deepSelectedAnalysisPlan(settings,db,selectedTests,density):deepAnalysisPlan(settings,db,analysis);}
+    std::vector<DeepAnalysisTask> scheduledAnalysis(std::size_t level)const{
+        auto jobs=analysisPlan(levels.at(level));
+        if(analysis=="custom"&&!repeatFixed&&level>0)std::erase_if(jobs,[](auto& job){return deepFixedRangeTest(job.id);});
+        for(auto& job:jobs)job.settingScoped=deepFixedRangeTest(job.id);
+        return jobs;
+    }
+    std::size_t testsPerPoint()const{std::size_t total=0;for(std::size_t i=0;i<levels.size();++i)total+=scheduledAnalysis(i).size();return total;}
+    std::size_t gridCellsPerPoint()const{std::size_t total=0;for(std::size_t i=0;i<levels.size();++i)for(auto& job:scheduledAnalysis(i))total+=deepGridCells(job);return total;}
     std::size_t pointCount()const{return values.size()*secondValues.size();}
     std::vector<std::pair<unsigned,double>> controls(std::size_t point)const;
 };
 inline int deepWorkUnits(const DeepOptions& o){
-    std::size_t units=1; // setting metadata commit
-    for(auto level:o.levels)units+=o.training.size()+1+o.analysisPlan(level).size();
+    std::size_t units=1+o.levels.size()*(o.training.size()+1)+o.testsPerPoint();
     // One additional unit per setting for committing capture metadata.
     return static_cast<int>(1+o.pointCount()*units);
 }
@@ -94,7 +103,7 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     if(args.size()<8)throw std::invalid_argument("Expected rate block fft dBFS frequency output-directory parameter-id values");
     DeepOptions o;o.settings=parseSettings({args[0],args[1],args[2],args[3],args[4]});
     if(o.settings.spec.sampleRate>192000||o.settings.spec.sampleRate!=std::floor(o.settings.spec.sampleRate))throw std::invalid_argument("Deep Capture requires integer sample rate <=192 kHz");
-    bool axisSeen=false,levelsSeen=false,trainingSeen=false,secondsSeen=false,analysisSeen=false;
+    bool axisSeen=false,levelsSeen=false,trainingSeen=false,secondsSeen=false,analysisSeen=false,densitySeen=false;
     o.folder=deepfs::u8path(args[5]);o.parameter=args[6];
     if(o.parameter=="-"){
         if(args[7]!="-")throw std::invalid_argument("Baseline requires '-' values");
@@ -133,6 +142,9 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
         }else if(flag=="--seconds"&&i<args.size()&&!secondsSeen){
             secondsSeen=true;o.seconds=deepNumber(args[i++]);
             if(o.seconds<.25||o.seconds>10)throw std::invalid_argument("Stimulus duration must be 0.25 to 10 seconds");
+        }else if(flag=="--density"&&i<args.size()&&!densitySeen){
+            densitySeen=true;o.density=args[i++];if(o.density!="standard"&&o.density!="compact"&&o.density!="fine"&&o.density!="adaptive")throw std::invalid_argument("Unknown grid density");
+        }else if(flag=="--repeat-fixed"&&!o.repeatFixed){o.repeatFixed=true;
         }else if(flag=="--tests"&&i<args.size()&&!analysisSeen){
             analysisSeen=true;o.analysis="custom";auto list=args[i++];
             if(list!="-")o.selectedTests=deepTokens(list,25);
@@ -153,7 +165,8 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     if(o.analysis=="core"&&pointLevels>32)
         throw std::invalid_argument(std::to_string(pointLevels)+" setting/level combinations exceed Core's limit of 32. Use Raw audio only or reduce settings/levels.");
     // Preflight all measurement settings before creating a dataset.
-    for(auto db:o.levels)o.analysisPlan(db);
+    if((densitySeen||o.repeatFixed)&&o.analysis!="custom")throw std::invalid_argument("Density and fixed-range options require --tests");
+    for(std::size_t i=0;i<o.levels.size();++i)for(auto& job:o.scheduledAnalysis(i))deepGridCells(job);
     // Conservative nominal stereo estimate; actual latency is checked before every write.
     auto nominal=std::ceil(o.settings.spec.sampleRate*(o.seconds+1.25))+o.settings.spec.blockSize;
     if(nominal*16*o.pointCount()*o.levels.size()*(o.training.size()+1)>deepAudioBudget)
@@ -223,7 +236,7 @@ class DeepDataset{
             row.close();if(!row)throw std::runtime_error("timing row");
         }catch(...){if(!timingWarning_){std::cerr<<"deep_timing_warning=unable to append timing row\n";timingWarning_=true;}}
     }
-    void progress(const std::string& phase){deepReportProgress(o_.folder,{static_cast<int>(points_),workUnits_,phase});}
+    void progress(const std::string& phase,int done=0,int total=0){deepReportProgress(o_.folder,{static_cast<int>(points_),workUnits_,phase,done,total});}
 public:
     DeepDataset(const DeepOptions& o,const std::string& format,const std::string& path,unsigned index,const std::string& name,const std::string& version,const std::string& identifier):o_(o),library_(o.stimulusCache){
         if(!deepfs::create_directory(o.folder))throw std::runtime_error("Dataset directory already exists or cannot be created");
@@ -234,7 +247,7 @@ public:
          <<"\nparameter_units,"<<(format=="VST3"?"normalized":"native")<<"\nsecond_parameter_id,"<<csvCell(o.secondParameter)<<"\nexpected_points,"<<o.pointCount()
          <<"\nexpected_audio_pairs,"<<o.pointCount()*o.levels.size()*(o.training.size()+1)
          <<"\nanalysis_profile,"<<o.analysis<<"\nanalysis_tasks_per_level,"<<o.analysisPlan(o.levels.front()).size()
-         <<"\nanalysis_sweep_policy,full_profile_internal_sweeps_minus60_to_0_dbfs_and_bounded_settled_compression"
+         <<"\nexpected_analysis_tasks,"<<o.pointCount()*o.testsPerPoint()<<"\nanalysis_density,"<<o.density<<"\nfixed_range_policy,"<<(o.analysis=="custom"&&!o.repeatFixed?"once_per_setting":"repeat_per_level")<<"\nanalysis_sweep_policy,full_profile_internal_sweeps_minus60_to_0_dbfs_and_bounded_settled_compression"
          <<"\nstimulus_library,deterministic_float32_v1\nstate_source,"<<(o.state.empty()?(o.overrides.empty()?"defaults":"defaults_with_overrides"):"saved_state")
          <<"\nsample_rate,"<<o.settings.spec.sampleRate<<"\nblock_size,"<<o.settings.spec.blockSize
          <<"\nrequested_peak,"<<std::setprecision(17)<<o.settings.peak
@@ -255,6 +268,13 @@ public:
             excitation<<i+1<<','<<o.levels[i]<<",validation,pink,"<<o.seconds<<'\n';
         }
         deepWrite(o.folder/"excitation-plan.csv",excitation.str());
+        std::ostringstream analyses;analyses.imbue(std::locale::classic());analyses<<std::setprecision(17)<<"level_index,measurement_scope,input_dbfs,analysis_id,grid_cells_max,arguments,sampling\n";
+        for(std::size_t i=0;i<o.levels.size();++i)for(auto& job:o.scheduledAnalysis(i)){
+            analyses<<i+1<<','<<(job.settingScoped?"setting_fixed_range":"selected_input_level")<<',';
+            if(!job.settingScoped)analyses<<o.levels[i];
+            analyses<<','<<job.id<<','<<deepGridCells(job)<<','<<csvCell(job.options)<<','<<(job.adaptiveFrequency?"adaptive":"fixed")<<'\n';
+        }
+        deepWrite(o.folder/"analysis-plan.csv",analyses.str());
         rows_.imbue(std::locale::classic());rows_<<std::setprecision(17);
         rows_<<"point,parameter_value,role,stimulus,input_wav,output_wav,channels,frames,preroll_frames,active_frames,latency_frames,state_file,parameter_file,second_parameter_value,input_dbfs,level_index\n";
         deepWrite(o.folder/"captures.csv",rows_.str());
@@ -302,20 +322,23 @@ public:
             rows_<<','<<o_.levels[level]<<','<<level+1<<'\n';
             ++workUnits_;progress("Recorded "+name);
         }
-        if(!o_.analysisPlan(o_.levels.front()).empty()){
+        if(o_.testsPerPoint()>0){
             auto root=dir/"analyses";
             if(!deepfs::create_directory(root))throw std::runtime_error("Cannot create analysis root");
             for(std::size_t level=0;level<o_.levels.size();++level){
+                auto jobs=o_.scheduledAnalysis(level);if(jobs.empty())continue;
                 auto levelName="level-"+std::to_string(level+1);
                 auto sub=root/levelName;
                 if(!deepfs::create_directory(sub))throw std::runtime_error("Cannot create analysis level");
-                for(auto& job:o_.analysisPlan(o_.levels[level])){
+                for(auto& job:jobs){
                     progress("Analysing "+job.id+" (level "+std::to_string(level+1)+")");
                     if(verify)verify();
                     auto taskStart=DeepClock::now();DeepTiming t;
                     TimedDeepProcessor timed(p,t,o_.settings.spec.sampleRate);
                     auto hits=sineLibrary_.hits,misses=sineLibrary_.misses;
-                    auto status=exportDeepAnalysis(timed,job,sub/job.id,analysisBytes_,&t);
+                    auto status=exportDeepAnalysis(timed,job,sub/job.id,analysisBytes_,&t,[&](std::size_t done,std::size_t total){
+                        progress(job.id+": "+std::to_string(done)+(job.adaptiveFrequency?" samples (adaptive max ":"/")+std::to_string(total)+(job.adaptiveFrequency?")":" cells"),static_cast<int>(done),static_cast<int>(total));
+                    });
                     timing(level+1,job.id,status,deepSeconds(taskStart),t,{}, {},sineLibrary_.hits-hits,sineLibrary_.misses-misses);
                     if(verify)verify();
                     if(status=="complete")++analysisCompleted_;else ++analysisUnavailable_;

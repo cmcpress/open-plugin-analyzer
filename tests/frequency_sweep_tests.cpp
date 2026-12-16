@@ -11,6 +11,31 @@ struct CubicSide final:opa::Processor{
     void processStereo(std::span<double> l,std::span<double> r)override{for(std::size_t i=0;i<l.size();++i){auto m=(l[i]+r[i])*.5,s=(l[i]-r[i])*.5;auto y=s*s*s;l[i]=m+y;r[i]=m-y;}}
     std::size_t latency()const override{return 0;}
 };
+struct LowPass final:opa::Processor{
+    double previous=0,alpha=.1;
+    void prepare(opa::ProcessSpec s)override{alpha=1-std::exp(-2*std::numbers::pi*700/s.sampleRate);}
+    void reset()override{previous=0;}
+    void process(std::span<double> x)override{for(auto& v:x){previous+=alpha*(v-previous);v=previous;}}
+    std::size_t latency()const override{return 0;}
+};
+static int adaptiveCount(opa::Processor& p,bool adaptive){
+    std::ostringstream out;std::size_t seen=0;
+    opa::emitFrequencySweep(p,{48000,127},.25,16384,100,9600,3,0,out,-1,nullptr,adaptive,
+        [&](std::size_t completed,std::size_t limit){if(completed!=seen+1||completed>limit)throw std::runtime_error("invalid cell progress");seen=completed;});
+    std::istringstream input(out.str());std::string line;int declared=0,rows=0;double previous=0;
+    while(std::getline(input,line)){
+        if(line.starts_with("frequency_sweep_points="))declared=std::stoi(line.substr(23));
+        if(line.starts_with("frequency_sweep=")){
+            auto values=line.substr(16);std::replace(values.begin(),values.end(),',',' ');std::istringstream r(values);
+            int channel;double hz;if(!(r>>channel>>hz)||hz<=previous)throw std::runtime_error("unsorted adaptive samples");
+            previous=hz;++rows;
+        }
+    }
+    if(rows!=declared||rows!=static_cast<int>(seen)||rows<=0||out.str().find("frequency_sweep_end=1")==std::string::npos)
+        throw std::runtime_error("Incomplete adaptive sweep");
+    if(adaptive&&(rows>96||out.str().find("frequency_sampling=adaptive")==std::string::npos))throw std::runtime_error("Adaptive metadata missing");
+    return rows;
+}
 int main(){
     try{
         CubicSide p;std::ostringstream out;
@@ -26,6 +51,12 @@ int main(){
             if(ch==4){++side;if(hz<7000&&std::abs(thd-1./3)>1e-7)return 5;}
             if(hz>=12000){++unobservable;if(thdv||orders)return 6;}
         }
-        return mid>20&&mid==side&&unobservable>0?0:7;
+        if(!(mid>20&&mid==side&&unobservable>0))return 7;
+        opa::ReferenceGain gain(.5);LowPass lowpass;
+        auto standard=adaptiveCount(gain,false),flat=adaptiveCount(gain,true),varying=adaptiveCount(lowpass,true);
+        std::cout<<"standard="<<standard<<" adaptive_flat="<<flat<<" adaptive_lowpass="<<varying<<"\n";
+        if(!(flat<standard&&varying>flat&&varying<=96))return 9;
+        return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 8;}
 }
+

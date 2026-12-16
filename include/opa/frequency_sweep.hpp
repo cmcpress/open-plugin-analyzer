@@ -10,6 +10,10 @@
 #include <ostream>
 #include <iomanip>
 #include <set>
+#include <map>
+#include <sstream>
+#include <functional>
+#include <locale>
 namespace opa {
 // channel 0 = legacy mono adapter, 1/2 = isolated L/R, 3/4 = direct M/S.
 // One coherent tone per point; capture after >=1 second plus reported latency.
@@ -35,7 +39,7 @@ inline std::set<std::size_t> harmonicFrequencyBins(ProcessSpec spec,std::size_t 
     return bins;
 }
 inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,std::size_t n,
-        double start,double stop,int divisions,int basis,std::ostream& out,int selectedChannel=-1,const MeasurementRunner* runner=nullptr){
+        double start,double stop,int divisions,int basis,std::ostream& out,int selectedChannel=-1,const MeasurementRunner* runner=nullptr,bool adaptive=false,const std::function<void(std::size_t,std::size_t)>& onCell={}){
     if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||
        !spec.blockSize||spec.blockSize>65536||!std::has_single_bit(n)||n<1024||n>1048576||
        !std::isfinite(inputPeak)||inputPeak<=0||inputPeak>1||
@@ -43,17 +47,22 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
        divisions<1||divisions>96||basis<0||basis>2)
         throw std::invalid_argument("Invalid harmonic frequency sweep settings");
     const auto step=spec.sampleRate/n;
-    const auto bins=harmonicFrequencyBins(spec,n,start,stop,divisions);
+    const auto bins=harmonicFrequencyBins(spec,n,start,stop,adaptive?1:divisions);
+    if(adaptive&&basis!=0)throw std::invalid_argument("Adaptive frequency sweep currently uses mono basis");
     if(selectedChannel<-1||selectedChannel>4||(selectedChannel>=0&&basis!=(selectedChannel==0?0:selectedChannel<=2?1:2)))throw std::invalid_argument("Invalid selected channel");
     p.prepare(spec);if(basis&&!p.supportsStereo())throw std::runtime_error("Stereo sweep requires a stereo input/output layout");
     auto latency=p.latency();if(latency>spec.sampleRate*10)throw std::runtime_error("Excessive frequency sweep latency");
     auto warm=static_cast<std::size_t>(std::ceil(spec.sampleRate))+latency;
     std::vector<double> l(spec.blockSize),r(spec.blockSize),capture(n);
-    out<<std::scientific<<std::setprecision(12)<<"frequency_sweep_version=1\nsample_rate="<<spec.sampleRate<<"\nlatency_samples="<<latency<<"\nfrequency_sweep_basis="<<basis<<"\nfrequency_sweep_points="<<bins.size()<<"\nfrequency_sweep_input_peak_dbfs="<<20*std::log10(inputPeak)<<"\n";
+    out<<std::scientific<<std::setprecision(12)<<"frequency_sweep_version=1\nsample_rate="<<spec.sampleRate<<"\nlatency_samples="<<latency<<"\nfrequency_sweep_basis="<<basis<<"\n";
+    if(!adaptive)out<<"frequency_sweep_points="<<bins.size()<<"\n";
+    out<<"frequency_sweep_input_peak_dbfs="<<20*std::log10(inputPeak)<<"\n";
+    std::size_t completed=0;
+    struct Observation{double gain,thdDb,thdnDb;bool carrier,harmonic;};
     for(int pass=0;pass<(basis?2:1);++pass){
         int channel=basis==0?0:basis==1?pass+1:pass+3;
         if(selectedChannel>=0&&selectedChannel!=channel)continue;
-        for(auto bin:bins){
+        auto measure=[&](std::size_t bin,std::ostream& pointOut)->Observation{
             runMeasurementPoint(p,runner,[&](Processor& point){if(runner)point.prepare(spec);point.reset();auto signal=sine(n,bin,inputPeak);
             for(std::size_t offset=0;offset<warm+n;){
                 auto count=std::min(spec.blockSize,warm+n-offset);
@@ -80,11 +89,54 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
             }
             const double fp=fundamental*fundamental*.5;
             const auto hz=bin*step;
-            out<<"frequency_sweep="<<channel<<','<<hz<<','<<db(fundamental/inputPeak)<<','<<(carrier&&orders>=2?std::sqrt(hp/fp):0.)<<','<<(carrier?std::sqrt(np/fp):0.)<<','<<(carrier&&orders>=2?1:0)<<','<<(carrier?1:0)<<','<<orders-1<<'\n';
+            pointOut<<"frequency_sweep="<<channel<<','<<hz<<','<<db(fundamental/inputPeak)<<','<<(carrier&&orders>=2?std::sqrt(hp/fp):0.)<<','<<(carrier?std::sqrt(np/fp):0.)<<','<<(carrier&&orders>=2?1:0)<<','<<(carrier?1:0)<<','<<orders-1<<'\n';
             for(std::size_t order=2;order<=std::min<std::size_t>(20,orders);++order){
                 auto mag=peak(spectrum,order*bin);
-                out<<"frequency_harmonic="<<channel<<','<<hz<<','<<order<<','<<order*hz<<','<<db(mag)<<','<<(carrier?db(mag/fundamental):0.)<<','<<(carrier?1:0)<<'\n';
+                pointOut<<"frequency_harmonic="<<channel<<','<<hz<<','<<order<<','<<order*hz<<','<<db(mag)<<','<<(carrier?db(mag/fundamental):0.)<<','<<(carrier?1:0)<<'\n';
             }
+            const auto thdDb=carrier&&orders>=2?std::max(-100.,db(std::sqrt(hp/fp))):-100.;
+            const auto thdnDb=carrier?std::max(-100.,db(std::sqrt(np/fp))):-100.;
+            return {db(fundamental/inputPeak),thdDb,thdnDb,carrier,carrier&&orders>=2};
+        };
+        if(!adaptive){
+            for(auto bin:bins){measure(bin,out);++completed;if(onCell)onCell(completed,bins.size()*(selectedChannel<0&&basis?2:1));}
+        }else{
+            // One octave pilot plus independent geometric-midpoint probes.
+            // Refine locally only if the observed transfer/distortion changes.
+            // Every emitted row is actually measured; there is no interpolation.
+            constexpr std::size_t cap=96;
+            struct Sample{Observation metrics;std::string rows;};
+            std::map<std::size_t,Sample> sampled;
+            auto obtain=[&](std::size_t bin){
+                if(sampled.contains(bin))return;
+                std::ostringstream rows;rows.imbue(std::locale::classic());rows<<std::scientific<<std::setprecision(12);
+                auto metrics=measure(bin,rows);sampled.emplace(bin,Sample{metrics,rows.str()});
+                ++completed;if(onCell)onCell(completed,cap);
+            };
+            auto varies=[](Observation a,Observation b,Observation c){
+                if(a.carrier!=b.carrier||b.carrier!=c.carrier||a.harmonic!=b.harmonic||b.harmonic!=c.harmonic)return true;
+                if(!a.carrier)return false;
+                auto spread=[](double x,double y,double z){return std::max({x,y,z})-std::min({x,y,z});};
+                return spread(a.gain,b.gain,c.gain)>0.5||
+                       (a.harmonic&&spread(a.thdDb,b.thdDb,c.thdDb)>6.)||
+                       spread(a.thdnDb,b.thdnDb,c.thdnDb)>6.;
+            };
+            for(auto bin:bins)obtain(bin);
+            auto refine=[&](auto&& self,std::size_t lo,std::size_t hi,int depth)->void{
+                if(hi<=lo+1||sampled.size()>=cap)return;
+                const auto mid=std::clamp(static_cast<std::size_t>(std::llround(std::sqrt(double(lo)*hi))),lo+1,hi-1);
+                obtain(mid);
+                if(depth<3&&varies(sampled.at(lo).metrics,sampled.at(mid).metrics,sampled.at(hi).metrics)){
+                    self(self,lo,mid,depth+1);self(self,mid,hi,depth+1);
+                }
+            };
+            // Probe every initial interval before spending the remaining budget refining.
+            for(auto i=bins.begin(),j=std::next(i);j!=bins.end();++i,++j){
+                if(*j>*i+1&&sampled.size()<cap)obtain(std::clamp(static_cast<std::size_t>(std::llround(std::sqrt(double(*i)*(*j)))),*i+1,*j-1));
+            }
+            for(auto i=bins.begin(),j=std::next(i);j!=bins.end();++i,++j)refine(refine,*i,*j,0);
+            out<<"frequency_sweep_points="<<sampled.size()<<"\nfrequency_sampling=adaptive\nfrequency_adaptive_pilot_divisions=1\nfrequency_adaptive_gain_range_db=0.5\nfrequency_adaptive_distortion_range_db=6\nfrequency_adaptive_distortion_floor_db=-100\nfrequency_adaptive_max_points="<<cap<<"\nfrequency_adaptive_budget_reached="<<(sampled.size()>=cap?1:0)<<"\n";
+            for(auto& [bin,sample]:sampled)out<<sample.rows;
         }
     }
     out<<"frequency_sweep_end=1\n";

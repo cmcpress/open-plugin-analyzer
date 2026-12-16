@@ -19,11 +19,13 @@ struct DeepAnalysisTask{
     bool linear=false,stereoOnly=false;
     std::string options;
     bool staticWithRamp=true; // historical combined full-suite analysis
+    bool adaptiveFrequency=false,settingScoped=false;
 };
 inline std::string deepDecimal(double v){
     std::ostringstream s;s.imbue(std::locale::classic());s<<std::setprecision(17)<<v;return s.str();
 }
-inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,double db,const std::string& profile){
+inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,double db,const std::string& profile,const std::string& density="standard"){
+    if(density!="standard"&&density!="compact"&&density!="fine"&&density!="adaptive")throw std::invalid_argument("Unknown capture grid density");
     if(profile=="none")return {};
     if(profile!="core"&&profile!="full")throw std::invalid_argument("Unknown analysis profile");
     // Explicit preset resolution, not dependent on the currently displayed tab.
@@ -49,17 +51,21 @@ inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,
     add("noise-silent","noise_end",{"noise","0","8","0","0.25"});
     add("reverb","reverb_end",{"reverb","1","0","0.25"});
     if(profile=="full"){
+        const auto freqDiv=density=="compact"?"1":density=="fine"?"6":"3";
+        const auto mapDiv=density=="compact"?"1":density=="fine"?"4":"2";
+        const auto imdDiv=density=="compact"?"1":density=="fine"?"3":"2";
+        const auto levelStep=density=="fine"?"10":"20";
         add("linear-broadband","response_end",{"broadband"},true);
         add("stereo-broadband","stereo_end",{"stereo-broadband"},false,true);
         add("aliasing","alias_end",{"aliasing"});
         add("scope","scope_end",{"scope","0","4","0"});
         add("level-sweep","sweep_end",{"sweep"});
-        add("frequency-sweep","frequency_sweep_end",{"frequency-sweep","100",harmonicHi,"3","0"});
-        add("distortion-map","distortion_map_end",{"distortion-map","100",harmonicHi,"2","-60","0","20","0"});
-        add("imd-level","imd_end",{"imd-sweep","60",imdHi,"4","0","250","2000","2","10","20"});
-        add("imd-frequency","imd_end",{"imd-frequency-sweep","60",imdHi,"4","2","250","2000","2","10","20"});
-        add("imd-map","imd_end",{"imd-map","60",imdHi,"4","2","250","2000","2","10","20"});
-        add("imd-pair-map","imd_end",{"imd-pair-map","0","0","4","4","250","2000","2","10","20"});
+        add("frequency-sweep","frequency_sweep_end",{"frequency-sweep","100",harmonicHi,freqDiv,"0"});
+        add("distortion-map","distortion_map_end",{"distortion-map","100",harmonicHi,mapDiv,"-60","0",levelStep,"0"});
+        add("imd-level","imd_end",{"imd-sweep","60",imdHi,"4","0","250","2000","2","10",levelStep});
+        add("imd-frequency","imd_end",{"imd-frequency-sweep","60",imdHi,"4","2","250","2000",imdDiv,"10","20"});
+        add("imd-map","imd_end",{"imd-map","60",imdHi,"4","2","250","2000",imdDiv,"10",levelStep});
+        add("imd-pair-map","imd_end",{"imd-pair-map","0","0","4","4","250","2000",imdDiv,"10","20"});
         add("dynamics-ramp","dynamic_capture_end",{"dynamics-ramp","-60","0","0.25","1","1","0"});
         add("noise-driven","noise_end",{"noise","1","8","0","0.25"});
         add("noise-level","noise_end",{"noise","2","4","0","0.25"});
@@ -69,8 +75,9 @@ inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,
     return jobs;
 }
 // Individual analysis IDs are stable and shared by CLI, UI and manifest.
-inline std::vector<DeepAnalysisTask> deepAnalysisCatalogue(const ProbeSettings& base,double db){
-    auto tasks=deepAnalysisPlan(base,db,"full");
+inline std::vector<DeepAnalysisTask> deepAnalysisCatalogue(const ProbeSettings& base,double db,const std::string& density="standard"){
+    auto tasks=deepAnalysisPlan(base,db,"full",density);
+    if(density=="adaptive")for(auto& task:tasks)if(task.id=="frequency-sweep")task.adaptiveFrequency=true;
     auto ramp=std::find_if(tasks.begin(),tasks.end(),[](auto& task){return task.id=="dynamics-ramp";});
     if(ramp!=tasks.end()){
         ramp->staticWithRamp=false;
@@ -84,8 +91,8 @@ inline std::vector<std::string> deepAnalysisIds(){
     for(const auto& task:deepAnalysisCatalogue(ProbeSettings{},-18))ids.push_back(task.id);
     return ids;
 }
-inline std::vector<DeepAnalysisTask> deepSelectedAnalysisPlan(const ProbeSettings& base,double db,const std::vector<std::string>& ids){
-    auto all=deepAnalysisCatalogue(base,db);
+inline std::vector<DeepAnalysisTask> deepSelectedAnalysisPlan(const ProbeSettings& base,double db,const std::vector<std::string>& ids,const std::string& density="standard"){
+    auto all=deepAnalysisCatalogue(base,db,density);
     std::vector<DeepAnalysisTask> selected;
     for(const auto& id:ids){
         auto it=std::find_if(all.begin(),all.end(),[&](const auto& task){return task.id==id;});
@@ -94,6 +101,22 @@ inline std::vector<DeepAnalysisTask> deepSelectedAnalysisPlan(const ProbeSetting
         selected.push_back(*it);
     }
     return selected;
+}
+// These jobs use their own absolute levels or silence, not the selected raw input level.
+// Keep repeated measurements available explicitly for repeatability studies.
+inline bool deepFixedRangeTest(const std::string& id){
+    return id=="static-compression"||id=="dynamics-ramp"||id=="dynamics-step"||
+           id=="level-sweep"||id=="distortion-map"||id=="imd-level"||id=="imd-map"||
+           id=="noise-level"||id=="noise-silent";
+}
+// Exact grid cell count, or upper bound for explicitly adaptive sweep.
+inline std::size_t deepGridCells(const DeepAnalysisTask& job){
+    const auto& s=job.settings;
+    if(job.adaptiveFrequency)return 96;
+    if(s.frequencySweep)return harmonicFrequencyBins(s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions).size();
+    if(s.distortionMap)return harmonicFrequencyBins(s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions).size()*static_cast<std::size_t>((s.mapHigh-s.mapLow)/s.mapStep+1);
+    if(s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap)return ImdSweepJob(s).size();
+    return 0;
 }
 inline constexpr std::uint64_t deepAnalysisBudget=512ull*1024*1024;
 inline void deepAnalysisWrite(const std::filesystem::path& file,const std::string& contents,std::uint64_t& used){
@@ -109,7 +132,7 @@ inline bool deepHasMarker(const std::string& text,const std::string& marker){
 }
 // Use the original measurement engine. Only expected domain unavailability
 // is skipped; unexpected processing or I/O failures abort the dataset.
-inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing=nullptr){
+inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing=nullptr,const std::function<void(std::size_t,std::size_t)>& onCell={}){
     if(job.stereoOnly&&!p.supportsStereo())return "not_applicable_mono";
     if(!std::filesystem::create_directory(dir))throw std::runtime_error("Cannot create analysis folder");
     std::ostringstream out;out.imbue(std::locale::classic());
@@ -129,6 +152,16 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
             out<<"compressor_fit_source=transient_ramp_not_static\n";
             if(job.staticWithRamp)emitStaticCompression(measureStaticCompression(p,s.spec,s.frequency),out);
             emitDynamicCapture(ramp,out);
+        }else if(job.adaptiveFrequency||job.settings.frequencySweep){
+            auto& s=job.settings;emitFrequencySweep(p,s.spec,s.peak,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.frequencyBasis,out,-1,nullptr,job.adaptiveFrequency,onCell);
+        }else if(job.settings.distortionMap){
+            auto& s=job.settings;emitDistortionMap(p,s.spec,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.mapLow,s.mapHigh,s.mapStep,s.mapChannel,out,nullptr,onCell);
+        }else if(job.settings.imdSweep||job.settings.imdFrequencySweep||job.settings.imdMap||job.settings.imdPairMap){
+            ImdSweepJob sweep(job.settings);
+            while(sweep.completed()<sweep.size()){
+                sweep.advance(p);if(onCell)onCell(sweep.completed(),sweep.size());
+            }
+            out<<sweep.output(true);
         }else emitMeasurement(p,job.linear,job.settings,out);
     }catch(const ImdUnavailable& e){
         if(timing)timing->compute=std::max(0.,deepSeconds(measuring)-timing->setup-timing->process);
@@ -143,7 +176,7 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
     if(job.id=="dynamics-ramp"&&job.staticWithRamp&&!deepHasMarker(raw,"static_compressor_end"))throw std::runtime_error("Incomplete static compression analysis");
     if(!deepHasMarker(raw,job.marker))throw std::runtime_error("Incomplete analysis: "+job.id);
     deepAnalysisWrite(dir/"measurement.txt",raw,used);
-    std::map<std::string,std::string> metadata{{"analysis_id",job.id},{"arguments",job.options},{"linear",job.linear?"1":"0"},{"requested_sample_rate",deepDecimal(job.settings.spec.sampleRate)},{"requested_block_size",std::to_string(job.settings.spec.blockSize)},{"requested_fft_size",std::to_string(job.settings.fftSize)},{"requested_input_peak_dbfs",deepDecimal(20*std::log10(job.settings.peak))}};
+    std::map<std::string,std::string> metadata{{"analysis_id",job.id},{"arguments",job.options},{"linear",job.linear?"1":"0"},{"requested_sample_rate",deepDecimal(job.settings.spec.sampleRate)},{"requested_block_size",std::to_string(job.settings.spec.blockSize)},{"requested_fft_size",std::to_string(job.settings.fftSize)},{"requested_input_peak_dbfs",deepDecimal(20*std::log10(job.settings.peak))},{"measurement_scope",job.settingScoped?"setting_fixed_range":"selected_input_level"},{"frequency_sampling",job.adaptiveFrequency?"adaptive":"fixed"}};
     for(auto& table:measurementTables(raw,metadata))deepAnalysisWrite(dir/(table.id+".csv"),table.csv,used);
     if(job.settings.spectrogram){
         auto spec=parseSpectrogram(raw);std::ostringstream csv;writeSpectrogramCsv(spec,csv);

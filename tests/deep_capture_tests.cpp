@@ -64,6 +64,16 @@ int main(){try{
     if(custom.pointCount()!=10||custom.analysisPlan(-18).size()!=2||opa::deepWorkUnits(custom)!=61)return 38;
     if(!invalid({"--tests","linear,linear"})||!invalid({"--tests","invalid"})||!invalid({"--analysis","full","--tests","linear"}))return 45;
     auto all=opa::deepAnalysisIds();if(all.size()!=25||opa::deepSelectedAnalysisPlan(o.settings,-18,all).size()!=25)return 46;
+    // Density policies modify only the explicitly selected grids. Fixed-range
+    // tests are scheduled once per setting by default, not by raw input level.
+    auto once=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","-","-","--levels","-24,-12","--tests","linear,static-compression,frequency-sweep,distortion-map,imd-map"});
+    auto repeat=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","-","-","--levels","-24,-12","--tests","linear,static-compression,frequency-sweep,distortion-map,imd-map","--repeat-fixed"});
+    if(once.testsPerPoint()!=7||repeat.testsPerPoint()!=10||once.scheduledAnalysis(0).size()!=5||once.scheduledAnalysis(1).size()!=2)return 53;
+    auto compact=once;compact.density="compact";auto fine=once;fine.density="fine";auto adaptive=once;adaptive.density="adaptive";
+    if(!(compact.gridCellsPerPoint()<once.gridCellsPerPoint()&&once.gridCellsPerPoint()<fine.gridCellsPerPoint())||
+       !adaptive.scheduledAnalysis(0)[2].adaptiveFrequency||!once.scheduledAnalysis(0)[1].settingScoped||
+       !repeat.scheduledAnalysis(0)[1].settingScoped)return 54;
+    if(!invalid({"--density","fast"})||!invalid({"--density","compact"})||!invalid({"--repeat-fixed"}))return 55;
     // Progress uses actual completed work, survives partial status writes, and never marks a dataset complete.
     auto progressRoot=opa::deepfs::current_path()/"deep-progress-test-fixture";
     opa::deepfs::remove_all(progressRoot);
@@ -84,6 +94,13 @@ int main(){try{
     {std::ofstream out(progressRoot/"progress.csv",std::ios::app);out<<"99,99,invalid\n2,7,truncated";}
     snapshot=opa::deepReadProgress(progressRoot,2,7,snapshot);
     if(snapshot.phase!="Complete")return 43;
+    // A bounded progress read must still see the newest complete event in a long journal.
+    {std::ofstream out(progressRoot/"progress.csv",std::ios::trunc);for(int i=0;i<2000;++i)out<<"0,0,grid-cell "<<i<<"\n";out<<"2,7,Complete\n2,7,partial";}
+    auto tail=opa::deepReadProgress(progressRoot,2,7);
+    if(tail.phase!="Complete"||tail.points!=2||tail.units!=7)return 56;
+    {std::ofstream out(progressRoot/"progress.csv",std::ios::trunc);out<<"0,2,distortion-map: 9/60 cells,9,60\n0,2,bad,61,60\n0,2,partial,10";}
+    auto sub=opa::deepReadProgress(progressRoot,2,7);
+    if(sub.cellDone!=9||sub.cellTotal!=60||sub.units!=2)return 57;
     if(opa::deepRemainingSeconds(10,0,60,0)||opa::deepRemainingSeconds(10,5,900,600)!=300||
        opa::deepRemainingSeconds(10,9,1600,1200)||opa::deepRemainingSeconds(10,10,1200,1200)!=0)return 44;
     {std::ifstream f(progressRoot/"timings.csv");std::string text((std::istreambuf_iterator<char>(f)),{});
@@ -91,12 +108,14 @@ int main(){try{
         text.find(",memory,opa-stim-v1-")==std::string::npos||text.find("setting-total")==std::string::npos)return 52;}
     opa::deepfs::remove_all(progressRoot);
     // Execute the individually selected tests rather than only validating their IDs.
-    auto selectedPlan=opa::parseDeepOptions({"48000","127","4096","-18","1000",opa::deepUtf8(progressRoot),"-","-","--training","sine","--seconds","0.25","--tests","linear,static-compression"});
+    auto selectedPlan=opa::parseDeepOptions({"48000","127","4096","-18","1000",opa::deepUtf8(progressRoot),"-","-","--training","sine","--seconds","0.25","--levels","-24,-12","--tests","linear,static-compression"});
     opa::DeepDataset selected(selectedPlan,"test","fixture",0,"Gain","test","fixture");
     selected.capturePoint(g,selected.beginPoint(),{},"");selected.finish();
-    auto result=opa::deepReadProgress(progressRoot,1,6);
-    if(result.points!=1||result.units!=6||!opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/static-compression/static_compressor_point.csv")||
-       opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/dynamics-ramp"))return 47;
+    auto result=opa::deepReadProgress(progressRoot,1,9);
+    if(result.points!=1||result.units!=9||!opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/static-compression/static_compressor_point.csv")||
+       opa::deepfs::exists(progressRoot/"point-1/analyses/level-1/dynamics-ramp")||
+       opa::deepfs::exists(progressRoot/"point-1/analyses/level-2/static-compression")||
+       !opa::deepfs::exists(progressRoot/"point-1/analyses/level-2/linear/measurement.txt"))return 47;
     opa::deepfs::remove_all(progressRoot);
     // Stimulus cache hits must preserve the exact input float32 waveform and never
     // reuse plugin output. A corrupt persistent entry regenerates, not silently loads.

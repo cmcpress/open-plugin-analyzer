@@ -1586,8 +1586,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         result.timeoutMinutes=opa::deepTimeoutMinutes(result.parsed);
         return result;
     }
-    DeepDialogPlan validateDeepTests(DeepDialogPlan request,const String& csv)const{
-        request.options.add("--tests");request.options.add(csv);
+    DeepDialogPlan validateDeepTests(DeepDialogPlan request,const String& csv,const String& density,bool repeatFixed)const{
+        request.options.add("--tests");request.options.add(csv);request.options.add("--density");request.options.add(density);if(repeatFixed)request.options.add("--repeat-fixed");
         auto args=settings();args.add("OPA-preview");args.add(request.id);args.add(request.values);args.addArray(request.options);
         std::vector<std::string> raw;for(auto& a:args)raw.push_back(a.toStdString());
         request.parsed=opa::parseDeepOptions(raw);request.timeoutMinutes=opa::deepTimeoutMinutes(request.parsed);return request;
@@ -1597,7 +1597,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 auto id=request.id,values=request.values;auto plan=request.options;
                 const auto timeoutMinutes=request.timeoutMinutes,expectedPoints=static_cast<int>(request.parsed.pointCount()),expectedUnits=opa::deepWorkUnits(request.parsed);
                 const int rawPerPoint=static_cast<int>(request.parsed.levels.size()*(request.parsed.training.size()+1));
-                const int testsPerPoint=static_cast<int>(request.parsed.levels.size()*request.parsed.selectedTests.size());
+                const int testsPerPoint=static_cast<int>(request.parsed.testsPerPoint());
                 StringArray command{this->clap()?"--deep-clap":"--deep-vst3",this->currentPath,String(this->types.getSelectedId()-1)};
                 command.addArray(this->settings());auto worker=this->tool();StringArray state;this->appendPluginSettings(state);
                 this->chooseDeepDatasetFolder("Choose parent folder for new dataset",[safe,key,command,worker,state,id,values,plan,timeoutMinutes,expectedPoints,expectedUnits,rawPerPoint,testsPerPoint](File parent)mutable{
@@ -1639,7 +1639,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 });
     }
     struct DeepTestPanel final:Component{
-        ComboBox presets;
+        ComboBox presets,density;
+        ToggleButton repeatFixed{"Repeat fixed-range tests at every level"};
         TextEditor name;
         TextButton save{"Save preset"},clear{"Clear all"},all{"Select all"};
         Label message;
@@ -1654,7 +1655,10 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 auto box=std::make_unique<ToggleButton>(titles[i]);box->onClick=[this]{if(changed)changed();};
                 addAndMakeVisible(*box);boxes.push_back(std::move(box));
             }
-            for(auto* c:std::initializer_list<Component*>{&presets,&name,&save,&clear,&all,&message})addAndMakeVisible(c);
+            for(auto* c:std::initializer_list<Component*>{&presets,&density,&repeatFixed,&name,&save,&clear,&all,&message})addAndMakeVisible(c);
+            density.addItem("Compact grids",1);density.addItem("Standard grids",2);density.addItem("Fine grids",3);density.addItem("Adaptive frequency sweep",4);
+            density.setSelectedId(2,dontSendNotification);density.onChange=[this]{if(changed)changed();};
+            repeatFixed.onClick=[this]{if(changed)changed();};
             name.setTextToShowWhenEmpty("User preset name",muted);
             message.setColour(Label::textColourId,accent);
             auto add=[&](String title,String csv){lists.add(csv);presets.addItem(title,lists.size());};
@@ -1685,7 +1689,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 presets.setSelectedItemIndex(found,dontSendNotification);
                 message.setText("Saved: "+n,dontSendNotification);
             };
-            setSize(620,400);
+            setSize(620,432);
         }
         bool valid(const String& list)const{
             if(list=="-")return true;
@@ -1694,6 +1698,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             for(auto& t:tokens){if(!ids.contains(t)||seen.contains(t))return false;seen.add(t);}
             return !tokens.isEmpty();
         }
+        String densityId()const{const StringArray ids{"compact","standard","fine","adaptive"};return ids[std::clamp(density.getSelectedId()-1,0,3)];}
         String csv()const{
             StringArray selected;
             for(int i=0;i<ids.size();++i)if(boxes[static_cast<std::size_t>(i)]->getToggleState())selected.add(ids[i]);
@@ -1707,6 +1712,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto r=getLocalBounds().reduced(3);
             auto top=r.removeFromTop(32);all.setBounds(top.removeFromRight(88).reduced(2));clear.setBounds(top.removeFromRight(88).reduced(2));presets.setBounds(top.reduced(2));
             auto edit=r.removeFromTop(32);save.setBounds(edit.removeFromRight(110).reduced(2));name.setBounds(edit.reduced(2));
+            auto resolution=r.removeFromTop(32);density.setBounds(resolution.removeFromLeft(215).reduced(2));repeatFixed.setBounds(resolution.reduced(2));
             message.setBounds(r.removeFromBottom(24));
             for(int i=0;i<13;++i){auto row=r.removeFromTop(23);boxes[static_cast<std::size_t>(i)]->setBounds(row.removeFromLeft(row.getWidth()/2));if(i+13<ids.size())boxes[static_cast<std::size_t>(i+13)]->setBounds(row);}
         }
@@ -1725,10 +1731,11 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto validate=[safe,request,panelPtr=panel.get(),summaryPtr=summary.get(),dialog]()mutable{
                 auto* v=safe.getComponent();if(!v)return;
                 try{
-                    auto plan=v->validateDeepTests(request,panelPtr->csv());
-                    auto count=plan.parsed.pointCount()*plan.parsed.levels.size()*plan.parsed.selectedTests.size();
+                    auto plan=v->validateDeepTests(request,panelPtr->csv(),panelPtr->densityId(),panelPtr->repeatFixed.getToggleState());
+                    auto count=plan.parsed.pointCount()*plan.parsed.testsPerPoint();
+                    auto cells=plan.parsed.pointCount()*plan.parsed.gridCellsPerPoint();
                     summaryPtr->setColour(Label::textColourId,accent);
-                    summaryPtr->setText(String(static_cast<int>(count))+" planned analyses | "+String(opa::deepWorkUnits(plan.parsed))+" work units\nSix-hour safety watchdog; cancel at any time.",dontSendNotification);
+                    summaryPtr->setText(String(static_cast<int>(count))+" analyses | "+String(static_cast<int>(cells))+" frequency/IMD grid cells (max)\nSix-hour safety watchdog; cancel at any time.",dontSendNotification);
                     dialog->getButton("Choose folder")->setEnabled(true);
                 }catch(const std::exception& e){summaryPtr->setColour(Label::textColourId,Colours::orange);summaryPtr->setText(String::fromUTF8(e.what()),dontSendNotification);dialog->getButton("Choose folder")->setEnabled(false);}
             };
@@ -1736,7 +1743,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             dialog->enterModalState(true,ModalCallbackFunction::create([safe,request,key,panel,summary](int result)mutable{
                 auto* v=safe.getComponent();if(!v||v->busy||v->pluginKey()!=key)return;
                 if(result!=1){v->status.setText("Deep Capture cancelled",dontSendNotification);return;}
-                try{v->launchDeepPlan(v->validateDeepTests(request,panel->csv()),key);}
+                try{v->launchDeepPlan(v->validateDeepTests(request,panel->csv(),panel->densityId(),panel->repeatFixed.getToggleState()),key);}
                 catch(const std::exception& e){v->status.setText("Deep Capture plan: "+String::fromUTF8(e.what()),dontSendNotification);}
             }),true);
         });
@@ -1942,7 +1949,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     auto snapshot=opa::deepReadProgress(std::filesystem::u8path(deepProgressFolder.getFullPathName().toStdString()),deepExpectedPoints,deepExpectedUnits,deepProgressState);
                     if(snapshot.points>deepProgressState.points)deepLastPointElapsed=elapsed;
                     deepProgressState=std::move(snapshot);
-                    deepProgressFraction=deepProgressState.units==deepExpectedUnits?1.0:std::min(0.99,double(deepProgressState.units)/std::max(1,deepExpectedUnits));
+                    const double partialTest=deepProgressState.cellTotal>0?double(deepProgressState.cellDone)/deepProgressState.cellTotal:0.;
+                    deepProgressFraction=deepProgressState.units==deepExpectedUnits?1.0:std::min(0.99,(deepProgressState.units+partialTest)/std::max(1,deepExpectedUnits));
                     auto remaining=opa::deepRemainingSeconds(deepExpectedPoints,deepProgressState.points,elapsed,deepLastPointElapsed);
                     auto duration=[](int seconds){return String(seconds/60)+"m "+String(seconds%60)+"s";};
                     String eta=remaining?(*remaining==0?String("Finalising"):String("~")+duration(*remaining)+" left"):String("Estimating time");
@@ -3078,6 +3086,9 @@ public:
                         panel->presets.setSelectedItemIndex(saved,dontSendNotification);panel->presets.onChange();
                         if(panel->csv()!="linear,static-compression")return 1;
                     }
+                    panel->density.setSelectedId(4,dontSendNotification);panel->density.onChange();
+                    panel->repeatFixed.setToggleState(true,dontSendNotification);panel->repeatFixed.onClick();
+                    if(panel->densityId()!="adaptive"||!panel->repeatFixed.getToggleState())return 1;
                     panel->apply("-");if(panel->changed)panel->changed();
                     if(!dialog->getButton("Choose folder")->isEnabled())return 1;
                     testPhase=testPhase==24?19:22;dialog->exitModalState(1);return -1;
