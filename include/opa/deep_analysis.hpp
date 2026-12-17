@@ -4,6 +4,7 @@
 #include "opa/measurement_csv.hpp"
 #include "opa/null_test.hpp"
 #include "opa/deep_timing.hpp"
+#include "opa/transient_history.hpp"
 #include <bit>
 #include <algorithm>
 #include <filesystem>
@@ -96,7 +97,10 @@ inline std::vector<DeepAnalysisTask> deepAnalysisCatalogue(const ProbeSettings& 
     if(ramp!=tasks.end()){
         ramp->staticWithRamp=false;
         auto stat=*ramp;stat.id="static-compression";stat.marker="static_compressor_end";
-        tasks.push_back(std::move(stat));
+        auto history=stat;history.id="transient-history";history.marker="transient_history_end";
+        history.options=deepDecimal(base.spec.sampleRate)+" "+std::to_string(base.spec.blockSize)+" transient-history-v1";
+        history.settings.dynamicsRamp=false;
+        tasks.push_back(std::move(stat));tasks.push_back(std::move(history));
     }
     return tasks;
 }
@@ -119,13 +123,14 @@ inline std::vector<DeepAnalysisTask> deepSelectedAnalysisPlan(const ProbeSetting
 // These jobs use their own absolute levels or silence, not the selected raw input level.
 // Keep repeated measurements available explicitly for repeatability studies.
 inline bool deepFixedRangeTest(const std::string& id){
-    return id=="static-compression"||id=="dynamics-ramp"||id=="dynamics-step"||
+    return id=="transient-history"||id=="static-compression"||id=="dynamics-ramp"||id=="dynamics-step"||
            id=="level-sweep"||id=="distortion-map"||id=="imd-level"||id=="imd-map"||
            id=="noise-level"||id=="noise-silent";
 }
 // Exact grid cell count, or upper bound for explicitly adaptive sweep.
 inline std::size_t deepGridCells(const DeepAnalysisTask& job){
     const auto& s=job.settings;
+    if(job.id=="transient-history")return 2;
     if(job.id=="static-compression"||(job.id=="dynamics-ramp"&&job.staticWithRamp))return 2*staticObservationCount(job.staticObservation);
     if(job.adaptiveFrequency)return 96;
     if(s.sweep)return 13;
@@ -315,9 +320,60 @@ inline void exportSharedImdUsage(const DeepSharedImd* cache,const std::string& t
 }
 // Use the original measurement engine. Only expected domain unavailability
 // is skipped; unexpected processing or I/O failures abort the dataset.
+inline std::string exportTransientHistory(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing,const std::function<void(std::size_t,std::size_t)>& onCell){
+    const auto spec=job.settings.spec;
+    double outputSeconds=0;auto started=DeepClock::now();
+    std::ostringstream summary;summary.imbue(std::locale::classic());
+    summary<<"protocol=transient-history-v1\nsample_rate="<<spec.sampleRate<<"\nblock_size="<<spec.blockSize<<"\n";
+    for(unsigned probe=0;probe<2;++probe){
+        auto generating=DeepClock::now();
+        auto r=cachedTransientHistory(spec,probe!=0);
+        if(timing)timing->stimulus+=deepSeconds(generating);
+        renderTransientHistory(p,spec,r);
+        auto name=probe?"broadband":"carrier";
+        auto exporting=DeepClock::now();
+        const auto channels=r.rightOutput.empty()?1:2;
+        const auto bytes=2*(56ull+4ull*channels*r.input.size());
+        if(bytes>deepAnalysisBudget-used||std::filesystem::space(dir).available<bytes+1024*1024)throw std::runtime_error("Transient WAVs exceed analysis budget or available disk space");
+        writeFloatWav(dir/(std::string(name)+"-input.wav"),static_cast<unsigned>(spec.sampleRate),r.input,r.rightInput);
+        writeFloatWav(dir/(std::string(name)+"-output.wav"),static_cast<unsigned>(spec.sampleRate),r.output,r.rightOutput);
+        used+=bytes;
+        std::ostringstream events;events.imbue(std::locale::classic());
+        events<<"event_index,event,start_frame,frames,nominal_peak_dbfs,output_start_frame_reported_latency\n";
+        for(std::size_t j=0;j<r.events.size();++j){
+            const auto& e=r.events[j];events<<j<<','<<e.label<<','<<e.start<<','<<e.frames<<','<<e.peakDb<<','<<e.start+r.latency<<'\n';
+        }
+        deepAnalysisWrite(dir/(std::string(name)+"-events.csv"),events.str(),used);
+        summary<<name<<"_latency_samples="<<r.latency<<"\n"<<name<<"_channels="<<channels<<"\n"<<name<<"_active_frames="<<r.activeFrames<<"\n"<<name<<"_total_frames="<<r.input.size()<<"\n";
+        outputSeconds+=deepSeconds(exporting);
+        if(!probe){
+            summary<<"carrier_frequency_hz="<<deepDecimal(spec.sampleRate/r.period)<<"\ncarrier_cycle_frames="<<r.period<<"\n";
+            std::ostringstream gain;gain.imbue(std::locale::classic());gain<<std::setprecision(10);
+            gain<<"event_index,start_frame,center_ms,fundamental_gain_left_db,fundamental_gain_right_db\n";
+            for(std::size_t j=0;j<r.events.size();++j){
+                const auto& e=r.events[j];
+                for(auto i=e.start;i<e.start+e.frames;i+=r.period){
+                    gain<<j<<','<<i<<','<<1000*(i+.5*r.period)/spec.sampleRate<<','<<transientCycleGain(r,i,r.output)<<',';
+                    if(channels==2)gain<<transientCycleGain(r,i,r.rightOutput);
+                    gain<<'\n';
+                }
+            }
+            exporting=DeepClock::now();deepAnalysisWrite(dir/"carrier-cycle-gain.csv",gain.str(),used);outputSeconds+=deepSeconds(exporting);
+        }
+        if(onCell)onCell(probe+1,2);
+    }
+    summary<<"transient_history_end=1\n";
+    auto exporting=DeepClock::now();
+    deepAnalysisWrite(dir/"measurement.txt",summary.str(),used);
+    for(auto& table:measurementTables(summary.str(),{{"analysis_id",job.id},{"arguments",job.options},{"measurement_scope","setting_fixed_range"},{"requested_sample_rate",deepDecimal(spec.sampleRate)},{"requested_block_size",std::to_string(spec.blockSize)}}))deepAnalysisWrite(dir/(table.id+".csv"),table.csv,used);
+    outputSeconds+=deepSeconds(exporting);
+    if(timing){timing->output=outputSeconds;timing->compute=std::max(0.,deepSeconds(started)-timing->setup-timing->process-timing->stimulus-outputSeconds);}
+    return "complete";
+}
 inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,const std::filesystem::path& dir,std::uint64_t& used,DeepTiming* timing=nullptr,const std::function<void(std::size_t,std::size_t)>& onCell={},DeepSharedTone* sharedTone=nullptr,DeepSharedGrid* sharedGrid=nullptr,DeepSharedImd* sharedImd=nullptr){
     if(job.stereoOnly&&!p.supportsStereo())return "not_applicable_mono";
     if(!std::filesystem::create_directory(dir))throw std::runtime_error("Cannot create analysis folder");
+    if(job.id=="transient-history")return exportTransientHistory(p,job,dir,used,timing,onCell);
     std::ostringstream out;out.imbue(std::locale::classic());
     auto measuring=DeepClock::now();
     try{

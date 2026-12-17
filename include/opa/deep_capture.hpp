@@ -189,7 +189,7 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
         }else if(flag=="--repeat-fixed"&&!o.repeatFixed){o.repeatFixed=true;
         }else if(flag=="--tests"&&i<args.size()&&!analysisSeen){
             analysisSeen=true;o.analysis="custom";auto list=args[i++];
-            if(list!="-")o.selectedTests=deepTokens(list,25);
+            if(list!="-")o.selectedTests=deepTokens(list,deepAnalysisIds().size());
         }else if(flag=="--analysis"&&i<args.size()&&!analysisSeen){
             analysisSeen=true;o.analysis=args[i++];
             if(o.analysis!="none"&&o.analysis!="core"&&o.analysis!="full")throw std::invalid_argument("Analysis profile must be none, core or full");

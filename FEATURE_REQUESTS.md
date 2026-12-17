@@ -20,8 +20,8 @@ This is a living backlog for OpenPluginAnalyzer (OPA), separate from ROADMAP.md 
 | FR-002 | Configurable and adaptive dynamics observation | P1 | Implemented in software Deep Capture (v0.1.67; static adaptive, fixed step/ramp; verification pending) |
 | FR-003 | Deep Capture dataset inspector and comparison | P1 | Partially implemented (v0.1.68 offline tables/plot/integrity and strict comparison; expanded views pending) |
 | FR-004 | Repeatability, uncertainty and measurement validity | P1 | Accepted |
-| FR-005 | Dedicated dynamic excitation and memory measurements | P1 | Accepted |
-| FR-006 | Sample-rate-aware extended measurement bandwidth | P2 | Accepted |
+| FR-005 | Dedicated dynamic excitation and memory measurements | P1 | In progress (v0.1.77 transient history) |
+| FR-006 | Sample-rate and oversampling matrix; extended bandwidth | P1 | Accepted, priority next |
 | FR-007 | Stereo dynamics and sidechain testing | P2 | Accepted |
 | FR-008 | Capture presets, preflight and recoverable capture plans | P2 | In progress (v0.1.73 unified software setup; CI pending) |
 | FR-009 | Advanced hardware capture and calibrated matching | P3 | Accepted |
@@ -158,3 +158,7 @@ FR-008: corrected clipped v0.1.74 window with dedicated resizable modal and scro
 ### v0.1.76 — Windows compile repair (2026-12-17)
 
 FR-008: renamed local compact-dialog smoke-test variable to avoid Windows SDK small macro; all other v0.1.75 jobs passed. No UI or capture behaviour change.
+
+### v0.1.77 — required replication coverage (2026-12-17)
+
+FR-005: in progress; first continuous transient-burst/history protocol implemented and locally tested. Explicitly requires level-, duration-, history- and programme-dependent dynamics, fast/slow attack and release; retain raw evidence and extend when behaviour is unresolved. FR-006: elevated to P1 by owner. Automate sample-rate and oversampling-mode matrix with independently prepared target, actual sample rate/control readback, latency, preserved bandwidth/aliasing and duration-aware measurement at each rate. Do not infer oversampling implementation or simply resample 48 kHz measurements. FR-007: independent stereo/sidechain excitation remains outstanding. Do not claim existing capture sufficient for universal accurate effect recreation.

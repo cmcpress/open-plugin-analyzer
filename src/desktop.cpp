@@ -1718,7 +1718,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         File directory;
         std::function<void()> changed;
         DeepTestPanel(File dir,bool vst3):directory(std::move(dir)){
-            const StringArray titles{"Frequency / phase","Harmonic distortion","Stereo transfer","IMD (two-tone)","Hammerstein kernels","Attack / release","Silent noise","Mono impulse / decay","Broadband transfer","Stereo broadband","Aliasing","Waveform scope","Level sweep","Frequency sweep","Distortion map","IMD vs level","IMD vs frequency","IMD frequency / level map","IMD pair map","Transient dynamics ramp","Driven noise","Noise vs level","Spectrogram","Stereo impulse / decay","Static compression curve"};
+            const StringArray titles{"Frequency / phase","Harmonic distortion","Stereo transfer","IMD (two-tone)","Hammerstein kernels","Attack / release","Silent noise","Mono impulse / decay","Broadband transfer","Stereo broadband","Aliasing","Waveform scope","Level sweep","Frequency sweep","Distortion map","IMD vs level","IMD vs frequency","IMD frequency / level map","IMD pair map","Transient dynamics ramp","Driven noise","Noise vs level","Spectrogram","Stereo impulse / decay","Static compression curve","Transient bursts / history"};
             for(auto& id:opa::deepAnalysisIds())ids.add(String::fromUTF8(id.c_str()));
             for(int i=0;i<ids.size();++i){
                 auto box=std::make_unique<ToggleButton>(titles[i]);box->onClick=[this]{if(changed)changed();};
@@ -1736,9 +1736,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto add=[&](String title,String csv){lists.add(csv);presets.addItem(title,lists.size());};
             add("Raw audio only","-");
             add("EQ","linear,stereo,level-sweep");
-            add("Dynamics","linear,harmonic,stereo,dynamics-step,static-compression");
+            add("Dynamics","linear,harmonic,stereo,dynamics-step,static-compression,transient-history");
             add("Saturation / distortion","linear,harmonic,stereo,imd,level-sweep,frequency-sweep,aliasing");
-            add("Hybrid behavioural","linear,harmonic,stereo,imd,dynamics-step,level-sweep,static-compression,aliasing");
+            add("Hybrid behavioural","linear,harmonic,stereo,imd,dynamics-step,level-sweep,static-compression,aliasing,transient-history");
             add("Reverb","linear,stereo,reverb,reverb-stereo");
             add("Comprehensive diagnostics",ids.joinIntoString(","));
             if(directory.isDirectory())for(auto& file:directory.findChildFiles(File::findFiles,false,"*.opa-tests")){

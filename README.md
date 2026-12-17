@@ -374,3 +374,7 @@ The software Deep Capture setup uses a dedicated resizable dialog rather than JU
 ### v0.1.76 — Windows build fix
 
 Rename the compact-dialog smoke-test variable to avoid the Windows SDK small macro collision. No functional or measurement changes.
+
+### v0.1.77 — Transient history
+
+Deep Capture's Dynamics and Hybrid behavioural presets now select Transient bursts / history. Two continuous deterministic probes (coherent carrier and broadband transient sequence) preserve raw unaligned input/output float WAVs, event frame indices, reported latency, and per-carrier-cycle fundamental gain. The probes cover multiple drive levels, 1–500 ms bursts, 5–500 ms conditioning gaps, and a 3-second recovery observation. They reset only between probes. No claim of universally sufficient characterization, instantaneous gain, or sub-cycle fitted time constants. Existing Attack / release remains independently selectable. Transient history uses fixed internal levels and runs once per setting (unless repeat-fixed is enabled). Custom checklist has 26 tests. Legacy core/full behavior is unchanged. Sample-rate and oversampling sweeps still require manual captures; automatic matrix execution and wider nonlinear frequency coverage are next priorities.

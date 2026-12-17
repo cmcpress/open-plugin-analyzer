@@ -296,7 +296,40 @@ static void testResetQualification(){
     args.push_back("--try-light-reset");bool rejected=false;try{parseDeepOptions(args);}catch(const std::invalid_argument&){rejected=true;}if(!rejected)throw std::runtime_error("Duplicate reset flag accepted");
     std::cout<<"reset_qualification_fixture=passed\n";
 }
+class TransientHistoryFixture final:public opa::Processor{
+    double envelope=0;
+public:
+    unsigned resets=0;
+    void prepare(opa::ProcessSpec)override{}
+    void reset()override{envelope=0;++resets;}
+    std::size_t latency()const override{return 0;}
+    void process(std::span<double> b)override{
+        for(auto& x:b){envelope=std::max(std::abs(x),envelope*.9998);x/=1+5*envelope;}
+    }
+};
+static void testTransientHistory(){
+    using namespace opa;
+    for(double rate:{44100.,48000.,96000.}){
+        ProcessSpec spec{rate,127};TransientHistoryFixture p;
+        auto r=makeTransientHistory(spec,false);renderTransientHistory(p,spec,r);
+        if(p.resets!=1||r.output.size()%127||r.events.empty())throw std::runtime_error("Transient continuity");
+        std::vector<TransientEvent> bursts;
+        for(auto e:r.events)if(e.label=="history_burst")bursts.push_back(e);
+        if(bursts.size()!=4)throw std::runtime_error("Transient history schedule");
+        auto a=bursts.front(),b=bursts.back();
+        if(a.frames!=b.frames||!std::equal(r.input.begin()+a.start,r.input.begin()+a.start+a.frames,r.input.begin()+b.start))throw std::runtime_error("History comparison inputs differ");
+        if(std::abs(transientCycleGain(r,a.start,r.output)-transientCycleGain(r,b.start,r.output))<.1)throw std::runtime_error("History dependence not captured");
+    }
+    auto root=deepfs::current_path()/"deep-transient-history-fixture";deepfs::remove_all(root);deepfs::create_directory(root);
+    TransientHistoryFixture p;std::uint64_t used=0;ProbeSettings s;s.spec={48000,512};
+    auto jobs=deepSelectedAnalysisPlan(s,-18,{"transient-history"});
+    unsigned cells=0;
+    auto result=exportDeepAnalysis(p,jobs.front(),root/"history",used,nullptr,[&](auto done,auto total){if(total!=2)throw std::runtime_error("Transient progress");cells=done;});
+    if(result!="complete"||cells!=2||p.resets!=2||!deepHasMarker(deepCheckpointRead(root/"history"/"measurement.txt"),"transient_history_end")||!deepfs::exists(root/"history"/"broadband-output.wav")||!deepfs::exists(root/"history"/"carrier-cycle-gain.csv"))throw std::runtime_error("Transient history export");
+    deepfs::remove_all(root);
+}
 int main(){try{
+    testTransientHistory();
     testResetQualification();
     testSharedTone();
     testSharedGrid();
@@ -365,7 +398,7 @@ int main(){try{
     auto custom=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","0","0,0.25,0.5,0.75,1","--axis","4","0,1","--tests","linear,dynamics-step"});
     if(custom.pointCount()!=10||custom.analysisPlan(-18).size()!=2||opa::deepWorkUnits(custom)!=61)return 38;
     if(!invalid({"--tests","linear,linear"})||!invalid({"--tests","invalid"})||!invalid({"--analysis","full","--tests","linear"}))return 45;
-    auto all=opa::deepAnalysisIds();if(all.size()!=25||opa::deepSelectedAnalysisPlan(o.settings,-18,all).size()!=25)return 46;
+    auto all=opa::deepAnalysisIds();if(all.size()!=26||opa::deepSelectedAnalysisPlan(o.settings,-18,all).size()!=26)return 46;
     // Density policies modify only the explicitly selected grids. Fixed-range
     // tests are scheduled once per setting by default, not by raw input level.
     auto once=opa::parseDeepOptions({"48000","512","65536","-18","1000","dataset","-","-","--levels","-24,-12","--tests","linear,static-compression,frequency-sweep,distortion-map,imd-map"});
