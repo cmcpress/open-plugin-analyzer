@@ -1626,8 +1626,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         result.timeoutMinutes=opa::deepTimeoutMinutes(result.parsed);
         return result;
     }
-    DeepDialogPlan validateDeepTests(DeepDialogPlan request,const String& csv,const String& density,bool repeatFixed,const StringArray& dynamics)const{
-        request.options.add("--tests");request.options.add(csv);request.options.add("--density");request.options.add(density);if(repeatFixed)request.options.add("--repeat-fixed");request.options.addArray(dynamics);
+    DeepDialogPlan validateDeepTests(DeepDialogPlan request,const String& csv,const String& density,bool repeatFixed,const StringArray& dynamics,bool tryLightReset=false)const{
+        request.options.add("--tests");request.options.add(csv);request.options.add("--density");request.options.add(density);if(repeatFixed)request.options.add("--repeat-fixed");request.options.addArray(dynamics);if(tryLightReset)request.options.add("--try-light-reset");
         auto args=settings();args.add("OPA-preview");args.add(request.id);args.add(request.values);args.addArray(request.options);
         std::vector<std::string> raw;for(auto& a:args)raw.push_back(a.toStdString());
         request.parsed=opa::parseDeepOptions(raw);request.timeoutMinutes=opa::deepTimeoutMinutes(request.parsed);return request;
@@ -1708,7 +1708,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     }
     struct DeepTestPanel final:Component{
         ComboBox presets,density;
-        ToggleButton repeatFixed{"Repeat fixed-range tests at every level"};
+        ToggleButton repeatFixed{"Repeat fixed-range tests at every level"},lightReset{"Try faster VST3 resets (experimental)"};
         TextEditor name;
         TextButton save{"Save preset"},clear{"Clear all"},all{"Select all"},dynamicConfig{"Dynamics settings..."};
         String staticConfig="-60,0,1,0.5,3,0.02,adaptive",stepConfig="-36,-6,0.5,1,3,0.1",rampConfig="-60,0,0.25,1,1";
@@ -1717,7 +1717,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         StringArray ids,lists;
         File directory;
         std::function<void()> changed;
-        DeepTestPanel(File dir):directory(std::move(dir)){
+        DeepTestPanel(File dir,bool vst3):directory(std::move(dir)){
             const StringArray titles{"Frequency / phase","Harmonic distortion","Stereo transfer","IMD (two-tone)","Hammerstein kernels","Attack / release","Silent noise","Mono impulse / decay","Broadband transfer","Stereo broadband","Aliasing","Waveform scope","Level sweep","Frequency sweep","Distortion map","IMD vs level","IMD vs frequency","IMD frequency / level map","IMD pair map","Transient dynamics ramp","Driven noise","Noise vs level","Spectrogram","Stereo impulse / decay","Static compression curve"};
             for(auto& id:opa::deepAnalysisIds())ids.add(String::fromUTF8(id.c_str()));
             for(int i=0;i<ids.size();++i){
@@ -1725,6 +1725,9 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 addAndMakeVisible(*box);boxes.push_back(std::move(box));
             }
             for(auto* c:std::initializer_list<Component*>{&presets,&density,&repeatFixed,&name,&save,&clear,&all,&message,&dynamicConfig})addAndMakeVisible(c);
+            if(vst3)addAndMakeVisible(lightReset);
+            lightReset.setTooltip("Opt-in: compare light stop/start with full reset for each setting; fall back on mismatch. Finite check, not a universal guarantee.");
+            lightReset.onClick=[this]{if(changed)changed();};
             density.addItem("Compact grids",1);density.addItem("Standard grids",2);density.addItem("Fine grids",3);density.addItem("Adaptive frequency sweep",4);
             density.setSelectedId(2,dontSendNotification);density.onChange=[this]{if(changed)changed();};
             repeatFixed.onClick=[this]{if(changed)changed();};
@@ -1815,7 +1818,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto top=r.removeFromTop(32);all.setBounds(top.removeFromRight(88).reduced(2));clear.setBounds(top.removeFromRight(88).reduced(2));presets.setBounds(top.reduced(2));
             auto edit=r.removeFromTop(32);save.setBounds(edit.removeFromRight(110).reduced(2));name.setBounds(edit.reduced(2));
             auto resolution=r.removeFromTop(32);density.setBounds(resolution.removeFromLeft(215).reduced(2));repeatFixed.setBounds(resolution.reduced(2));
-            auto dynamicsRow=r.removeFromTop(32);dynamicConfig.setBounds(dynamicsRow.reduced(2));
+            auto dynamicsRow=r.removeFromTop(32);if(lightReset.isVisible())lightReset.setBounds(dynamicsRow.removeFromRight(310).reduced(2));dynamicConfig.setBounds(dynamicsRow.reduced(2));
             message.setBounds(r.removeFromBottom(24));
             for(int i=0;i<13;++i){auto row=r.removeFromTop(23);boxes[static_cast<std::size_t>(i)]->setBounds(row.removeFromLeft(row.getWidth()/2));if(i+13<ids.size())boxes[static_cast<std::size_t>(i+13)]->setBounds(row);}
         }
@@ -1823,8 +1826,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     struct DeepSetupPanel final:Component{
         DeepParameterPanel parameters;
         DeepTestPanel tests;
-        DeepSetupPanel(const StringArray& labels,const String& inputLevel,File directory)
-            :parameters(labels,inputLevel),tests(std::move(directory)){
+        DeepSetupPanel(const StringArray& labels,const String& inputLevel,File directory,bool vst3)
+            :parameters(labels,inputLevel),tests(std::move(directory),vst3){
             addAndMakeVisible(parameters);addAndMakeVisible(tests);setSize(1040,480);
         }
         void resized()override{
@@ -1848,7 +1851,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             auto* dialog=new AlertWindow("Deep Capture","Choose controls, input signals and measurement tests. Pink noise is reserved for verification.",MessageBoxIconType::NoIcon,this);
             auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("capture-presets");
             if(workflowTest)dir=stateDirectory.getChildFile("capture-presets");
-            auto panel=std::make_shared<DeepSetupPanel>(labels,String(level.getSelectedId()-101),dir);
+            auto panel=std::make_shared<DeepSetupPanel>(labels,String(level.getSelectedId()-101),dir,!clap());
             dialog->addCustomComponent(panel.get());
             dialog->addButton("Choose folder",1,KeyPress(KeyPress::returnKey));
             dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
@@ -1857,7 +1860,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 auto* self=safe.getComponent();
                 if(!self)throw std::runtime_error("Capture target unavailable");
                 return self->validateDeepTests(self->readDeepDialogPlan(p->parameters,ids),
-                    p->tests.csv(),p->tests.densityId(),p->tests.repeatFixed.getToggleState(),p->tests.dynamicsArgs());
+                    p->tests.csv(),p->tests.densityId(),p->tests.repeatFixed.getToggleState(),p->tests.dynamicsArgs(),p->tests.lightReset.getToggleState());
             };
             auto refreshPlan=[readPlan,dialog,p=panel.get()]{
                 auto& summary=p->parameters.summary;

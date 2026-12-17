@@ -488,6 +488,7 @@ int main(int argc,char** argv)
         if(mode=="--deep-clap"){
             std::vector<std::string> args;for(int i=4;i<argc;++i)args.push_back(utf8(fs::path(argv[i])));
             auto o=opa::parseDeepOptions(args);
+            if(o.tryLightReset)throw std::invalid_argument("Light reset is VST3 only");
             opa::DeepDataset ds(o,"CLAP",utf8(fs::path(argv[2])),static_cast<unsigned>(index),desc->name?desc->name:"",OPA_APP_VERSION,desc->id);
             o.state=ds.baseState();
             for(std::size_t i=ds.completedPoints();i<o.pointCount();++i){

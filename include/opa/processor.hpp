@@ -7,11 +7,13 @@
 #include <stdexcept>
 namespace opa {
 struct ProcessSpec { double sampleRate=48000; std::size_t blockSize=512; };
+struct ResetBreakdown { double flushSeconds=0,hostSeconds=0; unsigned fullCalls=0,lightCalls=0; };
 class Processor {
 public:
     virtual ~Processor()=default;
     virtual void prepare(ProcessSpec)=0;
     virtual void reset()=0;
+    virtual ResetBreakdown lastResetBreakdown()const{return {};} 
     // In-place, mono input duplicated by a stereo adapter if needed.
     virtual void process(std::span<double> block)=0;
     virtual bool supportsStereo() const { return false; }

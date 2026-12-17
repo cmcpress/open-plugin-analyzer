@@ -5,6 +5,7 @@
 #include "opa/null_test.hpp"
 #include "opa/deep_capture.hpp"
 #include "opa/deep_validation.hpp"
+#include "opa/reset_qualification.hpp"
 #ifdef OPA_MIXED_CHAIN
 #include "opa/clap_chain.hpp"
 #endif
@@ -16,6 +17,8 @@
 #ifdef OPA_WITH_VST3
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#define JUCE_VST3HEADERS_INCLUDE_HEADERS_ONLY 1
+#include <juce_audio_processors/format_types/juce_VST3Headers.h>
 #include <algorithm>
 #include <memory>
 #include <cstring>
@@ -171,6 +174,8 @@ class Vst3Processor final : public opa::Processor {
     bool prepared_=false;
     opa::ProcessSpec preparedSpec_{};
     ParameterSnapshot pending_;
+    bool lightReset_=false;
+    opa::ResetBreakdown resetDetail_;
 public:
     explicit Vst3Processor(std::unique_ptr<juce::AudioPluginInstance> instance,const juce::File& state={}):instance_(std::move(instance)){
         if(state!=juce::File{})pending_=loadState(*instance_,state);
@@ -178,6 +183,7 @@ public:
     ~Vst3Processor() override { if(prepared_) instance_->releaseResources(); }
     void prepare(opa::ProcessSpec spec) override {
         if(prepared_&&spec.sampleRate==preparedSpec_.sampleRate&&spec.blockSize==preparedSpec_.blockSize)return;
+        lightReset_=false;
         if(prepared_) {pending_=captureParameters(*instance_);flushEditorChanges();instance_->releaseResources();prepared_=false;}
         auto layout=instance_->getBusesLayout();
         if(layout.inputBuses.isEmpty()||layout.outputBuses.isEmpty())
@@ -218,7 +224,47 @@ public:
     }
     juce::AudioPluginInstance& instance(){return *instance_;}
     void flushEditorChanges(){if(prepared_){std::vector<double> silence(static_cast<std::size_t>(std::max(1,buffer_.getNumSamples())));process(silence);}}
-    void reset() override {flushEditorChanges();instance_->reset();}
+    // Only called synchronously by the offline Deep Capture owner thread; no
+    // concurrent processBlock calls. JUCE's usual full reset remains default.
+    bool nativeLightReset(){
+        auto* component=static_cast<Steinberg::Vst::IComponent*>(instance_->getPlatformSpecificData());
+        if(!component)return false;
+        void* raw=nullptr;
+        if(component->queryInterface(Steinberg::Vst::IAudioProcessor_iid,&raw)!=Steinberg::kResultOk||!raw)return false;
+        auto* processor=static_cast<Steinberg::Vst::IAudioProcessor*>(raw);
+        const auto stopped=processor->setProcessing(false);
+        const auto started=processor->setProcessing(true);
+        processor->release();
+        return stopped==Steinberg::kResultOk&&started==Steinberg::kResultOk;
+    }
+    void fullReset(){flushEditorChanges();instance_->reset();}
+    opa::ResetQualification qualifyLightReset(opa::ProcessSpec spec,const std::function<void()>& verify){
+        lightReset_=false;
+        auto before=captureParameters(*instance_);
+        auto check=[&]{
+            if(verify)verify();
+            auto after=captureParameters(*instance_);
+            if(after.size()!=before.size())throw std::runtime_error("Parameter layout changed during reset qualification");
+            for(std::size_t i=0;i<before.size();++i)
+                if(before[i].index!=after[i].index||before[i].name!=after[i].name||std::abs(before[i].value-after[i].value)>1e-6f)
+                    throw std::runtime_error("Parameter changed during reset qualification");
+        };
+        auto result=opa::qualifyReset(*this,spec,[&]{fullReset();},[&]{flushEditorChanges();return nativeLightReset();},check);
+        check();
+        lightReset_=result.accepted();return result;
+    }
+    void reset() override {
+        resetDetail_={};
+        auto began=opa::DeepClock::now();flushEditorChanges();resetDetail_.flushSeconds=opa::deepSeconds(began);
+        began=opa::DeepClock::now();
+        if(lightReset_&&nativeLightReset())++resetDetail_.lightCalls;
+        else {
+            if(lightReset_){lightReset_=false;std::cerr<<"deep_light_reset_fallback=runtime-failure\n";}
+            instance_->reset();++resetDetail_.fullCalls;
+        }
+        resetDetail_.hostSeconds=opa::deepSeconds(began);
+    }
+    opa::ResetBreakdown lastResetBreakdown()const override{return resetDetail_;}
     std::size_t latency() const override {return static_cast<std::size_t>(std::max(0,instance_->getLatencySamples()));}
     bool supportsStereo() const override {return prepared_&&instance_->getTotalNumInputChannels()==2&&instance_->getTotalNumOutputChannels()==2;}
     void processStereo(std::span<double> l,std::span<double> r) override {
@@ -558,6 +604,18 @@ int main(int argc,char** argv)
                         std::ostringstream params;params.imbue(std::locale::classic());params<<std::setprecision(17)<<"id,name,value\n";
                         for(auto& row:snapshot)params<<row.index<<','<<opa::csvCell(row.name.toStdString())<<','<<row.value<<'\n';
                         opa::deepWrite(dir/"parameters.csv",params.str());
+                        if(o.tryLightReset){
+                            ds.resetQualificationProgress();
+                            auto began=opa::DeepClock::now();
+                            std::cout<<"deep_reset_qualifying="<<point+1<<std::endl;
+                            auto result=stage.qualifyLightReset(o.settings.spec,verify);
+                            std::ostringstream report;report.imbue(std::locale::classic());report<<std::setprecision(17)
+                                <<"field,value\nstatus,"<<result.status<<"\nmax_absolute_difference,"<<result.maxDifference
+                                <<"\nqualification_seconds,"<<opa::deepSeconds(began)<<"\nfull_reset_calls,"<<result.fullCalls<<"\nfull_reset_seconds,"<<result.fullSeconds
+                                <<"\nlight_reset_calls,"<<result.lightCalls<<"\nlight_reset_seconds,"<<result.lightSeconds<<"\n";
+                            opa::deepWrite(dir/"reset-qualification.csv",report.str());
+                            std::cout<<"deep_reset_qualification="<<result.status<<std::endl;
+                        }
                         ds.capturePoint(stage,dir,actual,"state.opa-state",verify);
                     }
                     window.reset();processor.reset();

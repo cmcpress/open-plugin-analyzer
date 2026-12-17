@@ -25,7 +25,7 @@ This is a living backlog for OpenPluginAnalyzer (OPA), separate from ROADMAP.md 
 | FR-007 | Stereo dynamics and sidechain testing | P2 | Accepted |
 | FR-008 | Capture presets, preflight and recoverable capture plans | P2 | In progress (v0.1.73 unified software setup; CI pending) |
 | FR-009 | Advanced hardware capture and calibrated matching | P3 | Accepted |
-| FR-010 | Shared measurement acquisitions and capture throughput | P1 | In progress (v0.1.73 Drum Toaster reset bottleneck identified) |
+| FR-010 | Shared measurement acquisitions and capture throughput | P1 | In progress (v0.1.74 opt-in qualified reset; commercial benchmark pending) |
 
 ## FR-001 — Effective compression ratio versus input level
 
@@ -146,3 +146,7 @@ Local g++ Deep Capture regression passed three times after final test expansion:
 ### v0.1.73 — unified Deep Capture setup and first Drum Toaster timings (2026-12-17)
 
 FR-008: owner requested presets and checkboxes on the first window; consolidated into one configuration modal with unchanged controls, live full-plan validation and direct folder selection. FR-010: first Drum Toaster capture (v0.1.72) completed 50 of 50 analyses, 15 pairs and five settings. Setting totals 2342.67 s; measured tasks 2288.88 s, 275 adapter resets 1956.17 s, adapter process 303.05 s, stimulus 0.044 s, host compute 19.12 s, export 10.01 s. IMD map 1154.27 s and level sweep 492.89 s. Reset/flush investigation is the highest-impact next performance step; do not infer that removing resets is valid. All 610 static observations marked settled, all 305 local ratio regressions valid (internal criteria, not independent reference validation).
+
+### v0.1.74 — reset overhead (2026-12-17)
+
+FR-010: isolated JUCE's full VST3 reset lifecycle (deactivation/reactivation in addition to stop/start). Added default-strict profiling of pre-reset flush and host call plus opt-in lightweight stop/start, guarded per setting by exact finite waveform comparison and parameter/latency/layout checks, automatic fallback and explicit provenance. Do not equate finite qualification with universal independence. Prior Drum Toaster 275-reset timing remains the baseline; real performance savings and equivalence pending.

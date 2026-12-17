@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/deep_capture.hpp"
+#include "opa/reset_qualification.hpp"
 #include "opa/deep_validation.hpp"
 #include "opa/hardware_deep.hpp"
 #include "opa/hardware_null.hpp"
@@ -267,7 +268,36 @@ static void testScalarToneSharing(){
     }
     deepfs::remove_all(root);
 }
+static void testResetQualification(){
+    using namespace opa;
+    struct Fixture final:Processor{
+        double z=0;bool changing=false,silent=false;unsigned resets=0;std::size_t delay=0;
+        void prepare(ProcessSpec)override{}
+        void reset()override{z=changing?0.01*++resets:0;}
+        void process(std::span<double> x)override{for(auto& v:x){z=.99*z+.01*v;v=silent?0:std::tanh(z+v);}}
+        std::size_t latency()const override{return delay;}
+        ResetBreakdown lastResetBreakdown()const override{return {.001,.002,1,0};}
+    } p;
+    ProcessSpec spec{48000,127};
+    auto full=[&]{p.reset();};
+    auto good=[&]{p.reset();return true;};
+    auto bad=[&]{return true;};
+    if(!qualifyReset(p,spec,full,good).accepted())throw std::runtime_error("Qualified reset rejected");
+    auto mismatch=qualifyReset(p,spec,full,bad);
+    if(mismatch.status!="light-reset-mismatch"||mismatch.maxDifference<=0)throw std::runtime_error("Uncleared memory accepted");
+    if(qualifyReset(p,spec,full,[]{return false;}).status!="light-reset-unavailable")throw std::runtime_error("Unavailable reset accepted");
+    p.changing=true;if(qualifyReset(p,spec,full,good).status!="full-reset-not-repeatable")throw std::runtime_error("Unrepeatable baseline accepted");
+    p.changing=false;p.silent=true;if(qualifyReset(p,spec,full,good).status!="no-observable-output")throw std::runtime_error("Silent qualification accepted");
+    p.silent=false;p.delay=48001;if(qualifyReset(p,spec,full,good).status!="latency-too-long")throw std::runtime_error("Long latency qualification accepted");
+    DeepTiming timing;TimedDeepProcessor timed(p,timing,48000);timed.reset();timed.reset();
+    if(timing.resetCalls!=2||timing.resetDetail.fullCalls!=2||timing.resetDetail.lightCalls!=0||timing.resetDetail.flushSeconds!=.002||timing.resetDetail.hostSeconds!=.004)throw std::runtime_error("Reset breakdown not accumulated");
+    auto args=std::vector<std::string>{"48000","127","4096","-18","1000","reset-fixture","-","-","--try-light-reset"};
+    auto plan=parseDeepOptions(args);if(!plan.tryLightReset||plan.resumeRequest.back()!="--try-light-reset")throw std::runtime_error("Reset option lost");
+    args.push_back("--try-light-reset");bool rejected=false;try{parseDeepOptions(args);}catch(const std::invalid_argument&){rejected=true;}if(!rejected)throw std::runtime_error("Duplicate reset flag accepted");
+    std::cout<<"reset_qualification_fixture=passed\n";
+}
 int main(){try{
+    testResetQualification();
     testSharedTone();
     testSharedGrid();
     testSharedImd();

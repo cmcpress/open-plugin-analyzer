@@ -35,7 +35,7 @@ struct DeepOptions{
     std::string analysis="none";
     std::vector<std::string> selectedTests;
     std::string density="standard";
-    bool repeatFixed=false;
+    bool repeatFixed=false,tryLightReset=false;
     StaticObservation staticObservation;
     DeepDynamicObservation stepObservation{-36,-6,.5,1,3,.1},rampObservation{-60,0,.25,1,1,.1};
     std::vector<DeepAnalysisTask> analysisPlan(double db)const{
@@ -153,6 +153,7 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
     for(std::size_t i=8;i<args.size();){
         auto start=i;auto flag=args[i++];
         if(flag=="--resume"&&i<args.size()&&o.resume.empty()){o.resume=deepfs::u8path(args[i++]);if(o.resume.empty())throw std::invalid_argument("Missing resume source");}
+        else if(flag=="--try-light-reset"&&!o.tryLightReset)o.tryLightReset=true;
         else if(flag=="--state"&&i<args.size()&&o.state.empty())o.state=deepfs::u8path(args[i++]);
         else if(flag=="--stimulus-cache"&&i<args.size()&&o.stimulusCache.empty()){o.stimulusCache=deepfs::u8path(args[i++]);if(o.stimulusCache.empty())throw std::invalid_argument("Empty stimulus cache path");}
         else if(flag=="--param"&&i+1<args.size()){
@@ -318,7 +319,7 @@ class DeepDataset{
         // diagnostic file must not invalidate otherwise successful measurements.
         try{
             std::ofstream row(o_.folder/"timings.csv",std::ios::binary|std::ios::app);
-            row.imbue(std::locale::classic());row<<std::setprecision(12)<<points_+1<<','<<level<<','<<task<<','<<status<<','<<wall<<','<<t.setup<<','<<t.process<<','<<t.stimulus<<','<<t.compute<<','<<t.output<<','<<t.blocks<<','<<t.samples<<','<<t.audioSeconds<<','<<origin<<','<<id<<','<<toneHits<<','<<toneMisses<<','<<t.prepareCalls<<','<<t.resetCalls<<','<<t.prepareSeconds<<','<<t.resetSeconds<<'\n';
+            row.imbue(std::locale::classic());row<<std::setprecision(12)<<points_+1<<','<<level<<','<<task<<','<<status<<','<<wall<<','<<t.setup<<','<<t.process<<','<<t.stimulus<<','<<t.compute<<','<<t.output<<','<<t.blocks<<','<<t.samples<<','<<t.audioSeconds<<','<<origin<<','<<id<<','<<toneHits<<','<<toneMisses<<','<<t.prepareCalls<<','<<t.resetCalls<<','<<t.prepareSeconds<<','<<t.resetSeconds<<','<<t.resetDetail.flushSeconds<<','<<t.resetDetail.hostSeconds<<','<<t.resetDetail.fullCalls<<','<<t.resetDetail.lightCalls<<'\n';
             row.close();if(!row)throw std::runtime_error("timing row");
         }catch(...){if(!timingWarning_){std::cerr<<"deep_timing_warning=unable to append timing row\n";timingWarning_=true;}}
     }
@@ -361,6 +362,7 @@ public:
          <<"\nstep_observation,"<<csvCell(deepDynamicObservationText(o.stepObservation))
          <<"\nramp_observation,"<<csvCell(deepDynamicObservationText(o.rampObservation))
          <<"\nstatic_max_observation_audio_seconds_excluding_latency,"<<o.pointCount()*o.staticAudioSecondsPerPoint()<<'\n';
+        m<<"reset_policy,"<<(o.tryLightReset?"qualified_light_opt_in":"full")<<'\n';
         m<<"setting_checkpoints,"<<(resumable_?"fnv1a64_v1":"unavailable")<<'\n';
         if(!o.resume.empty())m<<"resumed_from,"<<csvCell(deepUtf8(o.resume))<<'\n';
         deepWrite(o.folder/"manifest.csv",m.str());
@@ -393,13 +395,14 @@ public:
         deepWrite(o.folder/"captures.csv",rows_.str());
         analysisRows_<<"point,level_index,input_dbfs,analysis_id,status,relative_directory,arguments\n";
         deepWrite(o.folder/"analyses.csv",analysisRows_.str());
-        try{deepWrite(o.folder/"timings.csv","point,level_index,task,status,wall_seconds,adapter_setup_seconds,adapter_process_seconds,stimulus_seconds,host_compute_seconds,export_seconds,process_blocks,processed_frames,processed_audio_seconds,stimulus_origin,stimulus_id,coherent_cache_hits,coherent_cache_misses,adapter_prepare_calls,adapter_reset_calls,adapter_prepare_seconds,adapter_reset_seconds\n");}
+        try{deepWrite(o.folder/"timings.csv","point,level_index,task,status,wall_seconds,adapter_setup_seconds,adapter_process_seconds,stimulus_seconds,host_compute_seconds,export_seconds,process_blocks,processed_frames,processed_audio_seconds,stimulus_origin,stimulus_id,coherent_cache_hits,coherent_cache_misses,adapter_prepare_calls,adapter_reset_calls,adapter_prepare_seconds,adapter_reset_seconds,adapter_reset_flush_seconds,adapter_reset_host_seconds,adapter_full_reset_calls,adapter_light_reset_calls\n");}
         catch(...){std::cerr<<"deep_timing_warning=unable to create timing log\n";timingWarning_=true;}
         if(!o.resume.empty())restore();
         settingStart_=DeepClock::now();progress("Preparing setting");
     }
     std::size_t completedPoints()const{return points_;}
     const deepfs::path& baseState()const{return o_.state;}
+    void resetQualificationProgress(){progress("Checking optional faster VST3 reset");}
     deepfs::path beginPoint(){
         progress("Preparing setting");
         captureStart_=rows_.str().size();analysisStart_=analysisRows_.str().size();completedStart_=analysisCompleted_;unavailableStart_=analysisUnavailable_;
