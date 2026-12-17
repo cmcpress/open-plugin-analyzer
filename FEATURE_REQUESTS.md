@@ -1,6 +1,6 @@
 # OPA feature request log
 
-Last updated: 16 December 2026
+Last updated: 17 December 2026
 
 This is a living backlog for OpenPluginAnalyzer (OPA), separate from ROADMAP.md (development history and direction) and DEVELOPMENT.md (implementation and verification evidence). It tracks requested work, not released features. OPA is a general-purpose measurement, behavioural capture and validation workstation; it does not create or clone commercial plugins.
 
@@ -23,9 +23,9 @@ This is a living backlog for OpenPluginAnalyzer (OPA), separate from ROADMAP.md 
 | FR-005 | Dedicated dynamic excitation and memory measurements | P1 | Accepted |
 | FR-006 | Sample-rate-aware extended measurement bandwidth | P2 | Accepted |
 | FR-007 | Stereo dynamics and sidechain testing | P2 | Accepted |
-| FR-008 | Capture presets, preflight and recoverable capture plans | P2 | Accepted |
+| FR-008 | Capture presets, preflight and recoverable capture plans | P2 | In progress (v0.1.73 unified software setup; CI pending) |
 | FR-009 | Advanced hardware capture and calibrated matching | P3 | Accepted |
-| FR-010 | Shared measurement acquisitions and capture throughput | P1 | In progress (v0.1.72 scalar sweep and setup profiling) |
+| FR-010 | Shared measurement acquisitions and capture throughput | P1 | In progress (v0.1.73 Drum Toaster reset bottleneck identified) |
 
 ## FR-001 — Effective compression ratio versus input level
 
@@ -142,3 +142,7 @@ Deep Capture now extends the existing same-setting/scheduled-input-level coheren
 Setup investigation: VST3 adapter already returns early for prepare on identical sample rate/block size; reset flushes one silent block then resets instance. CLAP prepare currently stops/deactivates/activates/starts, and reset calls plug-in reset/service. Do not remove or elide these calls without protocol evidence, and do not confuse VST3 prepare call count with actual reinitialisation. timings.csv appends adapter_prepare_calls, adapter_reset_calls, adapter_prepare_seconds, adapter_reset_seconds; original adapter_setup_seconds is their sum, not additional time. Measured at outer adapter-call boundary (includes internal work/flush in setup; process frame counts represent outer calls, not hidden internal flush). Existing timing fields and read-only dataset support retained. 9 previous user-provided capture ZIPs contained zero timings.csv, so no actual commercial setup/process breakdown available yet. Need a small current Drum Toaster capture plus timings.csv and progress.csv to prioritise any further performance work.
 
 Local g++ Deep Capture regression passed three times after final test expansion: exact legacy full-detail scalar metrics and entire sweep record, both acquisition orders, three-report and two-report subsets (including harmonic-only), level mismatch, off-grid and repeat-fixed gating, progress, exact prepare/reset/frames counts, actual scheduler and appended timing header. Standalone processor and aliasing tests passed. Standard fixture at -20 dBFS, 48 kHz/512/16384: compared prior already-shared harmonic/alias + independent scalar sweep vs new sharing, 14 -> 13 preparations/resets and 903,168 -> 838,656 frames (7.14% incremental reduction for those three reports; 15 independent originally). Three local export samples 17.655/18.270/17.943 ms before, 16.534/16.601/17.100 ms after, median 17.94 -> 16.60 ms. Separate 39-observation legacy full-detail vs scalar-only render: identical metric sums and 2,515,968 frames, median 47.27 -> 43.02 ms (9.0% local wall reduction, no render reduction). No real commercial/whole-capture speed claim. CMake unavailable locally; GUI/adapter CI pending. v0.1.71 Windows/Linux OFF passed, ON still in progress at last check; v0.1.70 fully verified CI. Next: commercial timing evidence, assess dominant setup/processing/compute/export before larger optimisations; audit cross-scheduled-level reuse only under identical target state, actual drive and protocol, preserve independent-repeat opt-out. No merge/release.
+
+### v0.1.73 — unified Deep Capture setup and first Drum Toaster timings (2026-12-17)
+
+FR-008: owner requested presets and checkboxes on the first window; consolidated into one configuration modal with unchanged controls, live full-plan validation and direct folder selection. FR-010: first Drum Toaster capture (v0.1.72) completed 50 of 50 analyses, 15 pairs and five settings. Setting totals 2342.67 s; measured tasks 2288.88 s, 275 adapter resets 1956.17 s, adapter process 303.05 s, stimulus 0.044 s, host compute 19.12 s, export 10.01 s. IMD map 1154.27 s and level sweep 492.89 s. Reset/flush investigation is the highest-impact next performance step; do not infer that removing resets is valid. All 610 static observations marked settled, all 305 local ratio regressions valid (internal criteria, not independent reference validation).

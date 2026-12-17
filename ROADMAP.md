@@ -20,6 +20,7 @@ Standalone diagnostic analysis is not restricted to replication essentials. Deep
 - v0.1.70: share exact fixed mono sweep/map FFT-bin observations at a matching map-row level, retain each original report and independent repeat opt-out. No interpolation; -18 dBFS default does not match standard map levels. Next audit IMD point overlap and actual commercial capture timing.
 - v0.1.71: share exact IMD observations across the five reports with first-valid spectrum, skip reason and per-point provenance preserved. Independent pair-map information remains distinct. Next commercial timing evidence and scalar harmonic/level-sweep audit.
 - v0.1.72: level sweep computes scalar metrics without unused spectrum/waveform; shares exact matching drive with harmonic/alias observations; separate prepare/reset timing and call counts. Next obtain representative commercial timing before more aggressive render/lifecycle changes.
+- v0.1.73: unify the software Deep Capture configuration and measurement selector. Drum Toaster v0.1.72 commercial evidence (5 settings, 50 completed analyses): 275 resets / 1956.17 s out of 2288.88 s individually timed tasks; prepare effectively zero. Next isolate VST3 reset/flush lifecycle overhead, with strict state/measurement equivalence before changing reset semantics.
 - Audit actual PluginDoctor parity and hardware/verification coverage separately. No claim that parity or all effect recreation is complete.
 
 ## Phase 1 — Measurement confidence

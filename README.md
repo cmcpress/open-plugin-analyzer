@@ -358,3 +358,7 @@ Matching requested two-tone pairs at identical drive, ratio, rate, block and FFT
 ### v0.1.72 — scalar level-sweep optimisation and setup profiling
 
 Level sweep uses exactly the existing measured gain, THD and THD+N, without calculating unused display spectra and waveforms. A matching detailed harmonic/alias observation can supply a sweep point at the identical drive, frequency and processing settings; all original outputs and remaining sweep levels retained. Repeat fixed-range tests disables this additional sweep sharing. Timing export includes separate adapter prepare/reset duration and call counts (already included in adapter_setup_seconds), and the progress bar counts sweep cells. No change to warmup, reset, DSP precision or preset selections.
+
+### v0.1.73 — single-window Deep Capture setup
+
+Parameter axes, values, input levels, raw signals, duration, editable measurement checkboxes, built-in/user presets, grid density and dynamics options are available together in the initial Deep Capture dialog. The combined live preflight displays audio-pair and measurement counts and disables Choose folder when any part is invalid. Same presets, measurement engines, worker options, checkpoint format and six-hour watchdog.

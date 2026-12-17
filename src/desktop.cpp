@@ -1568,18 +1568,54 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         opa::DeepOptions parsed;
         int timeoutMinutes=360;
     };
-    DeepDialogPlan readDeepDialogPlan(AlertWindow& dialog,const StringArray& ids)const{
+    struct DeepParameterPanel final:Component{
+        ComboBox parameter,parameter2;
+        TextEditor values,values2,levels,training,seconds;
+        std::array<Label,7> labels;
+        Label summary;
+        DeepParameterPanel(const StringArray& choices,const String& inputLevel){
+            parameter.addItemList(choices,1);
+            auto secondChoices=choices;secondChoices.set(0,"No second control");
+            parameter2.addItemList(secondChoices,1);
+            parameter.setSelectedItemIndex(0,dontSendNotification);
+            parameter2.setSelectedItemIndex(0,dontSendNotification);
+            values.setText("0,0.5,1",false);values2.setText("0,0.5,1",false);
+            levels.setText(inputLevel,false);training.setText("sweep,multitone",false);seconds.setText("2",false);
+            const StringArray titles{"Parameter","First control values","Second control","Second control values","Input levels (dBFS, up to 4)","Signals: sweep, multitone, white, sine, impulse","Active duration (0.25-10 s)"};
+            auto fields=controls();
+            for(int i=0;i<7;++i){
+                labels[static_cast<std::size_t>(i)].setText(titles[i],dontSendNotification);
+                labels[static_cast<std::size_t>(i)].setFont(Font(FontOptions(13.0f)));
+                addAndMakeVisible(labels[static_cast<std::size_t>(i)]);
+                addAndMakeVisible(*fields[static_cast<std::size_t>(i)]);
+            }
+            summary.setFont(Font(FontOptions(13.0f)));summary.setJustificationType(Justification::centredLeft);
+            summary.setInterceptsMouseClicks(false,false);addAndMakeVisible(summary);
+        }
+        std::array<Component*,7> controls(){return {&parameter,&values,&parameter2,&values2,&levels,&training,&seconds};}
+        void resized()override{
+            auto r=getLocalBounds().reduced(4);
+            auto fields=controls();
+            for(int i=0;i<7;++i){
+                labels[static_cast<std::size_t>(i)].setBounds(r.removeFromTop(20));
+                fields[static_cast<std::size_t>(i)]->setBounds(r.removeFromTop(28).reduced(2,0));
+                r.removeFromTop(3);
+            }
+            summary.setBounds(r.reduced(2));
+        }
+    };
+    DeepDialogPlan readDeepDialogPlan(DeepParameterPanel& panel,const StringArray& ids)const{
         DeepDialogPlan result;
-        int first=dialog.getComboBoxComponent("parameter")->getSelectedItemIndex();
-        int second=dialog.getComboBoxComponent("parameter2")->getSelectedItemIndex();
+        int first=panel.parameter.getSelectedItemIndex();
+        int second=panel.parameter2.getSelectedItemIndex();
         if(first<0||first>=ids.size()||second<0||second>=ids.size())throw std::invalid_argument("Choose a valid parameter");
         result.id=ids[first];
-        result.values=result.id=="-"?String("-"):dialog.getTextEditorContents("values").trim();
+        result.values=result.id=="-"?String("-"):panel.values.getText().trim();
         if(second>0&&(result.id=="-"||ids[second]==result.id))throw std::invalid_argument("Choose two different controls, or disable the second control");
-        if(second>0){result.options.add("--axis");result.options.add(ids[second]);result.options.add(dialog.getTextEditorContents("values2").trim());}
-        result.options.add("--levels");result.options.add(dialog.getTextEditorContents("levels").trim());
-        result.options.add("--training");result.options.add(dialog.getTextEditorContents("training").trim());
-        result.options.add("--seconds");result.options.add(dialog.getTextEditorContents("seconds").trim());
+        if(second>0){result.options.add("--axis");result.options.add(ids[second]);result.options.add(panel.values2.getText().trim());}
+        result.options.add("--levels");result.options.add(panel.levels.getText().trim());
+        result.options.add("--training");result.options.add(panel.training.getText().trim());
+        result.options.add("--seconds");result.options.add(panel.seconds.getText().trim());
 
         // Exact worker parser, using a placeholder destination. No directory is
         // created and no plugin is loaded just to validate the user's plan.
@@ -1784,39 +1820,19 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             for(int i=0;i<13;++i){auto row=r.removeFromTop(23);boxes[static_cast<std::size_t>(i)]->setBounds(row.removeFromLeft(row.getWidth()/2));if(i+13<ids.size())boxes[static_cast<std::size_t>(i+13)]->setBounds(row);}
         }
     };
-    void chooseDeepTests(DeepDialogPlan request,String key){
-        auto safe=Component::SafePointer<MainView>(this);
-        MessageManager::callAsync([safe,request=std::move(request),key]()mutable{
-            auto* self=safe.getComponent();if(!self||self->busy||self->pluginKey()!=key)return;
-            auto* dialog=new AlertWindow("Deep Capture — measurements","Choose the individual tests. Presets only select checkboxes; edit them freely.",MessageBoxIconType::NoIcon,self);
-            auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("capture-presets");
-            if(self->workflowTest)dir=self->stateDirectory.getChildFile("capture-presets");
-            auto panel=std::make_shared<DeepTestPanel>(dir);
-            auto summary=std::make_shared<Label>();summary->setSize(620,45);summary->setJustificationType(Justification::centredLeft);
-            dialog->addCustomComponent(panel.get());dialog->addCustomComponent(summary.get());
-            dialog->addButton("Choose folder",1,KeyPress(KeyPress::returnKey));dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
-            auto validate=[safe,request,panelPtr=panel.get(),summaryPtr=summary.get(),dialog]()mutable{
-                auto* v=safe.getComponent();if(!v)return;
-                try{
-                    auto plan=v->validateDeepTests(request,panelPtr->csv(),panelPtr->densityId(),panelPtr->repeatFixed.getToggleState(),panelPtr->dynamicsArgs());
-                    auto count=plan.parsed.pointCount()*plan.parsed.testsPerPoint();
-                    auto cells=plan.parsed.pointCount()*plan.parsed.gridCellsPerPoint();
-                    summaryPtr->setColour(Label::textColourId,accent);
-                    auto staticSeconds=plan.parsed.pointCount()*plan.parsed.staticAudioSecondsPerPoint();
-                    auto note=staticSeconds>0?"Static max audio "+String(staticSeconds,1)+" s (excl. latency; not ETA).":String("Six-hour safety watchdog; cancel at any time.");
-                    summaryPtr->setText(String(static_cast<int>(count))+" analyses | "+String(static_cast<int>(cells))+" grid / static plateau cells (max)\n"+note,dontSendNotification);
-                    dialog->getButton("Choose folder")->setEnabled(true);
-                }catch(const std::exception& e){summaryPtr->setColour(Label::textColourId,Colours::orange);summaryPtr->setText(String::fromUTF8(e.what()),dontSendNotification);dialog->getButton("Choose folder")->setEnabled(false);}
-            };
-            panel->changed=validate;validate();
-            dialog->enterModalState(true,ModalCallbackFunction::create([safe,request,key,panel,summary](int result)mutable{
-                auto* v=safe.getComponent();if(!v||v->busy||v->pluginKey()!=key)return;
-                if(result!=1){v->status.setText("Deep Capture cancelled",dontSendNotification);return;}
-                try{v->launchDeepPlan(v->validateDeepTests(request,panel->csv(),panel->densityId(),panel->repeatFixed.getToggleState(),panel->dynamicsArgs()),key);}
-                catch(const std::exception& e){v->status.setText("Deep Capture plan: "+String::fromUTF8(e.what()),dontSendNotification);}
-            }),true);
-        });
-    }
+    struct DeepSetupPanel final:Component{
+        DeepParameterPanel parameters;
+        DeepTestPanel tests;
+        DeepSetupPanel(const StringArray& labels,const String& inputLevel,File directory)
+            :parameters(labels,inputLevel),tests(std::move(directory)){
+            addAndMakeVisible(parameters);addAndMakeVisible(tests);setSize(1040,480);
+        }
+        void resized()override{
+            auto r=getLocalBounds();
+            parameters.setBounds(r.removeFromLeft(408));
+            r.removeFromLeft(12);tests.setBounds(r.withHeight(464));
+        }
+    };
     void startDeepCapture(){
         if(busy||deepChooser||hardwareMode()||sessionRunning||chainTarget()||types.getSelectedId()<=0)return;
         auto key=pluginKey();StringArray args{clap()?"--params":"--params-vst3",currentPath,String(types.getSelectedId()-1)};
@@ -1829,56 +1845,52 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(cols.size()!=5||!cols[0].containsOnly("0123456789"))continue;
                 labels.add(cols[4]+" ["+cols[1]+" ... "+cols[2]+"] current "+cols[3]);ids.add(cols[0]);
             }
-            auto* dialog=new AlertWindow("Deep Capture","Choose up to two controls and comma-separated values. Pink noise is reserved for verification. Choose individual measurement tests in the next step.",MessageBoxIconType::NoIcon,this);
-            dialog->addComboBox("parameter",labels,"Parameter");
-            dialog->getComboBoxComponent("parameter")->setSelectedItemIndex(0,dontSendNotification);
-            dialog->addTextEditor("values","0,0.5,1","First control values");
-            auto secondLabels=labels;secondLabels.set(0,"No second control");
-            dialog->addComboBox("parameter2",secondLabels,"Second control");
-            dialog->getComboBoxComponent("parameter2")->setSelectedItemIndex(0,dontSendNotification);
-            dialog->addTextEditor("values2","0,0.5,1","Second control values");
-            dialog->addTextEditor("levels",String(level.getSelectedId()-101),"Input levels (dBFS, up to 4)");
-            dialog->addTextEditor("training","sweep,multitone","Characterisation: sweep, multitone, white, sine, impulse");
-            dialog->addTextEditor("seconds","2","Active duration (0.25-10 s)");
-            auto summary=std::make_shared<Label>();
-            summary->setSize(500,72);
-            summary->setFont(Font(FontOptions(13.0f)));
-            summary->setJustificationType(Justification::centredLeft);
-            summary->setInterceptsMouseClicks(false,false);
-            dialog->addCustomComponent(summary.get());
-            dialog->addButton("Select tests",1,KeyPress(KeyPress::returnKey));
+            auto* dialog=new AlertWindow("Deep Capture","Choose controls, input signals and measurement tests. Pink noise is reserved for verification.",MessageBoxIconType::NoIcon,this);
+            auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("capture-presets");
+            if(workflowTest)dir=stateDirectory.getChildFile("capture-presets");
+            auto panel=std::make_shared<DeepSetupPanel>(labels,String(level.getSelectedId()-101),dir);
+            dialog->addCustomComponent(panel.get());
+            dialog->addButton("Choose folder",1,KeyPress(KeyPress::returnKey));
             dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
             auto safe=Component::SafePointer<MainView>(this);
-            auto refreshPlan=[safe,dialog,ids,summary]{
-                auto* self=safe.getComponent();if(!self)return;
+            auto readPlan=[safe,ids,p=panel.get()]{
+                auto* self=safe.getComponent();
+                if(!self)throw std::runtime_error("Capture target unavailable");
+                return self->validateDeepTests(self->readDeepDialogPlan(p->parameters,ids),
+                    p->tests.csv(),p->tests.densityId(),p->tests.repeatFixed.getToggleState(),p->tests.dynamicsArgs());
+            };
+            auto refreshPlan=[readPlan,dialog,p=panel.get()]{
+                auto& summary=p->parameters.summary;
                 try{
-                    auto plan=self->readDeepDialogPlan(*dialog,ids);
-                    auto& o=plan.parsed;auto settingLevels=o.pointCount()*o.levels.size();
-                    
-                    auto pairs=settingLevels*(o.training.size()+1);
-                    summary->setColour(Label::textColourId,accent);
-                    summary->setText(String(static_cast<int>(o.pointCount()))+" settings x "+String(static_cast<int>(o.levels.size()))+
-                        " levels = "+String(static_cast<int>(settingLevels))+" setting/level combinations\n"+
-                        String(static_cast<int>(pairs))+" audio pairs (including verification)\nChoose measurements in the next step.",dontSendNotification);
-                    dialog->getButton("Select tests")->setEnabled(true);
+                    auto plan=readPlan();
+                    auto& o=plan.parsed;
+                    auto points=o.pointCount(),levels=o.levels.size();
+                    auto pairs=points*levels*(o.training.size()+1);
+                    auto count=points*o.testsPerPoint(),cells=points*o.gridCellsPerPoint();
+                    auto staticSeconds=points*o.staticAudioSecondsPerPoint();
+                    summary.setColour(Label::textColourId,accent);
+                    summary.setText(String(static_cast<int>(points))+" settings x "+String(static_cast<int>(levels))+" levels | "+
+                        String(static_cast<int>(pairs))+" audio pairs (incl. verification)\n"+
+                        String(static_cast<int>(count))+" analyses | "+String(static_cast<int>(cells))+" grid / plateau cells (max)\n"+
+                        (staticSeconds>0?"Static max audio "+String(staticSeconds,1)+" s (not ETA).":String("Six-hour safety watchdog; cancel at any time.")),dontSendNotification);
+                    dialog->getButton("Choose folder")->setEnabled(true);
                 }catch(const std::exception& e){
-                    summary->setColour(Label::textColourId,Colour(0xffffa88b));
-                    summary->setText(String::fromUTF8(e.what()),dontSendNotification);
-                    dialog->getButton("Select tests")->setEnabled(false);
+                    summary.setColour(Label::textColourId,Colour(0xffffa88b));
+                    summary.setText(String::fromUTF8(e.what()),dontSendNotification);
+                    dialog->getButton("Choose folder")->setEnabled(false);
                 }
             };
-            for(auto name:{"parameter","parameter2"})dialog->getComboBoxComponent(name)->onChange=refreshPlan;
-            for(auto name:{"values","values2","levels","training","seconds"})dialog->getTextEditor(name)->onTextChange=refreshPlan;
-            refreshPlan();
-            uiTrace("DEEP DIALOG","opening configuration");
-            dialog->enterModalState(true,ModalCallbackFunction::create([safe,dialog,ids,key,summary](int result){
+            auto& inputs=panel->parameters;
+            for(auto* box:{&inputs.parameter,&inputs.parameter2})box->onChange=refreshPlan;
+            for(auto* edit:{&inputs.values,&inputs.values2,&inputs.levels,&inputs.training,&inputs.seconds})edit->onTextChange=refreshPlan;
+            panel->tests.changed=refreshPlan;refreshPlan();
+            uiTrace("DEEP DIALOG","opening unified configuration");
+            dialog->enterModalState(true,ModalCallbackFunction::create([safe,readPlan,key,panel](int result){
                 auto* self=safe.getComponent();if(!self||self->busy||self->pluginKey()!=key)return;
                 self->uiTrace("DEEP DIALOG","configuration result="+String(result)+" | "+self->uiInputState());
                 if(result!=1){self->status.setText("Deep Capture cancelled",dontSendNotification);return;}
-                DeepDialogPlan request;
-                try{request=self->readDeepDialogPlan(*dialog,ids);}
-                catch(const std::exception& e){self->status.setText("Deep Capture plan: "+String::fromUTF8(e.what()),dontSendNotification);return;}
-                self->chooseDeepTests(std::move(request),key);
+                try{self->launchDeepPlan(readPlan(),key);}
+                catch(const std::exception& e){self->status.setText("Deep Capture plan: "+String::fromUTF8(e.what()),dontSendNotification);}
             }),true);
         });
     }
@@ -3136,48 +3148,51 @@ public:
         }
         if((testPhase==18||testPhase==21)&&!busy){
             if(auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent())){
-                auto* axis=dialog->getComboBoxComponent("parameter");
-                if(!axis||axis->getNumItems()<2)return 1;
+                auto* setup=dynamic_cast<DeepSetupPanel*>(dialog->getCustomComponent(0));
+                if(!setup)return 1;
+                auto* axis=&setup->parameters.parameter;
+                if(axis->getNumItems()<2)return 1;
                 axis->setSelectedItemIndex(1,dontSendNotification);
-                dialog->getTextEditor("values")->setText("0,0",false);
+                setup->parameters.values.setText("0,0",false);
                 axis->onChange();
-                if(dialog->getButton("Select tests")->isEnabled())return 1;
+                if(dialog->getButton("Choose folder")->isEnabled())return 1;
                 axis->setSelectedItemIndex(0,dontSendNotification);
-                dialog->getTextEditor("seconds")->setText("0.25",false);
-                dialog->getTextEditor("training")->setText("sweep",false);
+                setup->parameters.seconds.setText("0.25",false);
+                setup->parameters.training.setText("sweep",false);
                 axis->onChange();
-                if(!dialog->getButton("Select tests")->isEnabled())return 1;
-                testPhase=testPhase==18?24:25;dialog->exitModalState(1);return -1;
-            }
-        }
-        if((testPhase==24||testPhase==25)&&!busy){
-            if(auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent())){
-                if(auto* panel=dynamic_cast<DeepTestPanel*>(dialog->getCustomComponent(0))){
-                    if(testPhase==24){
-                        panel->apply("linear,static-compression");
-                        panel->name.setText("Smoke test preset");panel->save.onClick();
-                        if(!panel->directory.getChildFile("Smoke test preset.opa-tests").existsAsFile())return 1;
-                    }else{
-                        int saved=-1;for(int i=0;i<panel->presets.getNumItems();++i)
-                            if(panel->presets.getItemText(i)=="User: Smoke test preset")saved=i;
-                        if(saved<0)return 1;
-                        panel->presets.setSelectedItemIndex(saved,dontSendNotification);panel->presets.onChange();
-                        if(panel->csv()!="linear,static-compression")return 1;
-                    }
-                    panel->density.setSelectedId(4,dontSendNotification);panel->density.onChange();
-                    panel->repeatFixed.setToggleState(true,dontSendNotification);panel->repeatFixed.onClick();
-                    if(panel->densityId()!="adaptive"||!panel->repeatFixed.getToggleState())return 1;
-                    // The exact live preflight must reject an invalid custom
-                    // observation, and an actual short configured capture must run.
-                    panel->staticConfig="-30,-18,5,0.3,0.5,0.02,adaptive";
-                    panel->apply("static-compression");if(panel->changed)panel->changed();
-                    if(dialog->getButton("Choose folder")->isEnabled())return 1;
-                    panel->staticConfig="-30,-18,3,0.3,0.5,0.02,adaptive";
-                    if(testPhase==24)panel->apply("-");
-                    if(panel->changed)panel->changed();
-                    if(!dialog->getButton("Choose folder")->isEnabled())return 1;
-                    testPhase=testPhase==24?19:22;dialog->exitModalState(1);return -1;
+                if(!dialog->getButton("Choose folder")->isEnabled())return 1;
+                auto* panel=&setup->tests;
+                // The presets and all checkboxes are present in the first modal.
+                if(!panel->isVisible()||panel->boxes.size()!=opa::deepAnalysisIds().size())return 1;
+                const bool firstCapture=testPhase==18;
+                if(firstCapture){
+                    panel->presets.setSelectedId(2,dontSendNotification);panel->presets.onChange();
+                    if(panel->csv()!="linear,stereo,level-sweep")return 1;
+                    panel->boxes[2]->setToggleState(false,dontSendNotification);panel->boxes[2]->onClick();
+                    if(panel->csv()!="linear,level-sweep")return 1;
+                    panel->apply("linear,static-compression");
+                    panel->name.setText("Smoke test preset");panel->save.onClick();
+                    if(!panel->directory.getChildFile("Smoke test preset.opa-tests").existsAsFile())return 1;
+                }else{
+                    int saved=-1;for(int i=0;i<panel->presets.getNumItems();++i)
+                        if(panel->presets.getItemText(i)=="User: Smoke test preset")saved=i;
+                    if(saved<0)return 1;
+                    panel->presets.setSelectedItemIndex(saved,dontSendNotification);panel->presets.onChange();
+                    if(panel->csv()!="linear,static-compression")return 1;
                 }
+                panel->density.setSelectedId(4,dontSendNotification);panel->density.onChange();
+                panel->repeatFixed.setToggleState(true,dontSendNotification);panel->repeatFixed.onClick();
+                if(panel->densityId()!="adaptive"||!panel->repeatFixed.getToggleState())return 1;
+                // The exact live preflight must reject an invalid custom
+                // observation, and an actual short configured capture must run.
+                panel->staticConfig="-30,-18,5,0.3,0.5,0.02,adaptive";
+                panel->apply("static-compression");if(panel->changed)panel->changed();
+                if(dialog->getButton("Choose folder")->isEnabled())return 1;
+                panel->staticConfig="-30,-18,3,0.3,0.5,0.02,adaptive";
+                if(firstCapture)panel->apply("-");
+                if(panel->changed)panel->changed();
+                if(!dialog->getButton("Choose folder")->isEnabled())return 1;
+                testPhase=firstCapture?19:22;dialog->exitModalState(1);return -1;
             }
         }
         if((testPhase==19||testPhase==22)&&deepChooser){
