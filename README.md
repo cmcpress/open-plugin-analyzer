@@ -366,3 +366,7 @@ Parameter axes, values, input levels, raw signals, duration, editable measuremen
 ### v0.1.74 — VST3 reset profiling and optional lighter reset
 
 Deep Capture still defaults to full JUCE reset. New VST3-only **Try faster VST3 resets (experimental)** checkbox (CLI `--try-light-reset`) compares lightweight stop/start against two full resets after different signal histories, at each setting. It requires exact raw output agreement, observable output, unchanged latency/channel layout and stable automatable parameter readback; otherwise falls back to full reset. A runtime API failure disables lightweight mode for the setting. This finite qualification is not a universal guarantee; for reference-quality captures use full reset until the actual plugin is independently verified. No measurement signals, FFT, grid or observation times are reduced. `timings.csv` adds separate flush/host reset seconds and full/light calls, and opt-in captures include per-setting `reset-qualification.csv` with qualification outcome and timing. CLAP and hardware unchanged.
+
+### v0.1.75 — Deep Capture window sizing
+
+The software Deep Capture setup uses a dedicated resizable dialog rather than JUCE AlertWindow's fixed percentage width. The complete parameter and test panels are visible together on a typical desktop; smaller display work areas can scroll horizontally/vertically, while Choose folder and Cancel remain accessible. No capture, preset or reset policy changes.

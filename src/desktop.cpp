@@ -1836,6 +1836,56 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             r.removeFromLeft(12);tests.setBounds(r.withHeight(464));
         }
     };
+    // AlertWindow caps its width at 70% of the desktop and positions custom
+    // components at 10% without resizing them. A wide custom panel is clipped.
+    // Use a dedicated modal with a scrollable content area and fixed footer.
+    struct DeepConfigurationContent final:Component{
+        std::shared_ptr<DeepSetupPanel> setup;
+        Viewport viewport;
+        Label guidance;
+        TextButton choose{"Choose folder"},cancel{"Cancel"};
+        explicit DeepConfigurationContent(std::shared_ptr<DeepSetupPanel> p):setup(std::move(p)){
+            guidance.setText("Choose controls, input signals and measurement tests. Pink noise is reserved for verification.",dontSendNotification);
+            guidance.setJustificationType(Justification::centredLeft);
+            guidance.setFont(Font(FontOptions(13.0f)));
+            addAndMakeVisible(guidance);addAndMakeVisible(viewport);addAndMakeVisible(choose);addAndMakeVisible(cancel);
+            viewport.setViewedComponent(setup.get(),false);
+            viewport.setScrollBarsShown(true,true);
+            choose.addShortcut(KeyPress(KeyPress::returnKey));cancel.addShortcut(KeyPress(KeyPress::escapeKey));
+            setSize(1080,574);
+        }
+        void paint(Graphics& g)override{g.fillAll(bg);}
+        void resized()override{
+            auto r=getLocalBounds().reduced(12);
+            guidance.setBounds(r.removeFromTop(30));
+            auto footer=r.removeFromBottom(42);
+            auto buttons=footer.withSizeKeepingCentre(250,34);
+            choose.setBounds(buttons.removeFromLeft(142));buttons.removeFromLeft(8);cancel.setBounds(buttons);
+            viewport.setBounds(r.reduced(0,4));
+        }
+    };
+    struct DeepConfigurationDialog final:DialogWindow{
+        DeepConfigurationContent* content;
+        DeepConfigurationDialog(Component* owner,std::shared_ptr<DeepSetupPanel> p)
+            :DialogWindow("Deep Capture",bg,true),content(new DeepConfigurationContent(std::move(p))){
+            setLookAndFeel(&owner->getLookAndFeel());
+            setUsingNativeTitleBar(true);
+            setContentOwned(content,true);
+            setResizable(true,false);
+            auto* display=Desktop::getInstance().getDisplays().getDisplayForRect(owner->getScreenBounds());
+            auto work=display?display->userArea:juce::Rectangle<int>(0,0,1280,720);
+            // Reserve room for native chrome, taskbar and a small desktop margin.
+            auto w=std::min(1100,std::max(1,work.getWidth()-40));
+            auto h=std::min(610,std::max(1,work.getHeight()-70));
+            setResizeLimits(std::min(w,420),std::min(h,300),std::max(w,1400),std::max(h,900));
+            centreAroundComponent(owner,w,h);
+            setBounds(getBounds().constrainedWithin(work));
+            content->choose.onClick=[this]{if(content->choose.isEnabled())exitModalState(1);};
+            content->cancel.onClick=[this]{exitModalState(0);};
+        }
+        ~DeepConfigurationDialog()override{setLookAndFeel(nullptr);}
+        void closeButtonPressed()override{exitModalState(0);}
+    };
     void startDeepCapture(){
         if(busy||deepChooser||hardwareMode()||sessionRunning||chainTarget()||types.getSelectedId()<=0)return;
         auto key=pluginKey();StringArray args{clap()?"--params":"--params-vst3",currentPath,String(types.getSelectedId()-1)};
@@ -1848,13 +1898,10 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 if(cols.size()!=5||!cols[0].containsOnly("0123456789"))continue;
                 labels.add(cols[4]+" ["+cols[1]+" ... "+cols[2]+"] current "+cols[3]);ids.add(cols[0]);
             }
-            auto* dialog=new AlertWindow("Deep Capture","Choose controls, input signals and measurement tests. Pink noise is reserved for verification.",MessageBoxIconType::NoIcon,this);
             auto dir=File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer").getChildFile("capture-presets");
             if(workflowTest)dir=stateDirectory.getChildFile("capture-presets");
             auto panel=std::make_shared<DeepSetupPanel>(labels,String(level.getSelectedId()-101),dir,!clap());
-            dialog->addCustomComponent(panel.get());
-            dialog->addButton("Choose folder",1,KeyPress(KeyPress::returnKey));
-            dialog->addButton("Cancel",0,KeyPress(KeyPress::escapeKey));
+            auto* dialog=new DeepConfigurationDialog(this,panel);
             auto safe=Component::SafePointer<MainView>(this);
             auto readPlan=[safe,ids,p=panel.get()]{
                 auto* self=safe.getComponent();
@@ -1876,11 +1923,11 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                         String(static_cast<int>(pairs))+" audio pairs (incl. verification)\n"+
                         String(static_cast<int>(count))+" analyses | "+String(static_cast<int>(cells))+" grid / plateau cells (max)\n"+
                         (staticSeconds>0?"Static max audio "+String(staticSeconds,1)+" s (not ETA).":String("Six-hour safety watchdog; cancel at any time.")),dontSendNotification);
-                    dialog->getButton("Choose folder")->setEnabled(true);
+                    dialog->content->choose.setEnabled(true);
                 }catch(const std::exception& e){
                     summary.setColour(Label::textColourId,Colour(0xffffa88b));
                     summary.setText(String::fromUTF8(e.what()),dontSendNotification);
-                    dialog->getButton("Choose folder")->setEnabled(false);
+                    dialog->content->choose.setEnabled(false);
                 }
             };
             auto& inputs=panel->parameters;
@@ -3142,7 +3189,7 @@ public:
                 measure.isEnabled()&&(hit==&linearTab||(hit&&linearTab.isParentOf(hit)));
         };
         if(testPhase==16&&!busy){
-            if(auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent())){
+            if(auto* dialog=dynamic_cast<DeepConfigurationDialog*>(Component::getCurrentlyModalComponent())){
                 testPhase=17;dialog->exitModalState(0);return -1;
             }
         }
@@ -3150,20 +3197,38 @@ public:
             testPhase=18;startDeepCapture();return -1;
         }
         if((testPhase==18||testPhase==21)&&!busy){
-            if(auto* dialog=dynamic_cast<AlertWindow*>(Component::getCurrentlyModalComponent())){
-                auto* setup=dynamic_cast<DeepSetupPanel*>(dialog->getCustomComponent(0));
+            if(auto* dialog=dynamic_cast<DeepConfigurationDialog*>(Component::getCurrentlyModalComponent())){
+                auto* setup=dialog->content->setup.get();
                 if(!setup)return 1;
+                auto& viewport=dialog->content->viewport;
+                // Test containment and reachability, including a small window:
+                // the original AlertWindow clipped this 1040px panel at x=95.
+                if(!dialog->content->getLocalBounds().contains(viewport.getBounds())||
+                   !dialog->content->getLocalBounds().contains(dialog->content->choose.getBounds())||
+                   !setup->getLocalBounds().contains(setup->tests.getBounds()))return 1;
+                viewport.setViewPosition(10000,10000);
+                auto area=viewport.getViewArea();
+                if(area.getRight()<setup->getWidth()||area.getBottom()<setup->getHeight())return 1;
+                viewport.setViewPosition(0,0);
+                if(testPhase==18){
+                    auto smallSetup=std::make_shared<DeepSetupPanel>(StringArray{"Current saved state (no sweep)"}, "-18",stateDirectory.getChildFile("capture-presets"),true);
+                    DeepConfigurationContent small(smallSetup);small.setSize(650,400);
+                    small.viewport.setViewPosition(10000,10000);
+                    auto end=small.viewport.getViewArea();
+                    if(end.getRight()<smallSetup->getWidth()||end.getBottom()<smallSetup->getHeight()||
+                       !small.getLocalBounds().contains(small.choose.getBounds()))return 1;
+                }
                 auto* axis=&setup->parameters.parameter;
                 if(axis->getNumItems()<2)return 1;
                 axis->setSelectedItemIndex(1,dontSendNotification);
                 setup->parameters.values.setText("0,0",false);
                 axis->onChange();
-                if(dialog->getButton("Choose folder")->isEnabled())return 1;
+                if(dialog->content->choose.isEnabled())return 1;
                 axis->setSelectedItemIndex(0,dontSendNotification);
                 setup->parameters.seconds.setText("0.25",false);
                 setup->parameters.training.setText("sweep",false);
                 axis->onChange();
-                if(!dialog->getButton("Choose folder")->isEnabled())return 1;
+                if(!dialog->content->choose.isEnabled())return 1;
                 auto* panel=&setup->tests;
                 // The presets and all checkboxes are present in the first modal.
                 if(!panel->isVisible()||panel->boxes.size()!=opa::deepAnalysisIds().size())return 1;
@@ -3190,11 +3255,11 @@ public:
                 // observation, and an actual short configured capture must run.
                 panel->staticConfig="-30,-18,5,0.3,0.5,0.02,adaptive";
                 panel->apply("static-compression");if(panel->changed)panel->changed();
-                if(dialog->getButton("Choose folder")->isEnabled())return 1;
+                if(dialog->content->choose.isEnabled())return 1;
                 panel->staticConfig="-30,-18,3,0.3,0.5,0.02,adaptive";
                 if(firstCapture)panel->apply("-");
                 if(panel->changed)panel->changed();
-                if(!dialog->getButton("Choose folder")->isEnabled())return 1;
+                if(!dialog->content->choose.isEnabled())return 1;
                 testPhase=firstCapture?19:22;dialog->exitModalState(1);return -1;
             }
         }

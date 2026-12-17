@@ -25,7 +25,7 @@ This is a living backlog for OpenPluginAnalyzer (OPA), separate from ROADMAP.md 
 | FR-007 | Stereo dynamics and sidechain testing | P2 | Accepted |
 | FR-008 | Capture presets, preflight and recoverable capture plans | P2 | In progress (v0.1.73 unified software setup; CI pending) |
 | FR-009 | Advanced hardware capture and calibrated matching | P3 | Accepted |
-| FR-010 | Shared measurement acquisitions and capture throughput | P1 | In progress (v0.1.74 opt-in qualified reset; commercial benchmark pending) |
+| FR-010 | Shared measurement acquisitions and capture throughput | P1 | In progress (v0.1.75 Drum Toaster one-setting benchmark verified) |
 
 ## FR-001 — Effective compression ratio versus input level
 
@@ -150,3 +150,7 @@ FR-008: owner requested presets and checkboxes on the first window; consolidated
 ### v0.1.74 — reset overhead (2026-12-17)
 
 FR-010: isolated JUCE's full VST3 reset lifecycle (deactivation/reactivation in addition to stop/start). Added default-strict profiling of pre-reset flush and host call plus opt-in lightweight stop/start, guarded per setting by exact finite waveform comparison and parameter/latency/layout checks, automatic fallback and explicit provenance. Do not equate finite qualification with universal independence. Prior Drum Toaster 275-reset timing remains the baseline; real performance savings and equivalence pending.
+
+### v0.1.75 — clipped Deep Capture window and commercial timing verification (2026-12-17)
+
+FR-008: corrected clipped v0.1.74 window with dedicated resizable modal and scrollable two-column setup. FR-010: on Drum Toaster Toast 0.5, v0.1.74 qualified light reset finished in 84.639 s vs 492.736 s v0.1.72; all raw WAVs and 41 analysis files byte-identical, with matching parameter readback (opaque state bytes differed). 55 lightweight resets successful, 0 full resets during measurements. Verified for this configuration, not a general proof. Keep experimental mode opt-in.
