@@ -370,3 +370,7 @@ Deep Capture still defaults to full JUCE reset. New VST3-only **Try faster VST3 
 ### v0.1.75 — Deep Capture window sizing
 
 The software Deep Capture setup uses a dedicated resizable dialog rather than JUCE AlertWindow's fixed percentage width. The complete parameter and test panels are visible together on a typical desktop; smaller display work areas can scroll horizontally/vertically, while Choose folder and Cancel remain accessible. No capture, preset or reset policy changes.
+
+### v0.1.76 — Windows build fix
+
+Rename the compact-dialog smoke-test variable to avoid the Windows SDK small macro collision. No functional or measurement changes.

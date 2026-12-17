@@ -3212,11 +3212,11 @@ public:
                 viewport.setViewPosition(0,0);
                 if(testPhase==18){
                     auto smallSetup=std::make_shared<DeepSetupPanel>(StringArray{"Current saved state (no sweep)"}, "-18",stateDirectory.getChildFile("capture-presets"),true);
-                    DeepConfigurationContent small(smallSetup);small.setSize(650,400);
-                    small.viewport.setViewPosition(10000,10000);
-                    auto end=small.viewport.getViewArea();
+                    DeepConfigurationContent compactDialogContent(smallSetup);compactDialogContent.setSize(650,400);
+                    compactDialogContent.viewport.setViewPosition(10000,10000);
+                    auto end=compactDialogContent.viewport.getViewArea();
                     if(end.getRight()<smallSetup->getWidth()||end.getBottom()<smallSetup->getHeight()||
-                       !small.getLocalBounds().contains(small.choose.getBounds()))return 1;
+                       !compactDialogContent.getLocalBounds().contains(compactDialogContent.choose.getBounds()))return 1;
                 }
                 auto* axis=&setup->parameters.parameter;
                 if(axis->getNumItems()<2)return 1;

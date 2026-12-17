@@ -154,3 +154,7 @@ FR-010: isolated JUCE's full VST3 reset lifecycle (deactivation/reactivation in 
 ### v0.1.75 — clipped Deep Capture window and commercial timing verification (2026-12-17)
 
 FR-008: corrected clipped v0.1.74 window with dedicated resizable modal and scrollable two-column setup. FR-010: on Drum Toaster Toast 0.5, v0.1.74 qualified light reset finished in 84.639 s vs 492.736 s v0.1.72; all raw WAVs and 41 analysis files byte-identical, with matching parameter readback (opaque state bytes differed). 55 lightweight resets successful, 0 full resets during measurements. Verified for this configuration, not a general proof. Keep experimental mode opt-in.
+
+### v0.1.76 — Windows compile repair (2026-12-17)
+
+FR-008: renamed local compact-dialog smoke-test variable to avoid Windows SDK small macro; all other v0.1.75 jobs passed. No UI or capture behaviour change.

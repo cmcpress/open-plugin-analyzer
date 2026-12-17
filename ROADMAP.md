@@ -23,6 +23,7 @@ Standalone diagnostic analysis is not restricted to replication essentials. Deep
 - v0.1.73: unify the software Deep Capture configuration and measurement selector. Drum Toaster v0.1.72 commercial evidence (5 settings, 50 completed analyses): 275 resets / 1956.17 s out of 2288.88 s individually timed tasks; prepare effectively zero. Next isolate VST3 reset/flush lifecycle overhead, with strict state/measurement equivalence before changing reset semantics.
 - v0.1.74: VST3-specific split reset timings, opt-in qualified lightweight stop/start with fallback, strict mode unchanged. Next compare identical Drum Toaster settings, full/light reset breakdown and raw/analysis outputs; reject optimisation for any mismatch or state instability. No unconditional reset removal.
 - v0.1.75: fix Deep Capture clipping via dedicated work-area-bounded resizable dialog with scroll fallback; commercial Drum Toaster one-setting fast reset 5.82x faster with all raw WAVs and analysis files byte-identical. Retain default strict mode until more plugin evidence.
+- v0.1.76: repair Windows SDK macro collision in compact-dialog smoke test; preserve v0.1.75 sizing fix and reset evidence.
 - Audit actual PluginDoctor parity and hardware/verification coverage separately. No claim that parity or all effect recreation is complete.
 
 ## Phase 1 — Measurement confidence
