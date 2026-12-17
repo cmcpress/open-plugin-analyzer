@@ -44,6 +44,7 @@ inline std::vector<CsvTable> measurementTables(const std::string& raw,const std:
         {"distortion_map_harmonic","Frequency x level individual harmonics",{"input_peak_dbfs","channel","actual_input_frequency_hz","harmonic_order","output_frequency_hz","peak_dbfs","relative_dbc","relative_valid"}},
         {"distortion_map_frequency","Distortion map frequency grid",{"column_index","actual_frequency_hz"}},
         {"frequency_sweep","1D harmonic frequency sweep",{"channel","actual_frequency_hz","fundamental_gain_db","thd_ratio","thdn_ratio","thd_valid","carrier_valid","observable_harmonics"}},
+        {"frequency_alias_candidate","1D foldback candidates",{"channel","actual_input_frequency_hz","harmonic_order","unfolded_frequency_hz","folded_frequency_hz","peak_dbfs","relative_dbc"}},
         {"frequency_harmonic","1D individual harmonics",{"channel","actual_input_frequency_hz","harmonic_order","output_frequency_hz","peak_dbfs","relative_dbc","relative_valid"}},
         {"sweep","Distortion sweep",{"input_peak_dbfs","thd_ratio","thdn_ratio","gain_db"}},
         {"reverb_fit","Reverberation decay estimates",{"band_center_hz_0_broadband","captured_energy","last_10_percent_energy_db","edt_s_or_minus1","edt_r_squared","t20_rt60_s_or_minus1","t20_r_squared","t30_rt60_s_or_minus1","t30_r_squared"}},

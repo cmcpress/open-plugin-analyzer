@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "opa/deep_capture.hpp"
+#include "opa/deep_matrix.hpp"
 #include "opa/reset_qualification.hpp"
 #include "opa/deep_validation.hpp"
 #include "opa/hardware_deep.hpp"
@@ -328,8 +328,67 @@ static void testTransientHistory(){
     if(result!="complete"||cells!=2||p.resets!=2||!deepHasMarker(deepCheckpointRead(root/"history"/"measurement.txt"),"transient_history_end")||!deepfs::exists(root/"history"/"broadband-output.wav")||!deepfs::exists(root/"history"/"carrier-cycle-gain.csv"))throw std::runtime_error("Transient history export");
     deepfs::remove_all(root);
 }
+static void testRateModeMatrix(){
+    using namespace opa;
+    auto root=deepfs::current_path()/"deep-matrix-fixture";deepfs::remove_all(root);
+    std::vector<std::string> args={"48000","127","4096","-18","1000",deepUtf8(root),"0","0,.5","--axis","1","0,1","--training","sine","--seconds",".25","--sample-rates","48000,96000","--oversampling-axis","2","0,1","--tests","linear,transient-history","--extended-bandwidth","--reference-transients","48000","0"};
+    auto plan=parseDeepMatrix(args);
+    if(!plan.matrix||plan.children.size()!=4||plan.points()!=16||plan.analyses()!=28||plan.children[0].selectedTests!=std::vector<std::string>{"transient-history"}||plan.children[1].selectedTests.size()!=2||plan.children[2].settings.spec.sampleRate!=96000||plan.children[3].controls(3)!=std::vector<std::pair<unsigned,double>>{{0,.5},{1,1},{2,1}})throw std::runtime_error("Matrix expansion");
+    auto normal=deepSelectedAnalysisPlan(plan.children.back().settings,-18,{"frequency-sweep","aliasing"});
+    auto extended=deepSelectedAnalysisPlan(plan.children.back().settings,-18,{"frequency-sweep","aliasing"},"standard",true);
+    if(normal[0].settings.frequencyStop!=10000||extended[0].settings.frequencyStop!=40000||extended[1].settings.frequency!=17000||normal[1].settings.frequency==extended[1].settings.frequency)throw std::runtime_error("Extended bandwidth");
+    for(auto replacement:{"48000,48000","48000,12345"}){
+        auto invalid=args;
+        auto pos=std::find(invalid.begin(),invalid.end(),"--sample-rates");*(pos+1)=replacement;
+        bool rejected=false;try{parseDeepMatrix(invalid);}catch(const std::exception&){rejected=true;}
+        if(!rejected)throw std::runtime_error("Invalid sample rates accepted");
+    }
+    // Execute two rates x two fixed modes with one baseline point per cell,
+    // using actual rate in the raw WAV and aggregating progress without a plugin.
+    args={"48000","127","4096","-18","1000",deepUtf8(root),"-","-","--training","sine","--seconds",".25","--sample-rates","44100,96000","--oversampling-axis","2","0,1","--tests","-"};
+    plan=parseDeepMatrix(args);
+    auto target=root.parent_path()/"deep-matrix-target-fixture.bin";deepWrite(target,"fixture");
+    auto identity=[&](const DeepMatrixPlan& m){return deepMatrixIdentity(m,"test",deepUtf8(target),0,"fixture","test","default");};
+    DeepMatrixRun batch(plan,identity(plan));
+    for(std::size_t j=0;j<plan.children.size();++j){
+        auto& o=plan.children[j];TransientHistoryFixture p;
+        DeepDataset ds(o,"test",deepUtf8(target),0,"matrix fixture","test","fixture","default",batch.callback(j));
+        auto dir=ds.beginPoint();ds.capturePoint(p,dir,{o.oversamplingValue},"");ds.finish();batch.childFinished(ds,j);
+        if(deepfs::exists(root/"COMPLETE"))throw std::runtime_error("Premature matrix completion");
+        auto wav=readDeepWav(dir/"sine-input.wav");
+        if(wav.rate!=static_cast<unsigned>(o.settings.spec.sampleRate))throw std::runtime_error("Matrix rate not reflected in WAV");
+        auto manifest=deepCheckpointRead(o.folder/"manifest.csv");
+        if(manifest.find("oversampling_parameter_id,") == std::string::npos||manifest.find("oversampling_requested_value,"+deepDecimal(o.oversamplingValue))==std::string::npos)throw std::runtime_error("Missing mode metadata");
+    }
+    batch.finish();auto p=deepReadProgress(root,plan.points(),plan.units());
+    if(!deepfs::exists(root/"COMPLETE")||p.points!=plan.points()||p.units!=plan.units())throw std::runtime_error("Matrix aggregate progress");
+    // Simulate interrupted root after two fully committed child datasets:
+    // verified child checkpoints must be copied without rendering them again.
+    deepfs::remove(root/"COMPLETE");
+    for(std::size_t j=2;j<plan.children.size();++j)deepfs::remove_all(plan.children[j].folder);
+    auto resumed=root.parent_path()/"deep-matrix-fixture-resumed";deepfs::remove_all(resumed);
+    auto resume=parseDeepMatrix(deepResumeArguments(root,resumed));
+    if(resume.children.size()!=4||!resume.children[0].matrixChildResume||resume.children[3].matrixChildResume)throw std::runtime_error("Matrix resume expansion");
+    DeepMatrixRun resumedBatch(resume,identity(resume));
+    for(std::size_t j=0;j<resume.children.size();++j){
+        auto& o=resume.children[j];TransientHistoryFixture processor;
+        DeepDataset ds(o,"test",deepUtf8(target),0,"matrix fixture","test","fixture","default",resumedBatch.callback(j));
+        if(ds.completedPoints()!=(j<2?1:0))throw std::runtime_error("Matrix checkpoint not restored");
+        if(!ds.completedPoints()){auto dir=ds.beginPoint();ds.capturePoint(processor,dir,{o.oversamplingValue},"");}
+        ds.finish();resumedBatch.childFinished(ds,j);
+    }
+    resumedBatch.finish();
+    if(!deepfs::exists(resumed/"COMPLETE")||deepfs::exists(root/"COMPLETE")||
+       deepTreeFingerprint(resume.children[0].folder/"point-1")!=deepTreeFingerprint(plan.children[0].folder/"point-1"))throw std::runtime_error("Matrix resume changed verified source");
+    SharedToneFixture nonlinear;std::ostringstream record;
+    emitFrequencySweep(nonlinear,{96000,512},.5,16384,17000,40000,1,0,record,-1,nullptr,false,{},nullptr,true);
+    if(record.str().find("frequency_alias_candidate=")==std::string::npos)throw std::runtime_error("Extended foldback candidates missing");
+    auto tables=measurementTables(record.str(),{});if(std::none_of(tables.begin(),tables.end(),[](auto& t){return t.id=="frequency_alias_candidate";}))throw std::runtime_error("Foldback CSV missing");
+    deepfs::remove_all(root);deepfs::remove_all(resumed);deepfs::remove(target);
+}
 int main(){try{
     testTransientHistory();
+    testRateModeMatrix();
     testResetQualification();
     testSharedTone();
     testSharedGrid();

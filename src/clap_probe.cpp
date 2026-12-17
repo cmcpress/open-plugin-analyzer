@@ -3,7 +3,7 @@
 #include "opa/probe_measurement.hpp"
 #include "opa/editor_session.hpp"
 #include "opa/null_test.hpp"
-#include "opa/deep_capture.hpp"
+#include "opa/deep_matrix.hpp"
 #include "opa/deep_validation.hpp"
 #include <map>
 #include <memory>
@@ -246,12 +246,24 @@ public:
             std::string name=info.name;
             for(auto& c:name)if(c=='\t'||c=='\n'||c=='\r')c=' ';
             std::cout<<"param="<<info.id<<'\t'<<info.min_value<<'\t'<<info.max_value<<'\t'<<value<<'\t'<<name<<'\n';
+            if((info.flags&CLAP_PARAM_IS_STEPPED)&&std::isfinite(info.min_value)&&std::isfinite(info.max_value)&&
+               info.min_value==std::trunc(info.min_value)&&info.max_value==std::trunc(info.max_value)&&info.max_value>=info.min_value&&info.max_value-info.min_value<=15&&std::abs(info.min_value)<1e9&&std::abs(info.max_value)<1e9){
+                for(double mode=info.min_value;mode<=info.max_value;++mode){
+                    auto label=parameterText(info.id,mode);for(auto& c:label)if(c=='\t'||c=='\n'||c=='\r')c=' ';
+                    std::cout<<"param_choice="<<info.id<<'\t'<<mode<<'\t'<<label<<'\n';
+                }
+            }
         }
         std::cout<<"params_end=1\n";
     }
     double readParam(clap_id id)const{
         auto* ext=params();double value=0;
         if(!ext||!ext->get_value(plugin_,id,&value)||!std::isfinite(value))throw std::runtime_error("Cannot read parameter");return value;
+    }
+    std::string parameterText(clap_id id,double value)const{
+        auto* ext=params();char buffer[256]{};
+        if(!ext||!ext->value_to_text||!ext->value_to_text(plugin_,id,value,buffer,sizeof(buffer)))return {};
+        buffer[sizeof(buffer)-1]=0;return buffer;
     }
     void writeDeepParams(const fs::path& path)const{
         std::ostringstream out;out.imbue(std::locale::classic());out<<std::setprecision(17)<<"id,name,value\n";
@@ -487,9 +499,13 @@ int main(int argc,char** argv)
         }
         if(mode=="--deep-clap"){
             std::vector<std::string> args;for(int i=4;i<argc;++i)args.push_back(utf8(fs::path(argv[i])));
-            auto o=opa::parseDeepOptions(args);
+            auto matrix=opa::parseDeepMatrix(args);
+            for(auto& o:matrix.children)if(o.tryLightReset)throw std::invalid_argument("Light reset is VST3 only");
+            opa::DeepMatrixRun batch(matrix,opa::deepMatrixIdentity(matrix,"CLAP",utf8(fs::path(argv[2])),static_cast<unsigned>(index),desc->id,OPA_APP_VERSION,"default"));
+            for(std::size_t condition=0;condition<matrix.children.size();++condition){
+            auto o=matrix.children[condition];
             if(o.tryLightReset)throw std::invalid_argument("Light reset is VST3 only");
-            opa::DeepDataset ds(o,"CLAP",utf8(fs::path(argv[2])),static_cast<unsigned>(index),desc->name?desc->name:"",OPA_APP_VERSION,desc->id);
+            opa::DeepDataset ds(o,"CLAP",utf8(fs::path(argv[2])),static_cast<unsigned>(index),desc->name?desc->name:"",OPA_APP_VERSION,desc->id,"default",batch.callback(condition));
             o.state=ds.baseState();
             for(std::size_t i=ds.completedPoints();i<o.pointCount();++i){
                 ClapProcessor point(m,desc->id);
@@ -505,13 +521,24 @@ int main(int argc,char** argv)
                 auto dir=ds.beginPoint();std::string state;
                 if(point.hasState()){state="state.opa-state";point.saveState(dir/state);}
                 point.writeDeepParams(dir/"parameters.csv");point.prepare(o.settings.spec);
+                if(o.oversamplingParameter!="-"){
+                    auto id=opa::deepId(o.oversamplingParameter);
+                    auto value=point.readParam(id);
+                    if(std::abs(value-actual.back())>1e-6*std::max(1.,std::abs(actual.back())))throw std::runtime_error("Oversampling mode changed during activation");
+                    std::ostringstream record;record.imbue(std::locale::classic());record<<std::setprecision(17)
+                        <<"parameter_id,requested_value,actual_value,display_text,activated_sample_rate_hz\n"
+                        <<id<<','<<o.oversamplingValue<<','<<value<<','<<opa::csvCell(point.parameterText(id,value))<<','<<o.settings.spec.sampleRate<<'\n';
+                    opa::deepWrite(dir/"oversampling-mode.csv",record.str());
+                }
                 auto check=[&]{for(std::size_t j=0;j<controls.size();++j){
                     auto v=point.readParam(controls[j].first);
                     if(std::abs(v-actual[j])>1e-6*std::max(1.,std::abs(actual[j])))throw std::runtime_error("Parameter changed during capture");
                 }};
                 ds.capturePoint(point,dir,actual,state,check);
             }
-            ds.finish();return 0;
+            ds.finish();batch.childFinished(ds,condition);
+            }
+            batch.finish();return 0;
         }
         ClapProcessor p(m,desc->id);
         std::vector<std::string> options;

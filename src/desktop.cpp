@@ -6,7 +6,7 @@
 #include <set>
 #include <optional>
 #include "opa/measurement_csv.hpp"
-#include "opa/deep_capture.hpp"
+#include "opa/deep_matrix.hpp"
 #include "deep_inspector_view.hpp"
 #include <array>
 #include <limits>
@@ -1565,25 +1565,34 @@ class MainView final : public Component, private ListBoxModel, private Timer {
     struct DeepDialogPlan{
         String id,values;
         StringArray options;
-        opa::DeepOptions parsed;
+        opa::DeepMatrixPlan parsed;
         int timeoutMinutes=360;
     };
     struct DeepParameterPanel final:Component{
-        ComboBox parameter,parameter2;
-        TextEditor values,values2,levels,training,seconds;
-        std::array<Label,7> labels;
+        ComboBox parameter,parameter2,oversampling;
+        TextEditor values,values2,levels,training,seconds,rates,oversamplingValues,reference;
+        ToggleButton extendedBandwidth{"Extended bandwidth (up to 40 kHz)"};
+        std::array<Label,11> labels;
         Label summary;
         DeepParameterPanel(const StringArray& choices,const String& inputLevel){
             parameter.addItemList(choices,1);
             auto secondChoices=choices;secondChoices.set(0,"No second control");
             parameter2.addItemList(secondChoices,1);
+            secondChoices.set(0,"No oversampling sweep");oversampling.addItemList(secondChoices,1);
+            oversampling.setSelectedItemIndex(0,dontSendNotification);
+            rates.setTextToShowWhenEmpty("Current rate",muted);
+            rates.setTooltip("Select any of 44100, 48000, 88200, 96000, 176400, 192000 Hz; separate by commas. Blank uses current rate.");
+            oversamplingValues.setTextToShowWhenEmpty("Enter exact mode values",muted);
+            reference.setTextToShowWhenEmpty("Optional: e.g. 48000,0",muted);
+            extendedBandwidth.setTooltip("Extends frequency sweep, distortion map and spectrogram ranges to up to 40 kHz; aliasing uses a higher carrier. Does not infer an internal oversampling factor.");
+            addAndMakeVisible(extendedBandwidth);
             parameter.setSelectedItemIndex(0,dontSendNotification);
             parameter2.setSelectedItemIndex(0,dontSendNotification);
             values.setText("0,0.5,1",false);values2.setText("0,0.5,1",false);
             levels.setText(inputLevel,false);training.setText("sweep,multitone",false);seconds.setText("2",false);
-            const StringArray titles{"Parameter","First control values","Second control","Second control values","Input levels (dBFS, up to 4)","Signals: sweep, multitone, white, sine, impulse","Active duration (0.25-10 s)"};
+            const StringArray titles{"Parameter","First control values","Second control","Second control values","Input levels (dBFS, up to 4)","Signals: sweep, multitone, white, sine, impulse","Active duration (0.25-10 s)","Sample rates (Hz, comma-separated)","Oversampling control","Oversampling values (native / normalized)","Reference rate, mode (transient history only)"};
             auto fields=controls();
-            for(int i=0;i<7;++i){
+            for(int i=0;i<11;++i){
                 labels[static_cast<std::size_t>(i)].setText(titles[i],dontSendNotification);
                 labels[static_cast<std::size_t>(i)].setFont(Font(FontOptions(13.0f)));
                 addAndMakeVisible(labels[static_cast<std::size_t>(i)]);
@@ -1592,15 +1601,15 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             summary.setFont(Font(FontOptions(13.0f)));summary.setJustificationType(Justification::centredLeft);
             summary.setInterceptsMouseClicks(false,false);addAndMakeVisible(summary);
         }
-        std::array<Component*,7> controls(){return {&parameter,&values,&parameter2,&values2,&levels,&training,&seconds};}
+        std::array<Component*,11> controls(){return {&parameter,&values,&parameter2,&values2,&levels,&training,&seconds,&rates,&oversampling,&oversamplingValues,&reference};}
         void resized()override{
             auto r=getLocalBounds().reduced(4);
             auto fields=controls();
-            for(int i=0;i<7;++i){
-                labels[static_cast<std::size_t>(i)].setBounds(r.removeFromTop(20));
-                fields[static_cast<std::size_t>(i)]->setBounds(r.removeFromTop(28).reduced(2,0));
-                r.removeFromTop(3);
+            for(int i=0;i<11;++i){
+                labels[static_cast<std::size_t>(i)].setBounds(r.removeFromTop(18));
+                fields[static_cast<std::size_t>(i)]->setBounds(r.removeFromTop(25).reduced(2,0));
             }
+            extendedBandwidth.setBounds(r.removeFromTop(26));
             summary.setBounds(r.reduced(2));
         }
     };
@@ -1617,20 +1626,30 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         result.options.add("--training");result.options.add(panel.training.getText().trim());
         result.options.add("--seconds");result.options.add(panel.seconds.getText().trim());
 
-        // Exact worker parser, using a placeholder destination. No directory is
-        // created and no plugin is loaded just to validate the user's plan.
-        auto args=settings();
-        args.add("OPA-preview");args.add(result.id);args.add(result.values);args.addArray(result.options);
-        std::vector<std::string> raw;for(auto& a:args)raw.push_back(a.toStdString());
-        result.parsed=opa::parseDeepOptions(raw);
-        result.timeoutMinutes=opa::deepTimeoutMinutes(result.parsed);
+        auto rateList=panel.rates.getText().trim();
+        if(rateList.isNotEmpty()){result.options.add("--sample-rates");result.options.add(rateList);}
+        const int os=panel.oversampling.getSelectedItemIndex();
+        if(os<0||os>=ids.size())throw std::invalid_argument("Choose a valid oversampling control");
+        if(os>0){
+            if(os==first||os==second)throw std::invalid_argument("Oversampling control must differ from other controls");
+            auto values=panel.oversamplingValues.getText().trim();
+            if(!clap())for(auto v:opa::deepValues(values.toStdString(),16))if(v<0||v>1)throw std::invalid_argument("VST3 mode values must be normalized 0-1");
+            result.options.add("--oversampling-axis");result.options.add(ids[os]);result.options.add(values);
+        }
+        auto ref=panel.reference.getText().trim();
+        if(ref.isNotEmpty()){
+            auto tokens=opa::deepTokens(ref.toStdString(),2);
+            if(tokens.size()!=2)throw std::invalid_argument("Reference needs rate,mode");
+            result.options.add("--reference-transients");for(auto& t:tokens)result.options.add(String::fromUTF8(t.c_str()));
+        }
+        if(panel.extendedBandwidth.getToggleState())result.options.add("--extended-bandwidth");
         return result;
     }
     DeepDialogPlan validateDeepTests(DeepDialogPlan request,const String& csv,const String& density,bool repeatFixed,const StringArray& dynamics,bool tryLightReset=false)const{
         request.options.add("--tests");request.options.add(csv);request.options.add("--density");request.options.add(density);if(repeatFixed)request.options.add("--repeat-fixed");request.options.addArray(dynamics);if(tryLightReset)request.options.add("--try-light-reset");
         auto args=settings();args.add("OPA-preview");args.add(request.id);args.add(request.values);args.addArray(request.options);
         std::vector<std::string> raw;for(auto& a:args)raw.push_back(a.toStdString());
-        request.parsed=opa::parseDeepOptions(raw);request.timeoutMinutes=opa::deepTimeoutMinutes(request.parsed);return request;
+        request.parsed=opa::parseDeepMatrix(raw);request.timeoutMinutes=360;return request;
     }
     void runDeepWorker(File folder,String worker,StringArray command,int timeoutMinutes,int expectedPoints,int expectedUnits,int rawPerPoint,int testsPerPoint,bool resuming){
         auto safe=Component::SafePointer<MainView>(this);
@@ -1678,23 +1697,25 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 auto source=selected.getParentDirectory();auto folder=source.getSiblingFile(source.getFileName()+"-resumed");
                 folder=folder.getParentDirectory().getNonexistentChildFile(folder.getFileName(),"",false);
                 auto raw=opa::deepResumeArguments(std::filesystem::u8path(source.getFullPathName().toStdString()),std::filesystem::u8path(folder.getFullPathName().toStdString()));
-                auto parsed=opa::parseDeepOptions(raw);
+                auto parsed=opa::parseDeepMatrix(raw);
                 StringArray command{v->clap()?"--deep-clap":"--deep-vst3",v->currentPath,String(v->types.getSelectedId()-1)};
                 for(auto& a:raw)command.add(String::fromUTF8(a.c_str()));
                 auto cacheRoot=(v->workflowTest?v->stateDirectory:File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("OpenPluginAnalyzer")).getChildFile("stimulus-library-v1");
                 command.add("--stimulus-cache");command.add(cacheRoot.getFullPathName());
                 // Resuming is explicit: no source files are ever modified; the worker
                 // verifies the stored plan, target identity and every reused setting.
-                v->runDeepWorker(folder,v->tool(),command,opa::deepTimeoutMinutes(parsed),static_cast<int>(parsed.pointCount()),opa::deepWorkUnits(parsed),static_cast<int>(parsed.levels.size()*(parsed.training.size()+1)),static_cast<int>(parsed.testsPerPoint()),true);
+                const auto& first=parsed.children.front();
+                v->runDeepWorker(folder,v->tool(),command,360,parsed.points(),parsed.units(),static_cast<int>(first.levels.size()*(first.training.size()+1)),parsed.matrix?0:static_cast<int>(first.testsPerPoint()),!parsed.matrix);
             }catch(const std::exception& e){v->status.setText("Resume failed: "+String::fromUTF8(e.what()),dontSendNotification);}
         });
     }
     void launchDeepPlan(DeepDialogPlan request,const String& key){
         auto safe=Component::SafePointer<MainView>(this);
                 auto id=request.id,values=request.values;auto plan=request.options;
-                const auto timeoutMinutes=request.timeoutMinutes,expectedPoints=static_cast<int>(request.parsed.pointCount()),expectedUnits=opa::deepWorkUnits(request.parsed);
-                const int rawPerPoint=static_cast<int>(request.parsed.levels.size()*(request.parsed.training.size()+1));
-                const int testsPerPoint=static_cast<int>(request.parsed.testsPerPoint());
+                const auto timeoutMinutes=request.timeoutMinutes,expectedPoints=request.parsed.points(),expectedUnits=request.parsed.units();
+                const auto& first=request.parsed.children.front();
+                const int rawPerPoint=static_cast<int>(first.levels.size()*(first.training.size()+1));
+                const int testsPerPoint=request.parsed.matrix?0:static_cast<int>(first.testsPerPoint());
                 StringArray command{this->clap()?"--deep-clap":"--deep-vst3",this->currentPath,String(this->types.getSelectedId()-1)};
                 command.addArray(this->settings());auto worker=this->tool();StringArray state;this->appendPluginSettings(state);
                 this->chooseDeepDatasetFolder("Choose parent folder for new dataset",[safe,key,command,worker,state,id,values,plan,timeoutMinutes,expectedPoints,expectedUnits,rawPerPoint,testsPerPoint](File parent)mutable{
@@ -1741,6 +1762,8 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             add("Hybrid behavioural","linear,harmonic,stereo,imd,dynamics-step,level-sweep,static-compression,aliasing,transient-history");
             add("Reverb","linear,stereo,reverb,reverb-stereo");
             add("Comprehensive diagnostics",ids.joinIntoString(","));
+            add("Drum Toaster 2","linear,harmonic,stereo,imd,dynamics-step,level-sweep,frequency-sweep,static-compression,aliasing,transient-history");
+            add("Drum Toaster 2 - transient supplement","transient-history");
             if(directory.isDirectory())for(auto& file:directory.findChildFiles(File::findFiles,false,"*.opa-tests")){
                 auto csv=file.loadFileAsString().trim();
                 if(valid(csv))add("User: "+file.getFileNameWithoutExtension(),csv);
@@ -1828,7 +1851,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         DeepTestPanel tests;
         DeepSetupPanel(const StringArray& labels,const String& inputLevel,File directory,bool vst3)
             :parameters(labels,inputLevel),tests(std::move(directory),vst3){
-            addAndMakeVisible(parameters);addAndMakeVisible(tests);setSize(1040,480);
+            addAndMakeVisible(parameters);addAndMakeVisible(tests);setSize(1040,610);
         }
         void resized()override{
             auto r=getLocalBounds();
@@ -1893,7 +1916,15 @@ class MainView final : public Component, private ListBoxModel, private Timer {
         launch("Reading capture parameters...",supervised(tool(),args,30000),35000,[this,key](Result r){
             if(r.code!=0||field(r.output,"params_end")!="1"){status.setText("Cannot discover parameters - see Logs",dontSendNotification);log.setText(r.output,false);return;}
             StringArray labels,ids;labels.add("Current saved state (no sweep)");ids.add("-");
+            std::map<String,StringArray> modeValues,modeLabels;
             for(auto& line:StringArray::fromLines(r.output)){
+                if(line.startsWith("param_choice=")){
+                    auto cols=StringArray::fromTokens(line.substring(13),"\t","");
+                    if(cols.size()>=2&&cols[0].containsOnly("0123456789")){
+                        modeValues[cols[0]].add(cols[1]);modeLabels[cols[0]].add(cols[1]+": "+(cols.size()>2?cols[2]:String("(unnamed)")));
+                    }
+                    continue;
+                }
                 if(!line.startsWith("param="))continue;auto cols=StringArray::fromTokens(line.substring(6),"\t","");
                 if(cols.size()!=5||!cols[0].containsOnly("0123456789"))continue;
                 labels.add(cols[4]+" ["+cols[1]+" ... "+cols[2]+"] current "+cols[3]);ids.add(cols[0]);
@@ -1914,15 +1945,12 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                 try{
                     auto plan=readPlan();
                     auto& o=plan.parsed;
-                    auto points=o.pointCount(),levels=o.levels.size();
-                    auto pairs=points*levels*(o.training.size()+1);
-                    auto count=points*o.testsPerPoint(),cells=points*o.gridCellsPerPoint();
-                    auto staticSeconds=points*o.staticAudioSecondsPerPoint();
+                    auto staticSeconds=o.staticSeconds();
                     summary.setColour(Label::textColourId,accent);
-                    summary.setText(String(static_cast<int>(points))+" settings x "+String(static_cast<int>(levels))+" levels | "+
-                        String(static_cast<int>(pairs))+" audio pairs (incl. verification)\n"+
-                        String(static_cast<int>(count))+" analyses | "+String(static_cast<int>(cells))+" grid / plateau cells (max)\n"+
-                        (staticSeconds>0?"Static max audio "+String(staticSeconds,1)+" s (not ETA).":String("Six-hour safety watchdog; cancel at any time.")),dontSendNotification);
+                    summary.setText(String(static_cast<int>(o.children.size()))+" rate/mode conditions | "+String(o.points())+" settings\n"+
+                        String(o.pairs())+" audio pairs (incl. verification) | "+String(o.analyses())+" analyses\n"+
+                        String(static_cast<int>(o.cells()))+" grid / plateau cells (max) | "+
+                        (staticSeconds>0?"Static max "+String(staticSeconds,1)+" s (not ETA)":String("Six-hour safety watchdog")),dontSendNotification);
                     dialog->content->choose.setEnabled(true);
                 }catch(const std::exception& e){
                     summary.setColour(Label::textColourId,Colour(0xffffa88b));
@@ -1932,7 +1960,22 @@ class MainView final : public Component, private ListBoxModel, private Timer {
             };
             auto& inputs=panel->parameters;
             for(auto* box:{&inputs.parameter,&inputs.parameter2})box->onChange=refreshPlan;
-            for(auto* edit:{&inputs.values,&inputs.values2,&inputs.levels,&inputs.training,&inputs.seconds})edit->onTextChange=refreshPlan;
+            inputs.oversampling.onChange=[refreshPlan,p=panel.get(),ids,modeValues,modeLabels]{
+                auto& in=p->parameters;auto choice=in.oversampling.getSelectedItemIndex();
+                if(choice>0&&choice<ids.size()){
+                    auto it=modeValues.find(ids[choice]);auto names=modeLabels.find(ids[choice]);
+                    if(it!=modeValues.end()){
+                        in.oversamplingValues.setText(it->second.joinIntoString(","),false);
+                        if(names!=modeLabels.end())in.oversamplingValues.setTooltip(names->second.joinIntoString("\n")+"\nEdit the list to select a subset.");
+                    }else{
+                        in.oversamplingValues.setText("",false);
+                        in.oversamplingValues.setTooltip("No finite discrete mode list exposed. Enter exact values manually.");
+                    }
+                }else in.oversamplingValues.setText("",false);
+                refreshPlan();
+            };
+            inputs.extendedBandwidth.onClick=refreshPlan;
+            for(auto* edit:{&inputs.values,&inputs.values2,&inputs.levels,&inputs.training,&inputs.seconds,&inputs.rates,&inputs.oversamplingValues,&inputs.reference})edit->onTextChange=refreshPlan;
             panel->tests.changed=refreshPlan;refreshPlan();
             uiTrace("DEEP DIALOG","opening unified configuration");
             dialog->enterModalState(true,ModalCallbackFunction::create([safe,readPlan,key,panel](int result){
@@ -2738,7 +2781,7 @@ class MainView final : public Component, private ListBoxModel, private Timer {
                     if(cancelled&&!self->busy){
                         bool partial=self->analysis.getSelectedId()==9&&self->valid&&self->measurementMeta.contains("imd_completion")&&self->measurementMeta.at("imd_completion")=="partial";
                         if(!partial)self->clearResult();
-                        self->status.setText((reason.isEmpty()?String("Cancelled"):reason)+(stoppedDeep!=File{}?" - completed settings retained; use Resume":partial?" - completed sweep points retained":" - worker stopped; controls restored"),dontSendNotification);
+                        self->status.setText((reason.isEmpty()?String("Cancelled"):reason)+(stoppedDeep!=File{}?(stoppedDeep.getChildFile("matrix-plan.csv").existsAsFile()?" - completed conditions retained; use Resume on matrix":" - completed settings retained; use Resume"):partial?" - completed sweep points retained":" - worker stopped; controls restored"),dontSendNotification);
                     }
                     if(cancelled&&stoppedDeep.isDirectory()&&!self->workflowTest)stoppedDeep.revealToUser();
                     self->diagnostic("STATUS",self->status.getText());self->setBusy(self->busy);if(!self->busy)self->restoreLostForeground(wasForeground);
@@ -2918,7 +2961,7 @@ public:
             overrides.erase(key);failedLibraryStates.erase(key);clearParams();clearResult();status.setText("Plugin settings reset to defaults",dontSendNotification);
         };
         analysis.addItem("Harmonic analysis",1);analysis.addItem("Linear response",2);analysis.addItem("Distortion sweep",3);analysis.addItem("Dynamics",4);analysis.addItem("Aliasing",5);analysis.addItem("Hammerstein",6);analysis.addItem("Performance",7);analysis.addItem("Null test",8);analysis.addItem("IMD",9);analysis.addItem("Stereo",10);analysis.addItem("Noise",11);analysis.addItem("Reverb",12);analysis.setSelectedId(2);
-        for(int v:{44100,48000,88200,96000,192000})rate.addItem(formatHz(v),v);
+        for(int v:{44100,48000,88200,96000,176400,192000})rate.addItem(formatHz(v),v);
         rate.setSelectedId(48000);
         for(int v:{64,128,256,512,1024,2048})block.addItem(String(v)+" samples",v);
         block.setSelectedId(512);
@@ -3234,6 +3277,21 @@ public:
                 if(!panel->isVisible()||panel->boxes.size()!=opa::deepAnalysisIds().size())return 1;
                 const bool firstCapture=testPhase==18;
                 if(firstCapture){
+                    int supplemental=-1,drum=-1;
+                    for(int i=0;i<panel->presets.getNumItems();++i){
+                        if(panel->presets.getItemText(i)=="Drum Toaster 2")drum=i;
+                        if(panel->presets.getItemText(i)=="Drum Toaster 2 - transient supplement")supplemental=i;
+                    }
+                    if(drum<0||supplemental<0)return 1;
+                    panel->presets.setSelectedItemIndex(supplemental,dontSendNotification);panel->presets.onChange();
+                    if(panel->csv()!="transient-history")return 1;
+                    panel->presets.setSelectedItemIndex(drum,dontSendNotification);panel->presets.onChange();
+                    if(!panel->csv().contains("transient-history")||!panel->csv().contains("frequency-sweep"))return 1;
+                    setup->parameters.rates.setText("44100,96000",false);axis->onChange();
+                    if(!dialog->content->choose.isEnabled()||!setup->parameters.summary.getText().contains("2 rate/mode conditions"))return 1;
+                    setup->parameters.rates.setText("44100,44100",false);axis->onChange();
+                    if(dialog->content->choose.isEnabled())return 1;
+                    setup->parameters.rates.setText("",false);axis->onChange();
                     panel->presets.setSelectedId(2,dontSendNotification);panel->presets.onChange();
                     if(panel->csv()!="linear,stereo,level-sweep")return 1;
                     panel->boxes[2]->setToggleState(false,dontSendNotification);panel->boxes[2]->onClick();

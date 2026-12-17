@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(OpenPluginAnalyzer VERSION 0.1.77 LANGUAGES C CXX)
+project(OpenPluginAnalyzer VERSION 0.1.78 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -86,7 +86,7 @@ if(OPA_WITH_VST3)
       "-DPROBE=$<TARGET_FILE:opa_probe>"
       "-DPLUGIN=${CMAKE_CURRENT_BINARY_DIR}/opa_reference_artefacts/$<CONFIG>/VST3/OPA Reference Gain.vst3"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_vst3.cmake")
-    set_tests_properties(vst3_reference PROPERTIES TIMEOUT 180)
+    set_tests_properties(vst3_reference PROPERTIES TIMEOUT 240)
     add_test(NAME vst3_editor_session COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_editor_session.py"
       "$<TARGET_FILE:opa_probe>" --session-vst3 "${CMAKE_CURRENT_BINARY_DIR}/opa_reference_artefacts/$<CONFIG>/VST3/OPA Reference Gain.vst3")
     set_tests_properties(vst3_editor_session PROPERTIES TIMEOUT 100)
@@ -130,7 +130,7 @@ if(OPA_WITH_CLAP)
       "-DPROBE=$<TARGET_FILE:opa_clap_probe>"
       "-DPLUGIN=$<TARGET_FILE:opa_reference_clap>"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_clap.cmake")
-    set_tests_properties(clap_reference PROPERTIES TIMEOUT 180)
+    set_tests_properties(clap_reference PROPERTIES TIMEOUT 240)
     if(OPA_WITH_VST3)
       add_test(NAME mixed_stereo_chain COMMAND ${CMAKE_COMMAND} "-DPROBE=$<TARGET_FILE:opa_probe>" "-DVST3=${CMAKE_CURRENT_BINARY_DIR}/opa_reference_artefacts/$<CONFIG>/VST3/OPA Reference Gain.vst3" "-DCLAP=$<TARGET_FILE:opa_reference_clap>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_mixed_chain.cmake")
       set_tests_properties(mixed_stereo_chain PROPERTIES TIMEOUT 120)

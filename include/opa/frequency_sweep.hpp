@@ -39,7 +39,7 @@ inline std::set<std::size_t> harmonicFrequencyBins(ProcessSpec spec,std::size_t 
     return bins;
 }
 inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,std::size_t n,
-        double start,double stop,int divisions,int basis,std::ostream& out,int selectedChannel=-1,const MeasurementRunner* runner=nullptr,bool adaptive=false,const std::function<void(std::size_t,std::size_t)>& onCell={},const std::set<std::size_t>* fixedGrid=nullptr){
+        double start,double stop,int divisions,int basis,std::ostream& out,int selectedChannel=-1,const MeasurementRunner* runner=nullptr,bool adaptive=false,const std::function<void(std::size_t,std::size_t)>& onCell={},const std::set<std::size_t>* fixedGrid=nullptr,bool foldedCandidates=false){
     if(!std::isfinite(spec.sampleRate)||spec.sampleRate<8000||spec.sampleRate>384000||
        !spec.blockSize||spec.blockSize>65536||!std::has_single_bit(n)||n<1024||n>1048576||
        !std::isfinite(inputPeak)||inputPeak<=0||inputPeak>1||
@@ -101,6 +101,21 @@ inline void emitFrequencySweep(Processor& p,ProcessSpec spec,double inputPeak,st
             for(std::size_t order=2;order<=std::min<std::size_t>(20,orders);++order){
                 auto mag=peak(spectrum,order*bin);
                 pointOut<<"frequency_harmonic="<<channel<<','<<hz<<','<<order<<','<<order*hz<<','<<db(mag)<<','<<(carrier?db(mag/fundamental):0.)<<','<<(carrier?1:0)<<'\n';
+            }
+            // Derive unique foldback candidate bins from the same measured FFT.
+            // These are not proof of internal oversampling, nor pure alias power.
+            if(foldedCandidates&&carrier){
+                auto fold=[n](std::size_t k){k%=n;return std::min(k,n-k);};
+                std::map<std::size_t,unsigned> counts;
+                for(std::size_t order=1;order<=20;++order)++counts[fold(order*bin)];
+                for(std::size_t order=2;order<=20;++order){
+                    auto unfolded=order*bin;
+                    if(unfolded<=n/2)continue;
+                    auto k=fold(unfolded);
+                    if(!k||k==n/2||counts[k]!=1)continue;
+                    auto magnitude=peak(spectrum,k);
+                    pointOut<<"frequency_alias_candidate="<<channel<<','<<hz<<','<<order<<','<<unfolded*step<<','<<k*step<<','<<db(magnitude)<<','<<db(magnitude/fundamental)<<'\n';
+                }
             }
             const auto thdDb=carrier&&orders>=2?std::max(-100.,db(std::sqrt(hp/fp))):-100.;
             const auto thdnDb=carrier?std::max(-100.,db(std::sqrt(np/fp))):-100.;

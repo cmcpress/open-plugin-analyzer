@@ -23,22 +23,23 @@ struct DeepAnalysisTask{
     bool linear=false,stereoOnly=false;
     std::string options;
     bool staticWithRamp=true; // historical combined full-suite analysis
-    bool adaptiveFrequency=false,settingScoped=false;
+    bool adaptiveFrequency=false,settingScoped=false,foldedCandidates=false;
     StaticObservation staticObservation;
     double dynamicsTolerance=.1;
 };
 inline std::string deepDecimal(double v){
     std::ostringstream s;s.imbue(std::locale::classic());s<<std::setprecision(17)<<v;return s.str();
 }
-inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,double db,const std::string& profile,const std::string& density="standard"){
+inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,double db,const std::string& profile,const std::string& density="standard",bool extendedBandwidth=false){
     if(density!="standard"&&density!="compact"&&density!="fine"&&density!="adaptive")throw std::invalid_argument("Unknown capture grid density");
     if(profile=="none")return {};
     if(profile!="core"&&profile!="full")throw std::invalid_argument("Unknown analysis profile");
     // Explicit preset resolution, not dependent on the currently displayed tab.
     auto n=std::clamp<std::size_t>(std::bit_floor(base.fftSize),16384,65536);
     auto rate=base.spec.sampleRate;
-    auto hi=deepDecimal(std::min(20000.,rate*.4));
-    auto harmonicHi=deepDecimal(std::min(10000.,rate*.2));
+    auto hi=deepDecimal(std::min(extendedBandwidth?40000.:20000.,rate*.45));
+    if(!extendedBandwidth)hi=deepDecimal(std::min(20000.,rate*.4));
+    auto harmonicHi=deepDecimal(extendedBandwidth?std::min(40000.,rate*.45):std::min(10000.,rate*.2));
     auto tone=deepDecimal(std::clamp(base.frequency,20.,rate/8.));
     auto imdHi=deepDecimal(std::min(7000.,rate*.35));
     std::vector<DeepAnalysisTask> jobs;
@@ -64,9 +65,15 @@ inline std::vector<DeepAnalysisTask> deepAnalysisPlan(const ProbeSettings& base,
         add("linear-broadband","response_end",{"broadband"},true);
         add("stereo-broadband","stereo_end",{"stereo-broadband"},false,true);
         add("aliasing","alias_end",{"aliasing"});
+        if(extendedBandwidth){
+            auto& job=jobs.back();auto aliasHz=std::min(17000.,rate*.39);
+            std::vector<std::string> args{deepDecimal(rate),std::to_string(base.spec.blockSize),std::to_string(n),deepDecimal(db),deepDecimal(aliasHz),"aliasing"};
+            job.settings=parseSettings(args);job.options.clear();for(auto& arg:args){if(!job.options.empty())job.options+=' ';job.options+=arg;}
+        }
         add("scope","scope_end",{"scope","0","4","0"});
         add("level-sweep","sweep_end",{"sweep"});
         add("frequency-sweep","frequency_sweep_end",{"frequency-sweep","100",harmonicHi,freqDiv,"0"});
+        jobs.back().foldedCandidates=extendedBandwidth;
         add("distortion-map","distortion_map_end",{"distortion-map","100",harmonicHi,mapDiv,"-60","0",levelStep,"0"});
         add("imd-level","imd_end",{"imd-sweep","60",imdHi,"4","0","250","2000","2","10",levelStep});
         add("imd-frequency","imd_end",{"imd-frequency-sweep","60",imdHi,"4","2","250","2000",imdDiv,"10","20"});
@@ -90,8 +97,8 @@ inline std::string deepDynamicObservationText(const DeepDynamicObservation& d){
     return deepDecimal(d.low)+" "+deepDecimal(d.high)+" "+deepDecimal(d.baseline)+" "+deepDecimal(d.hold)+" "+deepDecimal(d.release)+" "+deepDecimal(d.tolerance);
 }
 // Individual analysis IDs are stable and shared by CLI, UI and manifest.
-inline std::vector<DeepAnalysisTask> deepAnalysisCatalogue(const ProbeSettings& base,double db,const std::string& density="standard"){
-    auto tasks=deepAnalysisPlan(base,db,"full",density);
+inline std::vector<DeepAnalysisTask> deepAnalysisCatalogue(const ProbeSettings& base,double db,const std::string& density="standard",bool extendedBandwidth=false){
+    auto tasks=deepAnalysisPlan(base,db,"full",density,extendedBandwidth);
     if(density=="adaptive")for(auto& task:tasks)if(task.id=="frequency-sweep")task.adaptiveFrequency=true;
     auto ramp=std::find_if(tasks.begin(),tasks.end(),[](auto& task){return task.id=="dynamics-ramp";});
     if(ramp!=tasks.end()){
@@ -109,8 +116,8 @@ inline std::vector<std::string> deepAnalysisIds(){
     for(const auto& task:deepAnalysisCatalogue(ProbeSettings{},-18))ids.push_back(task.id);
     return ids;
 }
-inline std::vector<DeepAnalysisTask> deepSelectedAnalysisPlan(const ProbeSettings& base,double db,const std::vector<std::string>& ids,const std::string& density="standard"){
-    auto all=deepAnalysisCatalogue(base,db,density);
+inline std::vector<DeepAnalysisTask> deepSelectedAnalysisPlan(const ProbeSettings& base,double db,const std::vector<std::string>& ids,const std::string& density="standard",bool extendedBandwidth=false){
+    auto all=deepAnalysisCatalogue(base,db,density,extendedBandwidth);
     std::vector<DeepAnalysisTask> selected;
     for(const auto& id:ids){
         auto it=std::find_if(all.begin(),all.end(),[&](const auto& task){return task.id==id;});
@@ -139,9 +146,9 @@ inline std::size_t deepGridCells(const DeepAnalysisTask& job){
     if(s.imdSweep||s.imdFrequencySweep||s.imdMap||s.imdPairMap)return ImdSweepJob(s).size();
     return 0;
 }
-inline constexpr std::uint64_t deepAnalysisBudget=512ull*1024*1024;
+inline constexpr std::uint64_t deepAnalysisBudget=2ull*1024*1024*1024;
 inline void deepAnalysisWrite(const std::filesystem::path& file,const std::string& contents,std::uint64_t& used){
-    if(contents.size()>deepAnalysisBudget-used)throw std::runtime_error("512 MiB analysis export budget reached");
+    if(contents.size()>deepAnalysisBudget-used)throw std::runtime_error("2 GiB analysis export budget reached");
     if(std::filesystem::space(file.parent_path()).available<contents.size()+1024*1024)throw std::runtime_error("Insufficient free space for analysis");
     std::ofstream out(file,std::ios::binary|std::ios::trunc);
     out.write(contents.data(),static_cast<std::streamsize>(contents.size()));out.close();
@@ -207,7 +214,7 @@ inline std::optional<DeepSharedTone> deepTonePlan(const std::vector<DeepAnalysis
 // exactly the same drive level. Not a cross-setting cache or repeatability test.
 struct DeepSharedGrid{
     ProbeSettings sweep;
-    int db=0;
+    int db=0;bool foldedCandidates=false;
     std::set<std::size_t> sweepBins,mapBins,unionBins;
     std::string acquisitionTask,record;
     std::size_t overlap()const{return sweepBins.size()+mapBins.size()-unionBins.size();}
@@ -222,7 +229,7 @@ struct DeepSharedGrid{
                     if(it==unionBins.end())throw std::runtime_error("Unexpected shared grid progress");
                     if(requested.contains(*it)){++completed;if(onCell)onCell(completed,requested.size());}
                     ++it;
-                },&unionBins);
+                },&unionBins,foldedCandidates);
             if(it!=unionBins.end())throw std::runtime_error("Incomplete shared grid");
             record=raw.str();acquisitionTask=mapView?"distortion-map":"frequency-sweep";
         }
@@ -238,6 +245,8 @@ struct DeepSharedGrid{
                 keep=requested.contains(*it++);if(keep){out<<line<<'\n';++count;}
             }else if(line.starts_with("frequency_harmonic=")){
                 if(keep)out<<line<<'\n';
+            }else if(line.starts_with("frequency_alias_candidate=")){
+                if(keep&&!mapView)out<<line<<'\n';
             }else{
                 out<<line<<'\n';if(line=="frequency_sweep_end=1")end=true;
             }
@@ -255,7 +264,7 @@ inline std::optional<DeepSharedGrid> deepShareGrid(const std::vector<DeepAnalysi
        x.spec.sampleRate!=y.spec.sampleRate||x.spec.blockSize!=y.spec.blockSize||x.fftSize!=y.fftSize||
        x.frequencyStart!=y.frequencyStart||x.frequencyStop!=y.frequencyStop||y.mapStep<=0)return {};
     for(int db=y.mapLow;db<=y.mapHigh;db+=y.mapStep)if(x.peak==std::pow(10.,db/20.)){
-        DeepSharedGrid g;g.sweep=x;g.db=db;
+        DeepSharedGrid g;g.sweep=x;g.db=db;g.foldedCandidates=a->foldedCandidates;
         g.sweepBins=harmonicFrequencyBins(x.spec,x.fftSize,x.frequencyStart,x.frequencyStop,x.frequencyDivisions);
         g.mapBins=harmonicFrequencyBins(y.spec,y.fftSize,y.frequencyStart,y.frequencyStop,y.frequencyDivisions);
         g.unionBins=g.sweepBins;g.unionBins.insert(g.mapBins.begin(),g.mapBins.end());
@@ -411,7 +420,7 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
         }else if(job.adaptiveFrequency||job.settings.frequencySweep){
             auto& s=job.settings;
             if(sharedGrid)sharedGrid->view(p,false,out,onCell);
-            else emitFrequencySweep(p,s.spec,s.peak,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.frequencyBasis,out,-1,nullptr,job.adaptiveFrequency,onCell);
+            else emitFrequencySweep(p,s.spec,s.peak,s.fftSize,s.frequencyStart,s.frequencyStop,s.frequencyDivisions,s.frequencyBasis,out,-1,nullptr,job.adaptiveFrequency,onCell,nullptr,job.foldedCandidates);
         }else if(job.settings.distortionMap){
             auto& s=job.settings;
             DistortionMapRowProvider provider;
@@ -468,6 +477,7 @@ inline std::string exportDeepAnalysis(Processor& p,const DeepAnalysisTask& job,c
         metadata["shared_imd_reused"]=std::to_string(u->reused);
         exportSharedImdUsage(sharedImd,job.id,dir,used);
     }
+    if(job.foldedCandidates)metadata["folded_candidate_policy"]="unique_orders_2_to_20_same_fft";
     for(auto& table:measurementTables(raw,metadata))deepAnalysisWrite(dir/(table.id+".csv"),table.csv,used);
     if(job.settings.spectrogram){
         auto spec=parseSpectrogram(raw);std::ostringstream csv;writeSpectrogramCsv(spec,csv);

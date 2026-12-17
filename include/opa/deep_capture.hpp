@@ -28,7 +28,9 @@ struct DeepOptions{
     std::string parameter;
     std::vector<double> values;
     std::vector<std::pair<std::string,double>> overrides;
-    std::string secondParameter="-";
+    std::string secondParameter="-",oversamplingParameter="-";
+    double oversamplingValue=0;
+    bool extendedBandwidth=false,matrixChildResume=false;
     std::vector<double> secondValues{0},levels;
     std::vector<std::string> training{"sweep","multitone"};
     double seconds=2;
@@ -39,7 +41,7 @@ struct DeepOptions{
     StaticObservation staticObservation;
     DeepDynamicObservation stepObservation{-36,-6,.5,1,3,.1},rampObservation{-60,0,.25,1,1,.1};
     std::vector<DeepAnalysisTask> analysisPlan(double db)const{
-        auto jobs=analysis=="custom"?deepSelectedAnalysisPlan(settings,db,selectedTests,density):deepAnalysisPlan(settings,db,analysis);
+        auto jobs=analysis=="custom"?deepSelectedAnalysisPlan(settings,db,selectedTests,density,extendedBandwidth):deepAnalysisPlan(settings,db,analysis);
         for(auto& job:jobs){
             auto& s=job.settings;
             if(job.id=="dynamics-step"||job.id=="dynamics-ramp"){
@@ -117,6 +119,7 @@ inline std::vector<std::pair<unsigned,double>> DeepOptions::controls(std::size_t
     std::vector<std::pair<unsigned,double>> result;
     if(parameter!="-")result.emplace_back(deepId(parameter),values[point/secondValues.size()]);
     if(secondParameter!="-")result.emplace_back(deepId(secondParameter),secondValues[point%secondValues.size()]);
+    if(oversamplingParameter!="-")result.emplace_back(deepId(oversamplingParameter),oversamplingValue);
     return result;
 }
 inline NullSignal deepSignal(const std::string& name){
@@ -154,6 +157,10 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
         auto start=i;auto flag=args[i++];
         if(flag=="--resume"&&i<args.size()&&o.resume.empty()){o.resume=deepfs::u8path(args[i++]);if(o.resume.empty())throw std::invalid_argument("Missing resume source");}
         else if(flag=="--try-light-reset"&&!o.tryLightReset)o.tryLightReset=true;
+        else if(flag=="--extended-bandwidth"&&!o.extendedBandwidth)o.extendedBandwidth=true;
+        else if(flag=="--oversampling-mode"&&i+1<args.size()&&o.oversamplingParameter=="-"){
+            o.oversamplingParameter=args[i++];deepId(o.oversamplingParameter);o.oversamplingValue=deepNumber(args[i++]);
+        }
         else if(flag=="--state"&&i<args.size()&&o.state.empty())o.state=deepfs::u8path(args[i++]);
         else if(flag=="--stimulus-cache"&&i<args.size()&&o.stimulusCache.empty()){o.stimulusCache=deepfs::u8path(args[i++]);if(o.stimulusCache.empty())throw std::invalid_argument("Empty stimulus cache path");}
         else if(flag=="--param"&&i+1<args.size()){
@@ -196,6 +203,8 @@ inline DeepOptions parseDeepOptions(const std::vector<std::string>& args){
         }else throw std::invalid_argument("Invalid Deep Capture option");
         if(flag!="--state"&&flag!="--stimulus-cache"&&flag!="--resume")o.resumeRequest.insert(o.resumeRequest.end(),args.begin()+start,args.begin()+i);
     }
+    if(o.oversamplingParameter!="-"&&(o.oversamplingParameter==o.parameter||o.oversamplingParameter==o.secondParameter))throw std::invalid_argument("Oversampling control must be distinct from the two sweep controls");
+    if(o.extendedBandwidth&&o.analysis!="custom")throw std::invalid_argument("Extended bandwidth requires selectable tests");
     if(o.folder.empty()||o.values.empty())throw std::invalid_argument("Missing capture destination or values");
     if(!o.state.empty()&&!deepfs::is_regular_file(o.state))throw std::invalid_argument("Saved plugin state missing");
     if(o.levels.empty())o.levels.push_back(20*std::log10(o.settings.peak));
@@ -268,6 +277,7 @@ class DeepDataset{
     DeepStimulusLibrary library_;
     SineStimulusCache sineLibrary_;
     bool timingWarning_=false;
+    std::function<void(const DeepProgress&)> parentProgress_;
     DeepClock::time_point settingStart_=DeepClock::now();
     std::ostringstream rows_;
     std::size_t points_=0;
@@ -308,7 +318,7 @@ class DeepDataset{
             deepfs::rename(fresh,o_.folder/name);
             rows_<<captures;analysisRows_<<analyses;analysisCompleted_+=complete;analysisUnavailable_+=unavailable;
             timing(0,"setting-total","reused",0);
-            ++points_;workUnits_+=static_cast<int>(perPoint);progress("Restored checkpoint");std::cout<<"deep_point="<<points_<<std::endl;
+            ++points_;workUnits_+=static_cast<int>(perPoint);progress("Restored checkpoint");if(!parentProgress_)std::cout<<"deep_point="<<points_<<std::endl;
         }
         deepWrite(o_.folder/"captures.csv",rows_.str());deepWrite(o_.folder/"analyses.csv",analysisRows_.str());
         deepWrite(o_.folder/"resume-count.txt",std::to_string(points_)+"\n");
@@ -323,9 +333,12 @@ class DeepDataset{
             row.close();if(!row)throw std::runtime_error("timing row");
         }catch(...){if(!timingWarning_){std::cerr<<"deep_timing_warning=unable to append timing row\n";timingWarning_=true;}}
     }
-    void progress(const std::string& phase,int done=0,int total=0){deepReportProgress(o_.folder,{static_cast<int>(points_),workUnits_,phase,done,total});}
+    void progress(const std::string& phase,int done=0,int total=0){
+        DeepProgress p{static_cast<int>(points_),workUnits_,phase,done,total};deepReportProgress(o_.folder,p);
+        if(parentProgress_)parentProgress_(p);
+    }
 public:
-    DeepDataset(const DeepOptions& o,const std::string& format,const std::string& path,unsigned index,const std::string& name,const std::string& version,const std::string& identifier,const std::string& executionMode="default"):o_(o),library_(o.stimulusCache){
+    DeepDataset(const DeepOptions& o,const std::string& format,const std::string& path,unsigned index,const std::string& name,const std::string& version,const std::string& identifier,const std::string& executionMode="default",std::function<void(const DeepProgress&)> parentProgress={}):o_(o),library_(o.stimulusCache),parentProgress_(std::move(parentProgress)){
         std::string request,stateFingerprint;
         try{
             request=deepRequestText(o.resumeRequest,!o.state.empty());
@@ -335,8 +348,11 @@ public:
             identity_=h.hex();resumable_=true;
         }catch(const std::exception& e){if(!o.resume.empty())throw;std::cerr<<"deep_resume_warning="<<e.what()<<'\n';}
         if(!o.resume.empty()){
-            if(deepfs::exists(o.resume/"COMPLETE"))throw std::runtime_error("Cannot resume completed dataset");
-            if(deepfs::canonical(o.resume)==deepfs::weakly_canonical(o.folder)||deepfs::canonical(o.resume).parent_path()!=deepfs::weakly_canonical(o.folder).parent_path())throw std::runtime_error("Resume destination must be a new sibling");
+            if(deepfs::exists(o.resume/"COMPLETE")&&!o.matrixChildResume)throw std::runtime_error("Cannot resume completed dataset");
+            auto source=deepfs::canonical(o.resume),destination=deepfs::weakly_canonical(o.folder);
+            bool validSibling=source.parent_path()==destination.parent_path();
+            if(o.matrixChildResume)validSibling=source.filename()==destination.filename()&&source.parent_path().parent_path()==destination.parent_path().parent_path();
+            if(source==destination||!validSibling)throw std::runtime_error("Resume destination must be a new sibling");
             if(deepCheckpointRead(o.resume/"resume-request.txt",65536)!=request||deepCheckpointRead(o.resume/"resume-identity.txt",128)!=identity_+"\n")throw std::runtime_error("Recovery plan, plug-in, state or application version differs");
         }
         if(!deepfs::create_directory(o.folder))throw std::runtime_error("Dataset directory already exists or cannot be created");
@@ -362,6 +378,7 @@ public:
          <<"\nstep_observation,"<<csvCell(deepDynamicObservationText(o.stepObservation))
          <<"\nramp_observation,"<<csvCell(deepDynamicObservationText(o.rampObservation))
          <<"\nstatic_max_observation_audio_seconds_excluding_latency,"<<o.pointCount()*o.staticAudioSecondsPerPoint()<<'\n';
+        m<<"oversampling_parameter_id,"<<csvCell(o.oversamplingParameter)<<"\noversampling_requested_value,"<<(o.oversamplingParameter=="-"?"":deepDecimal(o.oversamplingValue))<<"\nextended_bandwidth,"<<(o.extendedBandwidth?"1":"0")<<'\n';
         m<<"reset_policy,"<<(o.tryLightReset?"qualified_light_opt_in":"full")<<'\n';
         m<<"setting_checkpoints,"<<(resumable_?"fnv1a64_v1":"unavailable")<<'\n';
         if(!o.resume.empty())m<<"resumed_from,"<<csvCell(deepUtf8(o.resume))<<'\n';
@@ -397,10 +414,12 @@ public:
         deepWrite(o.folder/"analyses.csv",analysisRows_.str());
         try{deepWrite(o.folder/"timings.csv","point,level_index,task,status,wall_seconds,adapter_setup_seconds,adapter_process_seconds,stimulus_seconds,host_compute_seconds,export_seconds,process_blocks,processed_frames,processed_audio_seconds,stimulus_origin,stimulus_id,coherent_cache_hits,coherent_cache_misses,adapter_prepare_calls,adapter_reset_calls,adapter_prepare_seconds,adapter_reset_seconds,adapter_reset_flush_seconds,adapter_reset_host_seconds,adapter_full_reset_calls,adapter_light_reset_calls\n");}
         catch(...){std::cerr<<"deep_timing_warning=unable to create timing log\n";timingWarning_=true;}
-        if(!o.resume.empty())restore();
+        if(!o.resume.empty()){restore();if(o.matrixChildResume&&deepfs::exists(o.resume/"COMPLETE")&&points_!=o_.pointCount())throw std::runtime_error("Completed matrix condition has missing checkpoints");}
         settingStart_=DeepClock::now();progress("Preparing setting");
     }
     std::size_t completedPoints()const{return points_;}
+    std::size_t completedAnalyses()const{return analysisCompleted_;}
+    std::size_t unavailableAnalyses()const{return analysisUnavailable_;}
     const deepfs::path& baseState()const{return o_.state;}
     void resetQualificationProgress(){progress("Checking optional faster VST3 reset");}
     deepfs::path beginPoint(){
@@ -434,11 +453,11 @@ public:
             writeFloatWav(dir/out,pair.output.rate,pair.output.samples,pair.output.right);
             t.output=deepSeconds(exporting);
             timing(level+1,"raw-"+name,"complete",deepSeconds(taskStart),t,pair.stimulusOrigin,pair.stimulusId);
-            rows_<<points_+1<<',';if(!actual.empty())rows_<<actual[0];
+            rows_<<points_+1<<',';if(o_.parameter!="-")rows_<<actual[0];
             rows_<<','<<(name=="pink"?"validation":"training")<<','<<name<<','<<prefix<<in<<','<<prefix<<out<<','
                  <<channels<<','<<pair.input.samples.size()<<','<<pair.preroll<<','<<pair.active<<','<<pair.output.latency<<','
                  <<(state.empty()?"":prefix+state)<<','<<prefix<<"parameters.csv,";
-            if(actual.size()>1)rows_<<actual[1];
+            if(o_.secondParameter!="-")rows_<<actual[1];
             rows_<<','<<o_.levels[level]<<','<<level+1<<'\n';
             ++workUnits_;progress("Recorded "+name);
         }
@@ -486,13 +505,13 @@ public:
             deepWrite(dir/"POINT_PENDING",marker(dir,points_+1));
             deepfs::rename(dir/"POINT_PENDING",dir/"POINT_COMPLETE");
         }
-        timing(0,"setting-total","complete",deepSeconds(settingStart_));settingStart_=DeepClock::now();++points_;++workUnits_;progress("Setting saved");std::cout<<"deep_point="<<points_<<std::endl;
+        timing(0,"setting-total","complete",deepSeconds(settingStart_));settingStart_=DeepClock::now();++points_;++workUnits_;progress("Setting saved");if(!parentProgress_)std::cout<<"deep_point="<<points_<<std::endl;
     }
     void finish(){
         if(points_!=o_.pointCount())throw std::runtime_error("Incomplete dataset");
         deepWrite(o_.folder/"COMPLETE","OPA behavioural dataset schema 3\n");
         ++workUnits_;progress("Complete");
-        std::cout<<"deep_points="<<points_<<"\ndeep_analysis_completed="<<analysisCompleted_<<"\ndeep_analysis_unavailable="<<analysisUnavailable_<<"\ndeep_end=1\n";
+        if(!parentProgress_)std::cout<<"deep_points="<<points_<<"\ndeep_analysis_completed="<<analysisCompleted_<<"\ndeep_analysis_unavailable="<<analysisUnavailable_<<"\ndeep_end=1\n";
     }
 };
 }

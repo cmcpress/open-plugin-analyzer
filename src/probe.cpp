@@ -3,7 +3,7 @@
 #include "opa/probe_measurement.hpp"
 #include "opa/editor_session.hpp"
 #include "opa/null_test.hpp"
-#include "opa/deep_capture.hpp"
+#include "opa/deep_matrix.hpp"
 #include "opa/deep_validation.hpp"
 #include "opa/reset_qualification.hpp"
 #ifdef OPA_MIXED_CHAIN
@@ -528,17 +528,33 @@ int main(int argc,char** argv)
                 });return 0;
             }
             if(mode=="--deep-vst3"){
-                auto o=opa::parseDeepOptions(std::vector<std::string>(a.begin()+3,a.end()));
-                if(!o.overrides.empty())throw std::invalid_argument("VST3 uses saved state");
-                opa::DeepDataset ds(o,"VST3",a[1],static_cast<unsigned>(index),types[index]->name.toStdString(),OPA_APP_VERSION,types[index]->createIdentifierString().toStdString(),headless?"headless":showEditors?"visible-editor":"background-editor");
-                o.state=ds.baseState();std::size_t point=ds.completedPoints();
-                if(point==o.pointCount()){ds.finish();return 0;}
+                auto matrix=opa::parseDeepMatrix(std::vector<std::string>(a.begin()+3,a.end()));
+                for(auto& child:matrix.children){
+                    if(!child.overrides.empty())throw std::invalid_argument("VST3 uses saved state");
+                    if(child.oversamplingParameter!="-"&&(child.oversamplingValue<0||child.oversamplingValue>1))throw std::invalid_argument("VST3 oversampling values are normalized (0-1)");
+                }
+                opa::DeepMatrixRun batch(matrix,opa::deepMatrixIdentity(matrix,"VST3",a[1],static_cast<unsigned>(index),types[index]->createIdentifierString().toStdString(),OPA_APP_VERSION,headless?"headless":showEditors?"visible-editor":"background-editor"));
+                std::size_t condition=0,point=0;
+                opa::DeepOptions o;
+                std::unique_ptr<opa::DeepDataset> ds;
+                auto startCondition=[&]{
+                    o=matrix.children[condition];
+                    ds=std::make_unique<opa::DeepDataset>(o,"VST3",a[1],static_cast<unsigned>(index),types[index]->name.toStdString(),OPA_APP_VERSION,types[index]->createIdentifierString().toStdString(),headless?"headless":showEditors?"visible-editor":"background-editor",batch.callback(condition));
+                    o.state=ds->baseState();point=ds->completedPoints();
+                };
+                auto finishCondition=[&]{
+                    ds->finish();batch.childFinished(*ds,condition);ds.reset();++condition;
+                };
+                startCondition();
                 int ticks=0;
                 bool controlsApplied=false;
                 // Window must be destroyed before its owning processor.
                 std::unique_ptr<Vst3Processor> processor;
                 std::unique_ptr<EditorWindow> window;
                 auto step=[&]() -> bool {
+                    if(condition==matrix.children.size())return true;
+                    if(!ds)startCondition();
+                    if(point==o.pointCount()){finishCondition();return condition==matrix.children.size();}
                     if(!processor){
                         juce::String err;auto plugin=manager.createPluginInstance(*types[index],o.settings.spec.sampleRate,static_cast<int>(o.settings.spec.blockSize),err);
                         if(!plugin)throw std::runtime_error(err.toStdString());
@@ -599,13 +615,22 @@ int main(int argc,char** argv)
                             if(!std::isfinite(v)||std::abs(v-actual[i])>1e-5)throw std::runtime_error("Parameter changed during capture");
                         }};
                         if(!headless&&!controls.empty())std::cout<<"deep_controls_settled="<<point+1<<std::endl;
-                        auto dir=ds.beginPoint();auto snapshot=captureParameters(stage.instance());
+                        auto dir=ds->beginPoint();auto snapshot=captureParameters(stage.instance());
+                        if(o.oversamplingParameter!="-"){
+                            auto* modeParam=paramsToCheck.back();
+                            std::ostringstream modeRecord;modeRecord.imbue(std::locale::classic());modeRecord<<std::setprecision(17)
+                                <<"parameter_id,name,requested_value,actual_value,display_text,host_sample_rate_hz\n"
+                                <<o.oversamplingParameter<<','<<opa::csvCell(modeParam->getName(256).toStdString())<<','<<o.oversamplingValue<<','<<actual.back()<<','
+                                <<opa::csvCell(modeParam->getText(static_cast<float>(actual.back()),256).toStdString())<<','<<stage.instance().getSampleRate()<<'\n';
+                            if(stage.instance().getSampleRate()!=o.settings.spec.sampleRate)throw std::runtime_error("VST3 host rate mismatch");
+                            opa::deepWrite(dir/"oversampling-mode.csv",modeRecord.str());
+                        }
                         saveState(stage.instance(),stateFile(opa::deepUtf8(dir/"state.opa-state")),snapshot);
                         std::ostringstream params;params.imbue(std::locale::classic());params<<std::setprecision(17)<<"id,name,value\n";
                         for(auto& row:snapshot)params<<row.index<<','<<opa::csvCell(row.name.toStdString())<<','<<row.value<<'\n';
                         opa::deepWrite(dir/"parameters.csv",params.str());
                         if(o.tryLightReset){
-                            ds.resetQualificationProgress();
+                            ds->resetQualificationProgress();
                             auto began=opa::DeepClock::now();
                             std::cout<<"deep_reset_qualifying="<<point+1<<std::endl;
                             auto result=stage.qualifyLightReset(o.settings.spec,verify);
@@ -616,14 +641,16 @@ int main(int argc,char** argv)
                             opa::deepWrite(dir/"reset-qualification.csv",report.str());
                             std::cout<<"deep_reset_qualification="<<result.status<<std::endl;
                         }
-                        ds.capturePoint(stage,dir,actual,"state.opa-state",verify);
+                        ds->capturePoint(stage,dir,actual,"state.opa-state",verify);
                     }
                     window.reset();processor.reset();
-                    return ++point==o.pointCount();
+                    ++point;
+                    if(point==o.pointCount())finishCondition();
+                    return condition==matrix.children.size();
                 };
                 if(headless){while(!step()){}}
                 else {OfflineSweepRun job(step);job.run();}
-                ds.finish();return 0;
+                batch.finish();return 0;
             }
             bool sessionMode=mode=="--session-vst3";
             bool editing=mode=="--edit-vst3"||mode=="--edit-vst3-smoke",setting=mode=="--set-vst3-param";
@@ -654,8 +681,16 @@ int main(int argc,char** argv)
             Vst3Processor p(std::move(instance),file);
             if(mode=="--params-vst3"){
                 p.prepare(settings.spec);std::cout<<std::setprecision(17);
-                for(auto& row:captureParameters(p.instance()))
+                for(auto& row:captureParameters(p.instance())){
                     std::cout<<"param="<<row.index<<'\t'<<0<<'\t'<<1<<'\t'<<row.value<<'\t'<<row.name.replaceCharacters("\r\n\t","   ").toStdString()<<'\n';
+                    auto* param=p.instance().getParameters()[row.index];
+                    auto steps=param->getNumSteps();
+                    if((param->isDiscrete()||param->isBoolean())&&steps>=2&&steps<=16)
+                        for(int j=0;j<steps;++j){
+                            auto value=static_cast<float>(j)/static_cast<float>(steps-1);
+                            std::cout<<"param_choice="<<row.index<<'\t'<<value<<'\t'<<param->getText(value,256).replaceCharacters("\r\n\t","   ").toStdString()<<'\n';
+                        }
+                }
                 std::cout<<"params_end=1\n";return 0;
             }
             if(sessionMode){
