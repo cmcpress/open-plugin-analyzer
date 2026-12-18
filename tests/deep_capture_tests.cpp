@@ -282,7 +282,11 @@ static void testResetQualification(){
     auto full=[&]{p.reset();};
     auto good=[&]{p.reset();return true;};
     auto bad=[&]{return true;};
-    if(!qualifyReset(p,spec,full,good).accepted())throw std::runtime_error("Qualified reset rejected");
+    auto match=qualifyReset(p,spec,full,good);
+    if(!match.accepted()||match.fullCalls!=2||match.lightCalls!=3)throw std::runtime_error("Qualified reset rejected or redundant full reset");
+    unsigned lightAttempts=0;
+    auto finalFailure=qualifyReset(p,spec,full,[&]{if(++lightAttempts==3)return false;return good();});
+    if(finalFailure.accepted()||finalFailure.status!="light-reset-final-unavailable"||finalFailure.fullCalls!=3)throw std::runtime_error("Final light reset failure not restored");
     auto mismatch=qualifyReset(p,spec,full,bad);
     if(mismatch.status!="light-reset-mismatch"||mismatch.maxDifference<=0)throw std::runtime_error("Uncleared memory accepted");
     if(qualifyReset(p,spec,full,[]{return false;}).status!="light-reset-unavailable")throw std::runtime_error("Unavailable reset accepted");

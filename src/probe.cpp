@@ -635,7 +635,7 @@ int main(int argc,char** argv)
                             std::cout<<"deep_reset_qualifying="<<point+1<<std::endl;
                             auto result=stage.qualifyLightReset(o.settings.spec,verify);
                             std::ostringstream report;report.imbue(std::locale::classic());report<<std::setprecision(17)
-                                <<"field,value\nstatus,"<<result.status<<"\nmax_absolute_difference,"<<result.maxDifference
+                                <<"field,value\nstatus,"<<result.status<<"\nqualification_protocol,2"<<"\nmax_absolute_difference,"<<result.maxDifference
                                 <<"\nqualification_seconds,"<<opa::deepSeconds(began)<<"\nfull_reset_calls,"<<result.fullCalls<<"\nfull_reset_seconds,"<<result.fullSeconds
                                 <<"\nlight_reset_calls,"<<result.lightCalls<<"\nlight_reset_seconds,"<<result.lightSeconds<<"\n";
                             opa::deepWrite(dir/"reset-qualification.csv",report.str());

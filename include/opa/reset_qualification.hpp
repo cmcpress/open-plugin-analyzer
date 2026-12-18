@@ -70,7 +70,12 @@ inline ResetQualification qualifyReset(Processor& p,ProcessSpec s,
         auto candidate=run(false,0);
         if(!stable()||!same(reference,candidate)){result.status="light-reset-mismatch";timedFull();return result;}
     }
-    timedFull();if(!stable()){result.status="layout-or-latency-changed";return result;}
+    // Both independent full-reset references and both independently stressed
+    // light-reset observations have already matched exactly. Leave the
+    // processor reset using the just-qualified method, instead of paying
+    // for a third full deactivate/reactivate that was never compared.
+    if(!timedLight()){result.status="light-reset-final-unavailable";timedFull();return result;}
+    if(!stable()){result.status="layout-or-latency-changed";timedFull();return result;}
     result.status="matched";return result;
 }
 }

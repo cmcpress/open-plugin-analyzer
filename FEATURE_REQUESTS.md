@@ -166,3 +166,7 @@ FR-005: in progress; first continuous transient-burst/history protocol implement
 ### v0.1.78 — automated matrix and missing-tests preset (2026-12-17)
 
 FR-006: implemented initial software rate/mode matrix, extended frequency bandwidth and same-FFT foldback candidate sweep; core regression passed, real VST3/CLAP and commercial verification pending. IMD grid expansion and hidden/non-exposed mode handling not claimed. FR-008: matrix root progress, frozen state, identity-checked child checkpoints and resume, exact reference condition for supplemental measurements. Built-in Drum Toaster 2 and transient supplement presets. FR-005 remains in progress for greater programme dependence and independently excited stereo/sidechain.
+
+### v0.1.79 — full setup presets and qualification savings (2026-12-18)
+
+FR-008: tests-only or full Deep Capture setup presets, explicit base engine controls, no destination folder/plugin opaque state; target/parameter binding and fixed visible validation message. FR-010: remove redundant third full reset after both independently stressed reference/candidate pairs match; final qualified light reset with failure fallback. User capture 45 matched points, 910.38 s qualification, 792.54 s full reset cost; expected saving approximately 264 s, real validation pending. Preserve per-setting finite qualification, no assumption of cross-setting equivalence.
