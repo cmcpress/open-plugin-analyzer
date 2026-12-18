@@ -14,7 +14,7 @@ namespace opa {
 // remains readable even when a third-party destructor fails to return.
 inline void emitOfflineMeasurement(Processor& p,bool linear,const ProbeSettings& s,const fs::path& dir){
     if(dir.empty()){emitMeasurement(p,linear,s);return;}
-    if(linear||(!s.imdSweep&&!s.imdFrequencySweep&&!s.imdMap)||!fs::is_directory(dir))
+    if(linear||(!s.imdSweep&&!s.imdFrequencySweep&&!s.imdMap&&!s.imdPairMap)||!fs::is_directory(dir))
         throw std::invalid_argument("Progress directory requires an IMD sweep");
     ImdSweepJob job(s);
     publish(dir/"imd-progress-0",job.output(false));
@@ -125,7 +125,7 @@ public:
                 broadbandSettings_=settings;broadband_.emplace(p,settings.spec,settings.peak,initialize);broadbandReady_=true;return true;
             }
             broadbandReady_=false;
-            if(settings.imdSweep||settings.imdFrequencySweep||settings.imdMap){imdSweep_.emplace(settings);return true;}
+            if(settings.imdSweep||settings.imdFrequencySweep||settings.imdMap||settings.imdPairMap){imdSweep_.emplace(settings);return true;}
             emitMeasurement(p,mode=="linear",settings,out);
             publish(response,"ok\n"+out.str());
         }catch(const std::exception& e){broadband_.reset();broadbandReady_=false;publish(response,std::string("error\n")+e.what());}

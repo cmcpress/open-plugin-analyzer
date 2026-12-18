@@ -19,5 +19,13 @@ int main(){
     if(count!=3)return 1;
     auto imd=opa::measurementTables("imd_product=1,-1,2,1000,-90,-60\nimd_level=-18,1e-5,2e-5,3e-5,1\n",{});
     if(imd.size()!=2||imd[0].id!="imd_product"||imd[0].csv.find("1,-1,2,1000,-90,-60\r\n")==std::string::npos||imd[1].id!="imd_level")return 1;
+    auto ratio=opa::measurementTables("effective_compression_ratio=-18.5,-19,-18,1,1,1,0,0,1,1,1,0\n"
+                                      "effective_compression_ratio=-17.5,-18,-17,0,0,0,0,0,0,1,0,5\n"
+                                      "effective_compression_ratio=-16.5,-17,-16,0,0,0,0,0,nan,1,0,5\n"
+                                      "effective_compression_regression=-18,-20,-16,5,.5,.5,.5,.1,.1,0,0,2,1,1,0\n",{});
+    if(ratio.size()!=2||ratio[0].id!="effective_compression_ratio"||ratio[1].id!="effective_compression_regression"||
+       ratio[0].csv.find("-17.5,-18,-17,0,0,0,0,0,0,1,0,5\r\n")==std::string::npos||
+       ratio[0].csv.find("nan")!=std::string::npos||ratio[1].csv.find("ascending_fit_rmse_db")==std::string::npos)return 1;
     std::cout<<"Rectangular CSV tables and Hammerstein pivot passed\n";
 }
+

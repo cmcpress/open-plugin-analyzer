@@ -7,13 +7,17 @@
 #include <stdexcept>
 namespace opa {
 struct ProcessSpec { double sampleRate=48000; std::size_t blockSize=512; };
+struct ResetBreakdown { double flushSeconds=0,hostSeconds=0; unsigned fullCalls=0,lightCalls=0; };
 class Processor {
 public:
     virtual ~Processor()=default;
     virtual void prepare(ProcessSpec)=0;
     virtual void reset()=0;
+    virtual ResetBreakdown lastResetBreakdown()const{return {};} 
     // In-place, mono input duplicated by a stereo adapter if needed.
     virtual void process(std::span<double> block)=0;
+    virtual bool supportsStereo() const { return false; }
+    virtual void processStereo(std::span<double>,std::span<double>){throw std::runtime_error("Stereo processing unavailable");}
     virtual std::size_t latency() const=0;
 };
 struct ToneResult { double frequencyHz; double gainDb; double thdRatio; std::size_t latencySamples; };
@@ -31,6 +35,10 @@ struct HarmonicResult {
 };
 HarmonicResult measureHarmonics(Processor&, ProcessSpec, double requestedHz, double inputPeak,
                                 std::size_t fftSize=65536, std::size_t harmonics=10);
+// Same acquisition and full-band THD/THD+N mathematics, without
+// allocating unused display spectrum, waveform or individual harmonic rows.
+struct HarmonicMetrics { ToneResult tone; double thdnRatio; };
+HarmonicMetrics measureHarmonicMetrics(Processor&,ProcessSpec,double requestedHz,double inputPeak,std::size_t fftSize=65536);
 struct AliasPoint { std::size_t order; double originalHz, foldedHz, dbc; };
 struct AliasResult {
     HarmonicResult measured;
@@ -113,7 +121,7 @@ struct HammersteinResult {
 // Polynomial impulse identification of generalized Hammerstein branches 1..7.
 // Scaled input u=x/inputPeak; branch kernels represent output for powers of u.
 HammersteinResult measureHammerstein(Processor&,ProcessSpec,double inputPeak,std::size_t fftSize=65536);
-// Serial mono measurement chain. Owns its stages; bypassed stages are not processed.
+// Serial measurement chain; stereo path preserves both channels through every stage. Owns its stages; bypassed stages are not processed.
 class SerialChain final:public Processor {
     struct Stage {std::unique_ptr<Processor> processor;bool bypass=false;};
     std::vector<Stage> stages_;
@@ -125,6 +133,8 @@ public:
     void prepare(ProcessSpec s)override{for(auto& stage:stages_)if(!stage.bypass)stage.processor->prepare(s);}
     void reset()override{for(auto& stage:stages_)if(!stage.bypass)stage.processor->reset();}
     void process(std::span<double> b)override{for(auto& stage:stages_)if(!stage.bypass)stage.processor->process(b);}
+    bool supportsStereo()const override{for(auto& stage:stages_)if(!stage.bypass&&!stage.processor->supportsStereo())return false;return true;}
+    void processStereo(std::span<double> l,std::span<double> r)override{if(l.size()!=r.size()||!supportsStereo())throw std::runtime_error("Every active chain stage must support stereo I/O");for(auto& stage:stages_)if(!stage.bypass)stage.processor->processStereo(l,r);}
     std::size_t latency()const override{std::size_t result=0;for(auto& stage:stages_)if(!stage.bypass){auto n=stage.processor->latency();if(n>static_cast<std::size_t>(-1)-result)throw std::runtime_error("Chain latency overflow");result+=n;}return result;}
 };
 class ReferenceGain final : public Processor {
@@ -134,6 +144,8 @@ public:
     void prepare(ProcessSpec) override {}
     void reset() override {}
     void process(std::span<double> block) override { for(auto& x:block) x*=gain_; }
+    bool supportsStereo() const override {return true;}
+    void processStereo(std::span<double> l,std::span<double> r) override {if(l.size()!=r.size())throw std::invalid_argument("Mismatched stereo blocks");process(l);process(r);}
     std::size_t latency() const override { return 0; }
 };
 }

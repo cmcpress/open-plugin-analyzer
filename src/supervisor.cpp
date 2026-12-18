@@ -109,7 +109,7 @@ int main(int argc,char** argv)
     try {
         Arg timeout=argv[1];std::size_t used=0;
         auto ms=std::stoul(timeout,&used);
-        if(used!=timeout.size()||ms==0||ms>600000) throw std::invalid_argument("timeout");
+        if(used!=timeout.size()||ms==0||ms>21600000) throw std::invalid_argument("timeout");
         std::vector<Arg> args;int first=2;std::filesystem::path cancel,output;
         while(first+2<argc){
             auto opt=std::filesystem::path(argv[first]);
@@ -126,3 +126,4 @@ int main(int argc,char** argv)
         return code;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 2;}
 }
+

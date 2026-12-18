@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "opa/validation.hpp"
 #include "opa/processor.hpp"
+#include "opa/stereo.hpp"
 #include "opa/null_test.hpp"
 #include "opa/measurement_csv.hpp"
 #include <algorithm>
@@ -10,12 +11,27 @@
 #include <limits>
 #include <locale>
 #include <ostream>
+#ifndef OPA_APP_VERSION
+#define OPA_APP_VERSION "unversioned"
+#endif
 namespace opa {
 bool ValidationRow::passed()const{
     return error.empty()&&std::isfinite(measured)&&std::isfinite(expected)&&std::isfinite(tolerance)&&tolerance>=0&&std::abs(measured-expected)<=tolerance;
 }
 namespace {
 constexpr double pi=std::numbers::pi;
+struct StereoMatrix final:Processor{
+    double a,b,c,d;
+    StereoMatrix(double aa,double bb,double cc,double dd):a(aa),b(bb),c(cc),d(dd){}
+    void prepare(ProcessSpec)override{}
+    void reset()override{}
+    void process(std::span<double> x)override{for(auto& v:x)v*=a+b;}
+    bool supportsStereo()const override{return true;}
+    void processStereo(std::span<double> l,std::span<double> r)override{
+        for(std::size_t i=0;i<l.size();++i){auto x=l[i],y=r[i];l[i]=a*x+b*y;r[i]=c*x+d*y;}
+    }
+    std::size_t latency()const override{return 0;}
+};
 struct Delay final:Processor{
     std::vector<double> ring=std::vector<double>(17);std::size_t pos=0;
     void prepare(ProcessSpec)override{}
@@ -65,6 +81,22 @@ std::vector<ValidationRow> runValidationLab(){
         auto group=[&](const char* name,auto work){
             try{work();}catch(const std::exception& e){rows.push_back({name,"",rate,block,0,0,0,e.what()});}
         };
+        group("Stereo matrix",[&]{
+            auto matrix=[&](const char* name,StereoMatrix p,std::array<double,8> expected){
+                auto result=measureStereoResponse(p,s,.5,n);
+                for(unsigned path=0;path<8;++path){
+                    require(result.paths[path].size()==n/2+1,"Incomplete stereo response");
+                    double error=0;
+                    for(auto z:result.paths[path])error=std::max(error,std::abs(z-expected[path]));
+                    check(std::string(name)+" path "+std::to_string(path)+" max complex error","ratio",0,error,1e-9);
+                }
+            };
+            matrix("Stereo unity",{1,0,0,1},{1,0,0,1,1,0,0,1});
+            matrix("Stereo swap",{0,1,1,0},{0,1,1,0,1,0,0,-1});
+            matrix("Stereo asymmetric crossfeed",{1,.01,.02,.5},{1,.01,.02,.5,.765,.255,.245,.735});
+            matrix("Stereo mono sum",{.5,.5,.5,.5},{.5,.5,.5,.5,1,0,0,0});
+            matrix("Stereo side x2",{1.5,-.5,-.5,1.5},{1.5,-.5,-.5,1.5,1,0,0,2});
+        });
         group("Gain and THD",[&]{
             ReferenceGain g(.5);auto a=measureHarmonics(g,s,1000,.5,n);
             check("Half gain","dB",db(.5),a.tone.gainDb,.001);
@@ -166,7 +198,7 @@ void writeValidationReport(std::ostream& out,const std::vector<ValidationRow>& r
     out<<"validation_version=1\nvalidation_total="<<rows.size()<<"\nvalidation_passed="<<std::count_if(rows.begin(),rows.end(),[](auto& r){return r.passed();})<<"\n";
     out<<"validation_header=version,test,sample_rate_hz,block_samples,unit,expected,measured,absolute_error,tolerance,result,diagnostic\n";
     for(auto& r:rows){
-        out<<"validation_row=0.1.27,"<<csvCell(r.test)<<','<<r.rate<<','<<r.block<<','<<csvCell(r.unit)<<',';
+        out<<"validation_row=" OPA_APP_VERSION ","<<csvCell(r.test)<<','<<r.rate<<','<<r.block<<','<<csvCell(r.unit)<<',';
         if(r.error.empty()&&std::isfinite(r.measured))out<<r.expected<<','<<r.measured<<','<<std::abs(r.measured-r.expected)<<','<<r.tolerance;
         else out<<",,,";
         auto error=r.error;std::replace(error.begin(),error.end(),'\n',' ');std::replace(error.begin(),error.end(),'\r',' ');
@@ -175,3 +207,4 @@ void writeValidationReport(std::ostream& out,const std::vector<ValidationRow>& r
     out<<"validation_end=1\n";
 }
 }
+

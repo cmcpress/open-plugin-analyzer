@@ -3,6 +3,8 @@
 #include "opa/probe_measurement.hpp"
 #include "opa/editor_session.hpp"
 #include "opa/null_test.hpp"
+#include "opa/deep_matrix.hpp"
+#include "opa/deep_validation.hpp"
 #include <map>
 #include <memory>
 #ifdef OPA_CLAP_GUI
@@ -244,8 +246,33 @@ public:
             std::string name=info.name;
             for(auto& c:name)if(c=='\t'||c=='\n'||c=='\r')c=' ';
             std::cout<<"param="<<info.id<<'\t'<<info.min_value<<'\t'<<info.max_value<<'\t'<<value<<'\t'<<name<<'\n';
+            if((info.flags&CLAP_PARAM_IS_STEPPED)&&std::isfinite(info.min_value)&&std::isfinite(info.max_value)&&
+               info.min_value==std::trunc(info.min_value)&&info.max_value==std::trunc(info.max_value)&&info.max_value>=info.min_value&&info.max_value-info.min_value<=15&&std::abs(info.min_value)<1e9&&std::abs(info.max_value)<1e9){
+                for(double mode=info.min_value;mode<=info.max_value;++mode){
+                    auto label=parameterText(info.id,mode);for(auto& c:label)if(c=='\t'||c=='\n'||c=='\r')c=' ';
+                    std::cout<<"param_choice="<<info.id<<'\t'<<mode<<'\t'<<label<<'\n';
+                }
+            }
         }
         std::cout<<"params_end=1\n";
+    }
+    double readParam(clap_id id)const{
+        auto* ext=params();double value=0;
+        if(!ext||!ext->get_value(plugin_,id,&value)||!std::isfinite(value))throw std::runtime_error("Cannot read parameter");return value;
+    }
+    std::string parameterText(clap_id id,double value)const{
+        auto* ext=params();char buffer[256]{};
+        if(!ext||!ext->value_to_text||!ext->value_to_text(plugin_,id,value,buffer,sizeof(buffer)))return {};
+        buffer[sizeof(buffer)-1]=0;return buffer;
+    }
+    void writeDeepParams(const fs::path& path)const{
+        std::ostringstream out;out.imbue(std::locale::classic());out<<std::setprecision(17)<<"id,name,value\n";
+        if(auto* ext=params())for(uint32_t i=0;i<ext->count(plugin_);++i){
+            clap_param_info_t info{};double value=0;
+            if(ext->get_info(plugin_,i,&info)&&!(info.flags&(CLAP_PARAM_IS_READONLY|CLAP_PARAM_IS_HIDDEN))&&ext->get_value(plugin_,info.id,&value)&&std::isfinite(value))
+                out<<info.id<<','<<opa::csvCell(info.name)<<','<<value<<'\n';
+        }
+        opa::deepWrite(path,out.str());
     }
     void setParam(clap_id id,double value){
         auto* ext=params();
@@ -305,10 +332,17 @@ public:
         auto* l=static_cast<const clap_plugin_latency_t*>(plugin_->get_extension(plugin_,CLAP_EXT_LATENCY));
         return l?l->get(plugin_):0;
     }
-    void process(std::span<double> block) override {
+    bool supportsStereo() const override {return channels_==2;}
+    void processStereo(std::span<double> l,std::span<double> r) override {
+        if(!supportsStereo()||l.size()!=r.size())throw std::runtime_error("Invalid CLAP stereo block/layout");
+        processChannels(l,r);
+    }
+    void process(std::span<double> block) override {processChannels(block,{});}
+private:
+    void processChannels(std::span<double> block,std::span<double> right){
         if(block.empty()||block.size()>in_[0].size())throw std::runtime_error("Invalid CLAP block size");
         for(uint32_t c=0;c<channels_;++c)for(std::size_t i=0;i<block.size();++i){
-            in_[c][i]=static_cast<float>(block[i]);out_[c][i]=0;
+            in_[c][i]=static_cast<float>(c==1&&!right.empty()?right[i]:block[i]);out_[c][i]=0;
         }
         clap_audio_buffer_t input{},output{};
         input.data32=inPtrs_.data();output.data32=outPtrs_.data();
@@ -319,7 +353,7 @@ public:
         clap_process_status status;
         {AudioScope a(audio_);status=plugin_->process(plugin_,&p);}
         if(status==CLAP_PROCESS_ERROR)throw std::runtime_error("CLAP processing failed");
-        for(std::size_t i=0;i<block.size();++i)block[i]=out_[0][i];
+        for(std::size_t i=0;i<block.size();++i){block[i]=out_[0][i];if(!right.empty())right[i]=out_[1][i];}
         steady_+=static_cast<int64_t>(block.size());service();
     }
 };
@@ -385,6 +419,22 @@ public:
     bool failed()const{return failed_;}
 };
 #endif
+#ifdef OPA_CLAP_CHAIN_LIBRARY
+#include "opa/clap_chain.hpp"
+namespace opa {
+std::unique_ptr<Processor> makeClapChainStage(ClapModuleCache& cache,const fs::path& raw,unsigned index,const fs::path& state){
+    auto path=fs::absolute(raw).lexically_normal();
+    auto& entry=cache[path];if(!entry)entry=std::make_shared<Module>(path);
+    auto module=std::static_pointer_cast<Module>(entry);
+    if(index>=module->factory->get_plugin_count(module->factory))throw std::runtime_error("Invalid CLAP chain index");
+    auto* desc=module->factory->get_plugin_descriptor(module->factory,index);
+    if(!desc||!desc->id||!clap_version_is_compatible(desc->clap_version))throw std::runtime_error("Invalid CLAP chain descriptor");
+    auto p=std::make_unique<ClapProcessor>(*module,desc->id);
+    if(!state.empty())p->loadState(state);
+    return p;
+}
+}
+#else
 #ifdef _WIN32
 int wmain(int argc,wchar_t** argv)
 #else
@@ -419,7 +469,7 @@ int main(int argc,char** argv)
             if(capture){auto input=opa::readNullAudio(fs::path(argv[7]));opa::writeNullAudio(fs::path(argv[8]),opa::captureNull(chain,settings.spec,input));std::cout<<"capture_end=1\n";}
             else opa::emitMeasurement(chain,true,settings);return 0;
         }
-        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params"&&mode!="--session-clap"&&mode!="--save-clap-state")throw std::invalid_argument("Unknown mode");
+        if(mode!="--scan"&&mode!="--clap"&&mode!="--linear-clap"&&mode!="--params"&&mode!="--session-clap"&&mode!="--save-clap-state"&&mode!="--deep-clap"&&mode!="--validate-clap")throw std::invalid_argument("Unknown mode");
 #ifdef OPA_CLAP_GUI
         std::unique_ptr<juce::ScopedJuceInitialiser_GUI> guiInit;
         if(mode=="--session-clap")guiInit=std::make_unique<juce::ScopedJuceInitialiser_GUI>();
@@ -436,6 +486,60 @@ int main(int argc,char** argv)
         if(index>=count||(argc>=4&&consumed!=utf8(fs::path(argv[3])).size()))throw std::invalid_argument("Invalid plugin index");
         auto* desc=m.factory->get_plugin_descriptor(m.factory,static_cast<uint32_t>(index));
         if(!desc||!desc->id||!clap_version_is_compatible(desc->clap_version))throw std::runtime_error("Invalid descriptor");
+        if(mode=="--validate-clap"){
+            std::vector<std::string> args;for(int i=4;i<argc;++i)args.push_back(utf8(fs::path(argv[i])));
+            auto v=opa::parseDeepValidation(args);ClapProcessor point(m,desc->id);
+            if(!v.options.state.empty())point.loadState(v.options.state);
+            for(auto& [id,value]:v.options.overrides)point.setParam(opa::deepId(id),value);
+            point.prepare(v.spec);
+            opa::exportDeepValidation(point,v,desc->id,OPA_APP_VERSION,[&]{
+                if(point.hasState())point.saveState(v.folder/"replica.opa-state");
+                point.writeDeepParams(v.folder/"replica-parameters.csv");
+            });return 0;
+        }
+        if(mode=="--deep-clap"){
+            std::vector<std::string> args;for(int i=4;i<argc;++i)args.push_back(utf8(fs::path(argv[i])));
+            auto matrix=opa::parseDeepMatrix(args);
+            for(auto& o:matrix.children)if(o.tryLightReset)throw std::invalid_argument("Light reset is VST3 only");
+            opa::DeepMatrixRun batch(matrix,opa::deepMatrixIdentity(matrix,"CLAP",utf8(fs::path(argv[2])),static_cast<unsigned>(index),desc->id,OPA_APP_VERSION,"default"));
+            for(std::size_t condition=0;condition<matrix.children.size();++condition){
+            auto o=matrix.children[condition];
+            if(o.tryLightReset)throw std::invalid_argument("Light reset is VST3 only");
+            opa::DeepDataset ds(o,"CLAP",utf8(fs::path(argv[2])),static_cast<unsigned>(index),desc->name?desc->name:"",OPA_APP_VERSION,desc->id,"default",batch.callback(condition));
+            o.state=ds.baseState();
+            for(std::size_t i=ds.completedPoints();i<o.pointCount();++i){
+                ClapProcessor point(m,desc->id);
+                if(!o.state.empty())point.loadState(o.state);
+                for(auto& [id,v]:o.overrides)point.setParam(opa::deepId(id),v);
+                auto controls=o.controls(i);std::vector<double> actual;
+                for(auto [id,value]:controls)point.setParam(id,value);
+                for(auto [id,value]:controls){
+                    auto v=point.readParam(id);
+                    if(std::abs(v-value)>1e-6*std::max(1.,std::abs(value)))throw std::runtime_error("Parameter combination not accepted");
+                    actual.push_back(v);
+                }
+                auto dir=ds.beginPoint();std::string state;
+                if(point.hasState()){state="state.opa-state";point.saveState(dir/state);}
+                point.writeDeepParams(dir/"parameters.csv");point.prepare(o.settings.spec);
+                if(o.oversamplingParameter!="-"){
+                    auto id=opa::deepId(o.oversamplingParameter);
+                    auto value=point.readParam(id);
+                    if(std::abs(value-actual.back())>1e-6*std::max(1.,std::abs(actual.back())))throw std::runtime_error("Oversampling mode changed during activation");
+                    std::ostringstream record;record.imbue(std::locale::classic());record<<std::setprecision(17)
+                        <<"parameter_id,requested_value,actual_value,display_text,activated_sample_rate_hz\n"
+                        <<id<<','<<o.oversamplingValue<<','<<value<<','<<opa::csvCell(point.parameterText(id,value))<<','<<o.settings.spec.sampleRate<<'\n';
+                    opa::deepWrite(dir/"oversampling-mode.csv",record.str());
+                }
+                auto check=[&]{for(std::size_t j=0;j<controls.size();++j){
+                    auto v=point.readParam(controls[j].first);
+                    if(std::abs(v-actual[j])>1e-6*std::max(1.,std::abs(actual[j])))throw std::runtime_error("Parameter changed during capture");
+                }};
+                ds.capturePoint(point,dir,actual,state,check);
+            }
+            ds.finish();batch.childFinished(ds,condition);
+            }
+            batch.finish();return 0;
+        }
         ClapProcessor p(m,desc->id);
         std::vector<std::string> options;
         int firstOption=4;
@@ -483,3 +587,6 @@ int main(int argc,char** argv)
         opa::emitOfflineMeasurement(p,mode=="--linear-clap",opa::parseSettings(options),imdProgress);
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
+
+#endif // OPA_CLAP_CHAIN_LIBRARY
+

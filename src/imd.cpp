@@ -29,10 +29,10 @@ ImdCapture::ImdCapture(Processor& p,ProcessSpec s,double f1,double f2,double rat
 bool ImdCapture::advance(Processor& p,std::size_t maxSamples){
     const auto started=std::chrono::steady_clock::now();std::size_t processed=0;
     while(offset_<warm_+n_){
-        // Full-sized blocks except the final block, matching the old capture.
+        // Continue the coherent signal through a full terminal block.
         auto count=std::min(spec_.blockSize,warm_+n_-offset_);
-        for(std::size_t j=0;j<count;++j)block_[j]=signal_[(offset_+j)%n_];
-        p.process(std::span<double>(block_.data(),count));
+        for(std::size_t j=0;j<spec_.blockSize;++j)block_[j]=signal_[(offset_+j)%n_];
+        p.process(block_);
         for(std::size_t j=0;j<count;++j){
             if(!std::isfinite(block_[j]))throw std::runtime_error("Non-finite IMD output");
             if(offset_+j>=warm_)capture_[offset_+j-warm_]=block_[j];
@@ -84,3 +84,4 @@ ImdResult measureImd(Processor& p,ProcessSpec s,double f1,double f2,double ratio
     ImdCapture capture(p,s,f1,f2,ratio,level,n,includeSpectrum);while(!capture.advance(p)){}return capture.finish(p);
 }
 }
+
